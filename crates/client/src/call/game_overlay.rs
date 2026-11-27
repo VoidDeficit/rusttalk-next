@@ -147,6 +147,73 @@ pub fn show(ctx: &egui::Context, home: &Home) {
             draw(ui, dir, &rows);
         },
     );
+    #[cfg(windows)]
+    keep_on_top(ctx);
+}
+
+/// Windows keeps the window that was made topmost last on top. Games that make their
+/// own window topmost, or apps that take focus, can so end up above the overlay: put it
+/// back on top of every topmost window once a second, without taking focus. Exclusive
+/// full screen still hides it; only drawing inside the game could beat that.
+#[cfg(windows)]
+fn keep_on_top(ctx: &egui::Context) {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+        },
+    };
+
+    /// The overlay's window: ours, with the overlay's title.
+    struct Search {
+        pid: u32,
+        title: Vec<u16>,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn each(hwnd: HWND, search: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `search` points at the `Search` below, alive for the whole EnumWindows call.
+        let search = unsafe { &mut *(search.0 as *mut Search) };
+        let mut pid = 0;
+        // SAFETY: `hwnd` comes from EnumWindows and `pid` outlives the call.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == search.pid {
+            let mut text = [0u16; 64];
+            // SAFETY: as above; the buffer's length is passed with it.
+            let len = unsafe { GetWindowTextW(hwnd, &mut text) };
+            if text.get(..usize::try_from(len).unwrap_or(0)) == Some(search.title.as_slice()) {
+                search.found = Some(hwnd);
+                return false.into();
+            }
+        }
+        true.into()
+    }
+
+    let now = ctx.input(|i| i.time);
+    let last = egui::Id::unique("call overlay raised");
+    if ctx
+        .data(|d| d.get_temp::<f64>(last))
+        .is_some_and(|at| now - at < 1.0)
+    {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(last, now));
+    let mut search = Search {
+        pid: std::process::id(),
+        title: t!("overlay.title").encode_utf16().collect(),
+        found: None,
+    };
+    // Stopping at the overlay makes EnumWindows report an error: nothing to handle.
+    // SAFETY: `each` reads `search` only during this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut search as isize)) };
+    if let Some(hwnd) = search.found {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: `hwnd` is our own window, found just now on this thread.
+        if let Err(error) = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) } {
+            tracing::debug!(%error, "could not raise the call overlay");
+        }
+    }
 }
 
 fn draw(ui: &mut Ui, dir: &Directory, rows: &[Row]) {
