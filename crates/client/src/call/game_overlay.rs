@@ -153,15 +153,16 @@ pub fn show(ctx: &egui::Context, home: &Home) {
 
 /// Windows keeps the window that was made topmost last on top. Games that make their
 /// own window topmost, or apps that take focus, can so end up above the overlay: put it
-/// back on top of every topmost window once a second, without taking focus. Exclusive
-/// full screen still hides it; only drawing inside the game could beat that.
+/// back on top of every topmost window once a second, without taking focus, and clear
+/// its frame and background again (`no_frame`). Exclusive full screen still hides it;
+/// only drawing inside the game could beat that.
 #[cfg(windows)]
 fn keep_on_top(ctx: &egui::Context) {
     use windows::Win32::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, SWP_NOACTIVATE,
-            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, HWND_TOPMOST, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
         },
     };
 
@@ -208,11 +209,82 @@ fn keep_on_top(ctx: &egui::Context) {
     // SAFETY: `each` reads `search` only during this call.
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut search as isize)) };
     if let Some(hwnd) = search.found {
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         // SAFETY: `hwnd` is our own window, found just now on this thread.
+        let frame = unsafe { no_frame(hwnd) };
+        let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        if frame {
+            flags |= SWP_FRAMECHANGED;
+        }
+        // SAFETY: as above.
         if let Err(error) = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) } {
             tracing::debug!(%error, "could not raise the call overlay");
         }
+    }
+}
+
+/// Clears what Windows draws around and under the overlay's own picture. winit gives
+/// an undecorated window a hidden title bar, which Windows 11 still edges with a line,
+/// a border and rounded corners: make it a plain pop-up without them. Click-through
+/// makes it a layered window whose old-style backing surface is never painted and shows
+/// leftovers under the see-through parts: paint it black and make black invisible there.
+/// The overlay never draws pure black. Returns whether the frame had to be changed.
+///
+/// # Safety
+/// `hwnd` must be a live window of this process.
+#[cfg(windows)]
+unsafe fn no_frame(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::{
+        Foundation::{COLORREF, RECT},
+        Graphics::{
+            Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+                DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+            },
+            Gdi::{BLACK_BRUSH, FillRect, GetDC, GetStockObject, HBRUSH, ReleaseDC},
+        },
+        UI::WindowsAndMessaging::{
+            GWL_STYLE, GetClientRect, GetWindowLongPtrW, LWA_COLORKEY, SetLayeredWindowAttributes,
+            SetWindowLongPtrW, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+            WS_THICKFRAME,
+        },
+    };
+    let frame = (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
+    // SAFETY (whole body): `hwnd` is live and ours; every pointer passed points at a local
+    // that outlives its call.
+    unsafe {
+        // Window styles fit in 32 bits; the cast keeps them.
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let framed = style & frame != 0;
+        if framed {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, ((style & !frame) | WS_POPUP.0) as isize);
+        }
+        let none = DWMWA_COLOR_NONE;
+        let corners = DWMWCP_DONOTROUND;
+        // Older Windows has neither setting and has no border or corners to remove.
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&raw const none).cast(),
+            size_of_val(&none) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corners).cast(),
+            size_of_val(&corners) as u32,
+        );
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect).is_ok() {
+            let dc = GetDC(Some(hwnd));
+            if !dc.is_invalid() {
+                FillRect(dc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                ReleaseDC(Some(hwnd), dc);
+            }
+        }
+        if let Err(error) = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_COLORKEY) {
+            tracing::debug!(%error, "could not clear the call overlay's background");
+        }
+        framed
     }
 }
 
