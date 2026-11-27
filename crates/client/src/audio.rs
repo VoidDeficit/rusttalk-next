@@ -192,6 +192,10 @@ pub struct Settings {
     pub phone_always_share: bool,
     /// "Sensitive media" in Privacy: what shows blurred. This device only, never synced.
     pub sensitive: crate::sensitive::Prefs,
+    /// The call overlay on top of games (see `call::game_overlay`) and its corner.
+    /// This device only, never synced.
+    pub overlay: bool,
+    pub overlay_corner: crate::call::game_overlay::Corner,
 }
 
 impl Settings {
@@ -273,6 +277,8 @@ impl Default for Settings {
             phone_contacts: Vec::new(),
             phone_always_share: false,
             sensitive: Default::default(),
+            overlay: false,
+            overlay_corner: Default::default(),
         }
     }
 }

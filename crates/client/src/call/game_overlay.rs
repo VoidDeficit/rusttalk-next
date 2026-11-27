@@ -1,0 +1,247 @@
+//! The call overlay: who is in the call and who is speaking, in a small see-through
+//! window that stays on top of games and other apps and lets clicks pass through.
+//! It is its own window, not drawn into the game, so it works with any game that runs
+//! in a window or borderless full screen (not in exclusive full screen), and no
+//! anti-cheat sees RustTalk touch the game. Windows and Linux for now.
+#![cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+
+use eframe::egui::{
+    self, Align, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2, ViewportBuilder,
+    ViewportClass, ViewportId, WindowLevel, pos2, vec2,
+};
+use rusttalk_core::client::voice::VoiceStatus;
+use serde::{Deserialize, Serialize};
+
+use super::{server_mute_mark, sound_badges, sound_mark};
+use crate::{
+    home::Home,
+    server::{Directory, Id},
+    ui,
+};
+
+const WIDTH: f32 = 240.0;
+const ROW: f32 = 30.0;
+const FACE: f32 = 22.0;
+/// Room from the screen's edge.
+const MARGIN: f32 = 16.0;
+/// More people than this show as "+N more", so the overlay stays small.
+const MAX_ROWS: usize = 8;
+
+/// Which corner of the screen the overlay sits in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Corner {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => t!("overlay.top_left"),
+            Corner::TopRight => t!("overlay.top_right"),
+            Corner::BottomLeft => t!("overlay.bottom_left"),
+            Corner::BottomRight => t!("overlay.bottom_right"),
+        }
+    }
+}
+
+/// The window's height for `rows` people.
+fn height(rows: usize) -> f32 {
+    let shown = rows.min(MAX_ROWS) + usize::from(rows > MAX_ROWS);
+    shown.max(1) as f32 * ROW
+}
+
+/// Where a window of `size` goes in `corner` of a screen of `screen` size. The screen
+/// is taken to start at the desktop's origin: the main screen, where games usually run.
+fn position(corner: Corner, screen: Vec2, size: Vec2) -> Pos2 {
+    let right = (screen.x - size.x - MARGIN).max(0.0);
+    let bottom = (screen.y - size.y - MARGIN).max(0.0);
+    match corner {
+        Corner::TopLeft => pos2(MARGIN, MARGIN),
+        Corner::TopRight => pos2(right, MARGIN),
+        Corner::BottomLeft => pos2(MARGIN, bottom),
+        Corner::BottomRight => pos2(right, bottom),
+    }
+}
+
+/// One person in the overlay.
+struct Row {
+    person: Id,
+    name: String,
+    speaking: bool,
+    status: VoiceStatus,
+    server_muted: bool,
+}
+
+/// Show the overlay while in a call with it turned on; called once per frame.
+pub fn show(ctx: &egui::Context, home: &Home) {
+    let settings = home.voice.audio.snapshot();
+    if !settings.overlay {
+        return;
+    }
+    let Some(call) = &home.voice.call else {
+        return;
+    };
+    let Some(server) = home.servers.iter().find(|s| s.address == call.server) else {
+        return;
+    };
+    let peers = server
+        .voice
+        .get(&call.channel)
+        .map_or(&[][..], Vec::as_slice);
+    let rows: Vec<Row> = peers
+        .iter()
+        .map(|peer| {
+            let me = peer.person == server.dir.me;
+            Row {
+                person: peer.person,
+                name: peer.name(server),
+                speaking: home.voice.speaking(server, &call.channel, &peer.person),
+                status: if me {
+                    VoiceStatus {
+                        muted: home.voice.audio.display_muted(),
+                        deafened: home.voice.audio.deafened(),
+                    }
+                } else {
+                    peer.status
+                },
+                server_muted: server.voice_muted(&peer.person),
+            }
+        })
+        .collect();
+    let size = vec2(WIDTH, height(rows.len()));
+    let screen = ctx
+        .input(|i| i.viewport().monitor_size)
+        .unwrap_or(vec2(1920.0, 1080.0));
+    let builder = ViewportBuilder::default()
+        .with_title(t!("overlay.title"))
+        .with_app_id("rusttalk-overlay")
+        .with_inner_size(size)
+        .with_position(position(settings.overlay_corner, screen, size))
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_window_level(WindowLevel::AlwaysOnTop)
+        .with_mouse_passthrough(true);
+    let dir = &server.dir;
+    ctx.show_viewport_immediate(
+        ViewportId::from_hash_of("rusttalk call overlay"),
+        builder,
+        |ui, class| {
+            // Without real windows it would cover the app itself: leave it out.
+            if class == ViewportClass::EmbeddedWindow {
+                return;
+            }
+            draw(ui, dir, &rows);
+        },
+    );
+}
+
+fn draw(ui: &mut Ui, dir: &Directory, rows: &[Row]) {
+    let mut top = ui.max_rect().top();
+    let left = ui.max_rect().left();
+    for row in rows.iter().take(MAX_ROWS) {
+        let rect = Rect::from_min_size(pos2(left, top), vec2(WIDTH, ROW));
+        person(ui, dir, row, rect);
+        top += ROW;
+    }
+    if rows.len() > MAX_ROWS {
+        let rect = Rect::from_min_size(pos2(left, top), vec2(WIDTH, ROW));
+        let text = t!("overlay.more", count = rows.len() - MAX_ROWS);
+        pill(ui, rect, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .size(ui::TEXT_SMALL)
+                    .color(ui::OVERLAY_TEXT),
+            );
+        });
+    }
+}
+
+/// A face, name and sound marks on a dark pill as wide as they need.
+fn person(ui: &mut Ui, dir: &Directory, row: &Row, rect: Rect) {
+    pill(ui, rect, |ui| {
+        crate::home::face_speaking(ui, dir, &row.person, &row.name, FACE, false, row.speaking);
+        let mut name = RichText::new(&row.name)
+            .size(ui::TEXT_SMALL)
+            .color(ui::OVERLAY_TEXT);
+        if row.speaking {
+            name = name.strong();
+        }
+        ui.add(egui::Label::new(name).truncate().selectable(false));
+        let own = VoiceStatus {
+            muted: row.status.muted && !row.server_muted,
+            ..row.status
+        };
+        for (glyph, tip) in sound_badges(own) {
+            sound_mark(ui, glyph, tip);
+        }
+        if row.server_muted {
+            server_mute_mark(ui);
+        }
+    });
+}
+
+/// Lays out `content` in a row inside `rect`, then backs it with a dark pill that is
+/// only as wide as what it holds, so the game shows around it.
+fn pill(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
+    let inner = rect.shrink2(vec2(0.0, 2.0));
+    let background = ui.painter().add(egui::Shape::Noop);
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner.shrink2(vec2(ui::SPACE_S, 0.0)))
+            .layout(Layout::left_to_right(Align::Center))
+            .sense(Sense::hover()),
+    );
+    child.spacing_mut().item_spacing.x = ui::SPACE_S;
+    content(&mut child);
+    let used = child.min_rect();
+    let width = (used.right() - inner.left() + ui::SPACE_S).min(inner.width());
+    let back = Rect::from_min_size(inner.min, vec2(width, inner.height()));
+    ui.painter().set(
+        background,
+        egui::Shape::rect_filled(back, inner.height() / 2.0, ui::OVERLAY),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_keep_the_margin() {
+        let screen = vec2(1920.0, 1080.0);
+        let size = vec2(WIDTH, height(3));
+        assert_eq!(
+            position(Corner::TopLeft, screen, size),
+            pos2(MARGIN, MARGIN)
+        );
+        let br = position(Corner::BottomRight, screen, size);
+        assert_eq!(br + size + Vec2::splat(MARGIN), pos2(1920.0, 1080.0));
+        // A screen smaller than the overlay keeps it on screen.
+        assert_eq!(
+            position(Corner::BottomRight, vec2(100.0, 50.0), size),
+            pos2(0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn long_calls_are_cut_short() {
+        assert_eq!(height(0), ROW);
+        assert_eq!(height(2), 2.0 * ROW);
+        assert_eq!(height(MAX_ROWS), MAX_ROWS as f32 * ROW);
+        assert_eq!(height(50), (MAX_ROWS + 1) as f32 * ROW);
+    }
+}

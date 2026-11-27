@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Windows and Linux: turn on the call overlay in Voice & audio to see who is talking on top of your games.
+
 ## v0.12.0 - 2026-11-28
 
 - On a phone held sideways, the voice panel in the sidebar keeps to one row of buttons and the server list scrolls, so the channel list keeps its room.

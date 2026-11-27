@@ -603,7 +603,17 @@ impl eframe::App for App<'_> {
         ));
     }
 
+    /// See-through, for the call overlay's window; the main window paints its own
+    /// background in `ui`.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(any(windows, target_os = "linux"))]
+        ui.painter()
+            .rect_filled(ui.ctx().content_rect(), 0.0, ui.visuals().panel_fill);
         #[cfg(target_os = "ios")]
         crate::ios::accessibility(ui.ctx());
         #[cfg(target_os = "android")]

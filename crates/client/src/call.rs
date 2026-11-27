@@ -47,6 +47,7 @@ const OFFER_SECONDS: i64 = 10 * 60;
 #[cfg(any(target_os = "ios", test))]
 pub(crate) mod callkit;
 pub mod diagram;
+pub mod game_overlay;
 pub mod mixer;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod notice;
@@ -579,6 +580,8 @@ pub fn frame(ctx: &egui::Context, home: &mut Home) {
         }
     }
     home.voice.update_preview(ctx);
+    #[cfg(any(windows, target_os = "linux"))]
+    game_overlay::show(ctx, home);
     let recording = home.hotkeys.recording();
     let voice = &mut home.voice;
     let snapshot = voice.audio.snapshot();
@@ -1589,7 +1592,39 @@ pub fn settings_tab(ui: &mut Ui, voice: &mut Voice) {
         t!("call.mic_hint"),
         t!("call.mic_hint_help"),
     );
+    #[cfg(any(windows, target_os = "linux"))]
+    overlay_settings(ui, &mut s);
     audio.set_settings(s);
+}
+
+/// Settings → Voice & audio → Overlay.
+#[cfg(any(windows, target_os = "linux"))]
+fn overlay_settings(ui: &mut Ui, s: &mut Settings) {
+    use game_overlay::Corner;
+    ui::page_section(ui, t!("overlay.section"));
+    ui::toggle_row(
+        ui,
+        &mut s.overlay,
+        t!("overlay.show"),
+        t!("overlay.show_help"),
+    );
+    if !s.overlay {
+        return;
+    }
+    let label = t!("overlay.corner");
+    ui::setting_row(ui, label, "", |ui| {
+        let combo = ComboBox::from_id_salt(label)
+            .width(PICKER_WIDTH)
+            .selected_text(s.overlay_corner.label())
+            .show_ui(ui, |ui| {
+                for corner in Corner::ALL {
+                    ui.selectable_value(&mut s.overlay_corner, corner, corner.label());
+                }
+            });
+        combo
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(Role::ComboBox, true, label));
+    });
 }
 
 /// Draws `row`; if a hint pointed to it, scrolls it into view and tints it, fading out.
