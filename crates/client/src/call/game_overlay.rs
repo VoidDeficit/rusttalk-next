@@ -240,10 +240,10 @@ unsafe fn no_frame(hwnd: windows::Win32::Foundation::HWND) -> bool {
                 DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
                 DWMWCP_DONOTROUND, DwmSetWindowAttribute,
             },
-            Gdi::{BLACK_BRUSH, FillRect, GetDC, GetStockObject, HBRUSH, ReleaseDC},
+            Gdi::{BLACK_BRUSH, FillRect, GetStockObject, GetWindowDC, HBRUSH, ReleaseDC},
         },
         UI::WindowsAndMessaging::{
-            GWL_STYLE, GetClientRect, GetWindowLongPtrW, LWA_COLORKEY, SetLayeredWindowAttributes,
+            GWL_STYLE, GetWindowLongPtrW, GetWindowRect, LWA_COLORKEY, SetLayeredWindowAttributes,
             SetWindowLongPtrW, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
             WS_THICKFRAME,
         },
@@ -273,11 +273,18 @@ unsafe fn no_frame(hwnd: windows::Win32::Foundation::HWND) -> bool {
             (&raw const corners).cast(),
             size_of_val(&corners) as u32,
         );
+        // The whole window: winit keeps a 1-pixel strip above the client area, which
+        // Windows paints white.
         let mut rect = RECT::default();
-        if GetClientRect(hwnd, &mut rect).is_ok() {
-            let dc = GetDC(Some(hwnd));
+        if GetWindowRect(hwnd, &mut rect).is_ok() {
+            let size = RECT {
+                right: rect.right - rect.left,
+                bottom: rect.bottom - rect.top,
+                ..RECT::default()
+            };
+            let dc = GetWindowDC(Some(hwnd));
             if !dc.is_invalid() {
-                FillRect(dc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                FillRect(dc, &size, HBRUSH(GetStockObject(BLACK_BRUSH).0));
                 ReleaseDC(Some(hwnd), dc);
             }
         }
