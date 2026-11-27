@@ -261,6 +261,8 @@ fn run(
         // Ctrl+V arrives as a key, so pictures and copied files can be pasted
         // (paste.rs); it turns the other clipboard keys back into what they were.
         clipboard_shortcuts: false,
+        #[cfg(windows)]
+        wgpu_options: see_through_windows(),
         #[cfg(target_os = "android")]
         android_app: android,
         // wgpu's OpenGL ES backend can't configure the window surface on phones
@@ -286,6 +288,27 @@ fn run(
         .map_err(|error| anyhow!("run window: {error}"))?;
     window_started.set(true);
     update::restart_if_requested()
+}
+
+/// Windows: only DirectX 12 presenting through DirectComposition gives a window real
+/// see-through pixels; Vulkan and a plain DX12 window turn them black. The call overlay
+/// (call/game_overlay.rs) needs them. `WGPU_BACKEND` and `WGPU_DX12_PRESENTATION_SYSTEM`
+/// still override this, for a computer where it misbehaves.
+#[cfg(windows)]
+fn see_through_windows() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, wgpu};
+    let mut options = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        let instance = &mut setup.instance_descriptor;
+        if wgpu::Backends::from_env().is_none() {
+            instance.backends = wgpu::Backends::DX12;
+        }
+        if wgpu::Dx12SwapchainKind::from_env().is_none() {
+            instance.backend_options.dx12.presentation_system =
+                wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        }
+    }
+    options
 }
 
 /// Start the log file once per process: Android can start the app again in the same
