@@ -227,26 +227,24 @@ fn draw(ui: &mut Ui, dir: &Directory, rows: &[Row]) {
     if rows.len() > MAX_ROWS {
         let rect = Rect::from_min_size(pos2(left, top), vec2(WIDTH, ROW));
         let text = t!("overlay.more", count = rows.len() - MAX_ROWS);
-        pill(ui, rect, |ui| {
-            ui.label(
-                RichText::new(text)
-                    .size(ui::TEXT_SMALL)
-                    .color(ui::OVERLAY_TEXT),
-            );
+        let color = ui::colors(ui).muted;
+        pill(ui, rect, false, |ui| {
+            ui.label(RichText::new(text).size(ui::TEXT_SMALL).color(color));
         });
     }
 }
 
-/// A face, name and sound marks on a dark pill as wide as they need.
+/// A face, name and sound marks on a pill as wide as they need.
 fn person(ui: &mut Ui, dir: &Directory, row: &Row, rect: Rect) {
-    pill(ui, rect, |ui| {
+    pill(ui, rect, row.speaking, |ui| {
         crate::home::face_speaking(ui, dir, &row.person, &row.name, FACE, false, row.speaking);
-        let mut name = RichText::new(&row.name)
-            .size(ui::TEXT_SMALL)
-            .color(ui::OVERLAY_TEXT);
-        if row.speaking {
-            name = name.strong();
-        }
+        let c = ui::colors(ui);
+        let mut name = RichText::new(&row.name).size(ui::TEXT_SMALL);
+        name = if row.speaking {
+            name.color(c.strong).strong()
+        } else {
+            name.color(c.text)
+        };
         ui.add(egui::Label::new(name).truncate().selectable(false));
         let own = VoiceStatus {
             muted: row.status.muted && !row.server_muted,
@@ -261,9 +259,13 @@ fn person(ui: &mut Ui, dir: &Directory, row: &Row, rect: Rect) {
     });
 }
 
-/// Lays out `content` in a row inside `rect`, then backs it with a dark pill that is
-/// only as wide as what it holds, so the game shows around it.
-fn pill(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
+/// How much of the game shows through a row's background.
+const SEE_THROUGH: f32 = 0.78;
+
+/// Lays out `content` in a row inside `rect`, then backs it with a pill in the theme's
+/// side colour, partly see-through and only as wide as what it holds, so the game shows
+/// around and a little through it. While `speaking`, its edge takes the accent colour.
+fn pill(ui: &mut Ui, rect: Rect, speaking: bool, content: impl FnOnce(&mut Ui)) {
     let inner = rect.shrink2(vec2(0.0, 2.0));
     let background = ui.painter().add(egui::Shape::Noop);
     let mut child = ui.new_child(
@@ -277,9 +279,21 @@ fn pill(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
     let used = child.min_rect();
     let width = (used.right() - inner.left() + ui::SPACE_S).min(inner.width());
     let back = Rect::from_min_size(inner.min, vec2(width, inner.height()));
+    let c = ui::colors(ui);
+    let edge = if speaking {
+        egui::Stroke::new(1.5, ui::accent(ui).base)
+    } else {
+        egui::Stroke::new(1.0, c.border.gamma_multiply(SEE_THROUGH))
+    };
     ui.painter().set(
         background,
-        egui::Shape::rect_filled(back, inner.height() / 2.0, ui::OVERLAY),
+        egui::Shape::Rect(egui::epaint::RectShape::new(
+            back,
+            inner.height() / 2.0,
+            c.side.gamma_multiply(SEE_THROUGH),
+            edge,
+            egui::StrokeKind::Inside,
+        )),
     );
 }
 
