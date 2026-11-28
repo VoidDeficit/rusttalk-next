@@ -20,8 +20,10 @@ use crate::{
 };
 
 const WIDTH: f32 = 240.0;
-const ROW: f32 = 30.0;
-const FACE: f32 = 22.0;
+const ROW: f32 = 32.0;
+const FACE: f32 = 24.0;
+/// The channel name above the people.
+const HEADER: f32 = 24.0;
 /// Room from the screen's edge.
 const MARGIN: f32 = 16.0;
 /// More people than this show as "+N more", so the overlay stays small.
@@ -55,10 +57,14 @@ impl Corner {
     }
 }
 
-/// The window's height for `rows` people.
+/// The lines `rows` people take: up to `MAX_ROWS`, then one "+N more".
+fn lines(rows: usize) -> usize {
+    rows.min(MAX_ROWS) + usize::from(rows > MAX_ROWS)
+}
+
+/// The height of the header and `rows` people.
 fn height(rows: usize) -> f32 {
-    let shown = rows.min(MAX_ROWS) + usize::from(rows > MAX_ROWS);
-    shown.max(1) as f32 * ROW
+    HEADER + lines(rows) as f32 * ROW
 }
 
 /// Where a window of `size` goes in `corner` of a screen of `screen` size. The screen
@@ -119,7 +125,18 @@ pub fn show(ctx: &egui::Context, home: &Home) {
             }
         })
         .collect();
+    let channel = server
+        .chat_title(&call.channel)
+        .map(|(name, _)| name)
+        .unwrap_or_default();
+    // Sized for everyone even when only talkers show, so it doesn't resize each time
+    // someone starts or stops talking.
     let size = vec2(WIDTH, height(rows.len()));
+    let bottom = matches!(
+        settings.overlay_corner,
+        Corner::BottomLeft | Corner::BottomRight
+    );
+    let talking_only = settings.overlay_talking_only;
     let screen = ctx
         .input(|i| i.viewport().monitor_size)
         .unwrap_or(vec2(1920.0, 1080.0));
@@ -144,7 +161,7 @@ pub fn show(ctx: &egui::Context, home: &Home) {
             if class == ViewportClass::EmbeddedWindow {
                 return;
             }
-            draw(ui, dir, &rows);
+            draw(ui, dir, &channel, &rows, talking_only, bottom);
         },
     );
     #[cfg(windows)]
@@ -295,31 +312,71 @@ unsafe fn no_frame(hwnd: windows::Win32::Foundation::HWND) -> bool {
     }
 }
 
-fn draw(ui: &mut Ui, dir: &Directory, rows: &[Row]) {
-    let mut top = ui.max_rect().top();
-    let left = ui.max_rect().left();
-    for row in rows.iter().take(MAX_ROWS) {
-        let rect = Rect::from_min_size(pos2(left, top), vec2(WIDTH, ROW));
-        person(ui, dir, row, rect);
+/// How a pill looks: the channel name, someone quiet, or someone talking.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Header,
+    Quiet,
+    Talking,
+}
+
+/// The channel name, then the people (only those talking, if asked), stacked toward
+/// the screen's edge: down from the top, or up from the bottom.
+fn draw(
+    ui: &mut Ui,
+    dir: &Directory,
+    channel: &str,
+    rows: &[Row],
+    talking_only: bool,
+    bottom: bool,
+) {
+    let shown: Vec<&Row> = rows
+        .iter()
+        .filter(|row| !talking_only || row.speaking)
+        .collect();
+    let area = ui.max_rect();
+    let total = HEADER + lines(shown.len()) as f32 * ROW;
+    let mut top = if bottom {
+        area.bottom() - total
+    } else {
+        area.top()
+    };
+    let at =
+        |top: f32, height: f32| Rect::from_min_size(pos2(area.left(), top), vec2(WIDTH, height));
+    let c = ui::colors(ui);
+    pill(ui, at(top, HEADER), Look::Header, |ui| {
+        let text = format!("🔊 {channel}");
+        ui.add(
+            egui::Label::new(RichText::new(text).size(ui::TEXT_CAPTION).color(c.muted))
+                .truncate()
+                .selectable(false),
+        );
+    });
+    top += HEADER;
+    for row in shown.iter().take(MAX_ROWS) {
+        person(ui, dir, row, at(top, ROW));
         top += ROW;
     }
-    if rows.len() > MAX_ROWS {
-        let rect = Rect::from_min_size(pos2(left, top), vec2(WIDTH, ROW));
-        let text = t!("overlay.more", count = rows.len() - MAX_ROWS);
-        let color = ui::colors(ui).muted;
-        pill(ui, rect, false, |ui| {
-            ui.label(RichText::new(text).size(ui::TEXT_SMALL).color(color));
+    if shown.len() > MAX_ROWS {
+        let text = t!("overlay.more", count = shown.len() - MAX_ROWS);
+        pill(ui, at(top, ROW), Look::Quiet, |ui| {
+            ui.label(RichText::new(text).size(ui::TEXT_SMALL).color(c.muted));
         });
     }
 }
 
 /// A face, name and sound marks on a pill as wide as they need.
 fn person(ui: &mut Ui, dir: &Directory, row: &Row, rect: Rect) {
-    pill(ui, rect, row.speaking, |ui| {
+    let look = if row.speaking {
+        Look::Talking
+    } else {
+        Look::Quiet
+    };
+    pill(ui, rect, look, |ui| {
         crate::home::face_speaking(ui, dir, &row.person, &row.name, FACE, false, row.speaking);
         let c = ui::colors(ui);
-        let mut name = RichText::new(&row.name).size(ui::TEXT_SMALL);
-        name = if row.speaking {
+        let name = RichText::new(&row.name).size(ui::TEXT_SMALL);
+        let name = if row.speaking {
             name.color(c.strong).strong()
         } else {
             name.color(c.text)
@@ -338,13 +395,11 @@ fn person(ui: &mut Ui, dir: &Directory, row: &Row, rect: Rect) {
     });
 }
 
-/// How much of the game shows through a row's background.
-const SEE_THROUGH: f32 = 0.78;
-
-/// Lays out `content` in a row inside `rect`, then backs it with a pill in the theme's
-/// side colour, partly see-through and only as wide as what it holds, so the game shows
-/// around and a little through it. While `speaking`, its edge takes the accent colour.
-fn pill(ui: &mut Ui, rect: Rect, speaking: bool, content: impl FnOnce(&mut Ui)) {
+/// Lays out `content` in a row inside `rect`, then backs it with a pill only as wide as
+/// what it holds, so the game shows around it. Pills use the theme's side colour, partly
+/// see-through: quiet people fade back and the header more so; whoever talks gets an
+/// accent tint and edge, so they stand out at a glance.
+fn pill(ui: &mut Ui, rect: Rect, look: Look, content: impl FnOnce(&mut Ui)) {
     let inner = rect.shrink2(vec2(0.0, 2.0));
     let background = ui.painter().add(egui::Shape::Noop);
     let mut child = ui.new_child(
@@ -359,17 +414,24 @@ fn pill(ui: &mut Ui, rect: Rect, speaking: bool, content: impl FnOnce(&mut Ui)) 
     let width = (used.right() - inner.left() + ui::SPACE_S).min(inner.width());
     let back = Rect::from_min_size(inner.min, vec2(width, inner.height()));
     let c = ui::colors(ui);
-    let edge = if speaking {
-        egui::Stroke::new(1.5, ui::accent(ui).base)
-    } else {
-        egui::Stroke::new(1.0, c.border.gamma_multiply(SEE_THROUGH))
+    let accent = ui::accent(ui).base;
+    let (fill, edge) = match look {
+        Look::Header => (c.side.gamma_multiply(0.55), egui::Stroke::NONE),
+        Look::Quiet => (
+            c.side.gamma_multiply(0.62),
+            egui::Stroke::new(1.0, c.border.gamma_multiply(0.5)),
+        ),
+        Look::Talking => (
+            c.side.lerp_to_gamma(accent, 0.22).gamma_multiply(0.9),
+            egui::Stroke::new(1.5, accent),
+        ),
     };
     ui.painter().set(
         background,
         egui::Shape::Rect(egui::epaint::RectShape::new(
             back,
             inner.height() / 2.0,
-            c.side.gamma_multiply(SEE_THROUGH),
+            fill,
             edge,
             egui::StrokeKind::Inside,
         )),
@@ -399,9 +461,114 @@ mod tests {
 
     #[test]
     fn long_calls_are_cut_short() {
-        assert_eq!(height(0), ROW);
-        assert_eq!(height(2), 2.0 * ROW);
-        assert_eq!(height(MAX_ROWS), MAX_ROWS as f32 * ROW);
-        assert_eq!(height(50), (MAX_ROWS + 1) as f32 * ROW);
+        assert_eq!(height(0), HEADER);
+        assert_eq!(height(2), HEADER + 2.0 * ROW);
+        assert_eq!(height(MAX_ROWS), HEADER + MAX_ROWS as f32 * ROW);
+        // The rest fold into one "+N more" line.
+        assert_eq!(height(50), HEADER + (MAX_ROWS + 1) as f32 * ROW);
+    }
+
+    /// Example people: one talking, one muted, one deafened, one quiet.
+    fn example() -> Vec<Row> {
+        let row = |n: u8, name: &str, speaking, muted, deafened| Row {
+            person: [n; 32],
+            name: name.into(),
+            speaking,
+            status: VoiceStatus { muted, deafened },
+            server_muted: false,
+        };
+        vec![
+            row(1, "Olive", false, false, false),
+            row(2, "Mitglied bb10", true, false, false),
+            row(3, "Sam", false, true, false),
+            row(4, "Alex Quietfield", false, true, true),
+        ]
+    }
+
+    /// Draws the overlay with `example()` over a stand-in for a game, in a dark or light
+    /// theme. With `RUSTTALK_OVERLAY_SCREENSHOTS` set to a folder, saves each as a PNG
+    /// there, so the look can be checked without a call or a game:
+    /// `RUSTTALK_OVERLAY_SCREENSHOTS=shots cargo test -p rusttalk-client game_overlay`.
+    #[test]
+    fn overlay_draws_everyone_or_only_who_talks() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let rows = example();
+        for (dark, talking_only) in [(true, false), (false, false), (true, true), (false, true)] {
+            let size = vec2(WIDTH, height(rows.len())) + Vec2::splat(2.0 * MARGIN);
+            // Draws nothing until the app's fonts and theme are installed.
+            let mut h = Harness::builder().with_size(size).build_ui_state(
+                |ui, ready: &mut bool| {
+                    if !*ready {
+                        return;
+                    }
+                    // A bright, busy background like a game's, to show what shows through.
+                    let all = ui.max_rect();
+                    for (i, color) in [
+                        egui::Color32::from_rgb(0x1e, 0x5b, 0xb8),
+                        egui::Color32::from_rgb(0x6a, 0x2f, 0x9e),
+                        egui::Color32::from_rgb(0xd9, 0x8a, 0x2b),
+                        egui::Color32::from_rgb(0x2e, 0x8b, 0x57),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let band = all.height() / 4.0;
+                        let top = all.top() + i as f32 * band;
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                pos2(all.left(), top),
+                                pos2(all.right(), top + band),
+                            ),
+                            0.0,
+                            color,
+                        );
+                    }
+                    let area = Rect::from_min_size(
+                        all.min + Vec2::splat(MARGIN),
+                        size - Vec2::splat(2.0 * MARGIN),
+                    );
+                    let mut overlay = ui.new_child(UiBuilder::new().max_rect(area));
+                    draw(
+                        &mut overlay,
+                        &Directory::default(),
+                        "Squad voice",
+                        &rows,
+                        talking_only,
+                        false,
+                    );
+                },
+                false,
+            );
+            ui::install(&h.ctx);
+            ui::apply(
+                &h.ctx,
+                ui::Appearance {
+                    mode: if dark {
+                        ui::Mode::Dark
+                    } else {
+                        ui::Mode::Light
+                    },
+                    ..Default::default()
+                },
+            );
+            *h.state_mut() = true;
+            h.run_steps(3);
+            assert!(h.query_by_label_contains("Squad voice").is_some());
+            assert!(h.query_by_label("Mitglied bb10").is_some());
+            assert_eq!(h.query_by_label("Olive").is_some(), !talking_only);
+            if let Ok(dir) = std::env::var("RUSTTALK_OVERLAY_SCREENSHOTS") {
+                std::fs::create_dir_all(&dir).unwrap();
+                let theme = if dark { "dark" } else { "light" };
+                let who = if talking_only {
+                    "talking-only"
+                } else {
+                    "everyone"
+                };
+                h.render()
+                    .unwrap()
+                    .save(format!("{dir}/overlay-{theme}-{who}.png"))
+                    .unwrap();
+            }
+        }
     }
 }

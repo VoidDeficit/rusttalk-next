@@ -196,6 +196,8 @@ pub struct Settings {
     /// This device only, never synced.
     pub overlay: bool,
     pub overlay_corner: crate::call::game_overlay::Corner,
+    /// Show only the people talking right now.
+    pub overlay_talking_only: bool,
 }
 
 impl Settings {
@@ -279,6 +281,7 @@ impl Default for Settings {
             sensitive: Default::default(),
             overlay: false,
             overlay_corner: Default::default(),
+            overlay_talking_only: false,
         }
     }
 }

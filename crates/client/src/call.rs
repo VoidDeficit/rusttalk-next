@@ -1611,6 +1611,12 @@ fn overlay_settings(ui: &mut Ui, s: &mut Settings) {
     if !s.overlay {
         return;
     }
+    ui::toggle_row(
+        ui,
+        &mut s.overlay_talking_only,
+        t!("overlay.talking_only"),
+        t!("overlay.talking_only_help"),
+    );
     let label = t!("overlay.corner");
     ui::setting_row(ui, label, "", |ui| {
         let combo = ComboBox::from_id_salt(label)
