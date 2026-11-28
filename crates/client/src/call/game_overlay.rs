@@ -469,28 +469,10 @@ mod tests {
                     if !*ready {
                         return;
                     }
-                    // A bright, busy background like a game's, to show what shows through.
+                    // One plain colour standing in for a game behind the overlay.
                     let all = ui.max_rect();
-                    for (i, color) in [
-                        egui::Color32::from_rgb(0x1e, 0x5b, 0xb8),
-                        egui::Color32::from_rgb(0x6a, 0x2f, 0x9e),
-                        egui::Color32::from_rgb(0xd9, 0x8a, 0x2b),
-                        egui::Color32::from_rgb(0x2e, 0x8b, 0x57),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let band = all.height() / 4.0;
-                        let top = all.top() + i as f32 * band;
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                pos2(all.left(), top),
-                                pos2(all.right(), top + band),
-                            ),
-                            0.0,
-                            color,
-                        );
-                    }
+                    ui.painter()
+                        .rect_filled(all, 0.0, egui::Color32::from_rgb(0x1e, 0x5b, 0xb8));
                     let area = Rect::from_min_size(
                         all.min + Vec2::splat(MARGIN),
                         size - Vec2::splat(2.0 * MARGIN),
