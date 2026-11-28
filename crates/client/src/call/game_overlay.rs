@@ -446,7 +446,7 @@ mod tests {
             server_muted: false,
         };
         vec![
-            row(1, "Olive", false, false, false),
+            row(1, "Robin", false, false, false),
             row(2, "Mitglied bb10", true, false, false),
             row(3, "Sam", false, true, false),
             row(4, "Alex Quietfield", false, true, true),
@@ -521,7 +521,7 @@ mod tests {
             *h.state_mut() = true;
             h.run_steps(3);
             assert!(h.query_by_label("Mitglied bb10").is_some());
-            assert_eq!(h.query_by_label("Olive").is_some(), !talking_only);
+            assert_eq!(h.query_by_label("Robin").is_some(), !talking_only);
             if let Ok(dir) = std::env::var("RUSTTALK_OVERLAY_SCREENSHOTS") {
                 std::fs::create_dir_all(&dir).unwrap();
                 let theme = if dark { "dark" } else { "light" };
