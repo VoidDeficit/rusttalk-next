@@ -1068,7 +1068,24 @@ fn tile(
         };
         response.widget_info(|| WidgetInfo::labeled(role, true, &entry.name));
     }
-    if response.double_clicked() && !controlling {
+    // A person's or a watched screen's tile: one click focuses it, or lets go (a tap
+    // shows its buttons first; the strip's own click already focuses, and a click on
+    // a screen not watched yet watches it). A terminal or diagram takes its clicks
+    // itself: it focuses on a double click.
+    let toggle = match entry.tile {
+        Tile::Person(_) | Tile::Screen(_) | Tile::Preview => {
+            let bar = ui.data(|data| data.get_temp::<Rect>(tools_id(&entry.tile)));
+            let on_bar = (bar.zip(response.interact_pointer_pos()))
+                .is_some_and(|(bar, at)| bar.contains(at));
+            response.clicked()
+                && !on_bar
+                && !reveal
+                && !(state.spotlight && !state.big)
+                && watch_click.is_none()
+        }
+        Tile::Terminal(_) | Tile::Diagram(_) => response.double_clicked(),
+    };
+    if toggle && !controlling {
         acts.push(if state.focused {
             Act::Unfocus
         } else {
@@ -1095,7 +1112,8 @@ fn tile(
             })
             .flatten()
         } else {
-            person::interact(ui, &response, &target, true)
+            // A click focuses; the profile card opens on a right click instead.
+            person::context_card(ui, &response, &target)
         };
         if let Some(picked) = picked {
             acts.push(Act::Person(person, picked));
@@ -1699,6 +1717,11 @@ fn stream_badge(ui: &Ui, tile: Rect, entry: &Tile, viewers: Option<usize>) -> Re
 
 /// The hover buttons at the top right of a tile: focus, minimize, full screen,
 /// stop watching and volume, as many as fit.
+/// Where a tile's buttons were last drawn (`tools`).
+fn tools_id(tile: &Tile) -> UiId {
+    UiId::unique(("tile tools", tile))
+}
+
 fn tools(
     ui: &mut Ui,
     rect: Rect,
@@ -1708,6 +1731,7 @@ fn tools(
     acts: &mut Vec<Act>,
     tapped: bool,
 ) {
+    ui.data_mut(|data| data.remove::<Rect>(tools_id(&entry.tile)));
     let person = entry.peer.person;
     let is_person = matches!(entry.tile, Tile::Person(_));
     // Kept while the volume menu is open, which the pointer leaves the tile for.
@@ -1749,6 +1773,8 @@ fn tools(
         pos2(rect.right() - GAP - width, rect.top() + GAP),
         vec2(width, tool.y),
     );
+    // Clicks here are the buttons', even a disabled one's: never the tile's focus.
+    ui.data_mut(|data| data.insert_temp(tools_id(&entry.tile), bar));
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(bar)

@@ -295,6 +295,16 @@ pub fn interact(ui: &Ui, response: &Response, person: &Person, at_click: bool) -
     card.or(menu)
 }
 
+/// The profile card on a right click (or a long press) on `response`, at the
+/// pointer; the left click stays free for the tile.
+pub fn context_card(ui: &Ui, response: &Response, person: &Person) -> Option<Pick> {
+    let name = person.server.member_name(&person.person);
+    ui::context_card(ui, popup_id(response, person), response, &name, |ui| {
+        person.card(ui)
+    })
+    .flatten()
+}
+
 /// The shared profile card without a person context menu, for rows with their own menu.
 pub(super) fn profile(
     ui: &Ui,

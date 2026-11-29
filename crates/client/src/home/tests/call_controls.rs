@@ -926,3 +926,41 @@ fn share_dialog_picks_from_pictures() {
         }
     }
 }
+
+/// A click on someone's tile focuses them and a second lets go; a right click opens
+/// their profile card at the pointer.
+#[test]
+fn a_click_focuses_a_tile_and_a_right_click_shows_the_card() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    // The biggest "Ann": the sidebar lists her too.
+    let area = |h: &Harness<'_, Option<Screen>>| {
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .map(|node| node.rect().area())
+            .fold(0.0, f32::max)
+    };
+    let click = |h: &mut Harness<'_, Option<Screen>>, secondary: bool| {
+        let node = h
+            .get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+            .unwrap();
+        if secondary {
+            node.click_secondary();
+        } else {
+            node.click();
+        }
+        h.run_steps(4);
+    };
+    let before = area(&h);
+    click(&mut h, false);
+    let focused = area(&h);
+    assert!(focused > before * 1.5, "{before} -> {focused}");
+    click(&mut h, false);
+    assert!(area(&h) < focused);
+    click(&mut h, true);
+    assert!(
+        h.query_by_label(t!("home.message")).is_some(),
+        "the card opened"
+    );
+}

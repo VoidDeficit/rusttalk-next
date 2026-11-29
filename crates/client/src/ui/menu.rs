@@ -539,6 +539,15 @@ fn open_context<R>(
     width: f32,
     add: impl FnOnce(&mut Menu) -> R,
 ) -> Option<R> {
+    if context_wanted(anchor) {
+        popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+    }
+    show(popup, width, add)
+}
+
+/// Whether a right click or hold this pass belongs to `anchor` though something
+/// inside it took it, so its context popup should open.
+pub(crate) fn context_wanted(anchor: &Response) -> bool {
     let ctx = &anchor.ctx;
     // A selectable label or link can own the hold or right click inside a row.
     // Nested menus (e.g. a saved file inside a message) get first choice as
@@ -548,20 +557,18 @@ fn open_context<R>(
     let shield = ctx
         .input(|i| i.pointer.interact_pos())
         .is_some_and(|at| shielded(ctx, anchor.rect, at));
-    if anchor.enabled() && asked && !shield && anchor.container_contains_pointer() {
-        let key = egui::Id::unique("handled context hold");
-        let pass = ctx.cumulative_pass_nr();
-        let first = ctx.data_mut(|data| {
-            let first = data.get_temp::<u64>(key) != Some(pass);
-            data.insert_temp(key, pass);
-            first
-        });
-        // An anchor that took the click itself opens anyway.
-        if first && !anchor.secondary_clicked() {
-            popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
-        }
+    if !(anchor.enabled() && asked && !shield && anchor.container_contains_pointer()) {
+        return false;
     }
-    show(popup, width, add)
+    let key = egui::Id::unique("handled context hold");
+    let pass = ctx.cumulative_pass_nr();
+    let first = ctx.data_mut(|data| {
+        let first = data.get_temp::<u64>(key) != Some(pass);
+        data.insert_temp(key, pass);
+        first
+    });
+    // An anchor that took the click itself opens anyway.
+    first && !anchor.secondary_clicked()
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", test))]

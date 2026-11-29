@@ -707,6 +707,40 @@ pub fn card_popup<R>(
         .map(|inner| inner.inner)
 }
 
+/// `card_popup` that opens at the pointer on a right click or a long press,
+/// leaving the left click to `anchor` (a call's tile focuses with it).
+pub fn context_card<R>(
+    ui: &Ui,
+    id: Id,
+    anchor: &Response,
+    label: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let c = colors(ui);
+    let frame = Frame::new()
+        .fill(c.raised)
+        .stroke(Stroke::new(1.0, c.border))
+        .corner_radius(RADIUS_WINDOW)
+        .inner_margin(Margin::same(SPACE_L as i8))
+        .shadow(ui.visuals().popup_shadow);
+    let wanted = super::menu::context_wanted(anchor);
+    let mut popup = Popup::context_menu(anchor)
+        .id(id.with("card"))
+        .kind(PopupKind::Popup)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(frame)
+        .accessible_name(label);
+    if wanted {
+        popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+    }
+    popup
+        .show(|ui| {
+            ui.set_width(fit(ui.ctx(), POPUP_WIDTH) - 2.0 * SPACE_L);
+            add(ui)
+        })
+        .map(|inner| inner.inner)
+}
+
 /// A larger popup above the right end of `anchor`, open while `open` is set; a click
 /// outside it and `keep` or Escape clears it. The frame has no padding, so a rail or a
 /// bar can run to its edges.
