@@ -7,7 +7,7 @@
 //! Nothing here contacts a provider: a link is made from the handle the person typed,
 //! on the provider's own address, and opened only when someone taps it.
 
-use eframe::egui::Ui;
+use eframe::egui::{Ui, Vec2};
 use rusttalk_core::connections::{Card, Provider};
 use serde::{Deserialize, Serialize};
 
@@ -148,16 +148,6 @@ pub(crate) fn name(provider: Provider) -> &'static str {
     }
 }
 
-/// The shape of a profile address there, so the person knows what to paste.
-fn address(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Steam => "steamcommunity.com/id/…",
-        Provider::YouTube => "youtube.com/@…",
-        Provider::Reddit => "reddit.com/user/…",
-        Provider::Spotify => "open.spotify.com/user/…",
-    }
-}
-
 /// The emoji standing for a provider on a card; there are no brand pictures, and these
 /// say the same thing without shipping someone's logo.
 pub(crate) fn glyph(provider: Provider) -> &'static str {
@@ -261,13 +251,37 @@ pub fn privacy_page(ui: &mut Ui, home: &mut Home) {
     }
 }
 
-/// Settings → Connected Apps: the profiles on the card, and which of them show.
+/// Settings → Connected Apps: the accounts on the card, and which of them show.
 pub fn apps_page(ui: &mut Ui, home: &mut Home) {
     let mut settings = home.voice.audio.settings();
     let before = settings.clone();
 
     ui::page_section(ui, t!("connections.links"));
     ui.weak(t!("connections.links_help"));
+
+    // A row of provider marks to add one, as Discord puts it above the accounts.
+    ui.add_space(ui::SPACE_S);
+    ui::caption_label(ui, t!("connections.add"));
+    ui.horizontal_wrapped(|ui| {
+        for provider in Provider::ALL {
+            if (ui::icon_button(
+                ui,
+                glyph(provider),
+                name(provider),
+                ui::Look::Plain,
+                Vec2::splat(ui::TOUCH_TARGET),
+            ))
+            .clicked()
+            {
+                settings.connections.push(Connection {
+                    provider: provider.key().to_owned(),
+                    handle: String::new(),
+                    shown: true,
+                });
+            }
+        }
+    });
+
     if settings.connections.is_empty() {
         ui.add_space(ui::SPACE_S);
         ui.weak(t!("connections.none_yet"));
@@ -279,47 +293,38 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             remove = Some(index);
             continue;
         };
-        ui::setting_row(ui, name(provider), address(provider), |ui| {
+        ui.add_space(ui::SPACE_S);
+        ui::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(
-                    ui::field(&mut connection.handle)
-                        .hint_text(t!("connections.handle_hint"))
-                        .desired_width(200.0),
-                );
-                if ui::small_close(ui, t!("connections.remove")).clicked() {
-                    remove = Some(index);
-                }
+                ui.label(crate::emoji::text(glyph(provider)).size(ui::TEXT_ICON_LARGE));
+                ui.add(egui::Label::new(ui::bold(name(provider))).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui::small_close(ui, t!("connections.remove")).clicked() {
+                        remove = Some(index);
+                    }
+                });
             });
+            ui.add(
+                ui::field(&mut connection.handle)
+                    .hint_text(t!("connections.handle_hint"))
+                    .desired_width(f32::INFINITY),
+            );
+            if provider.handle(&connection.handle).is_none() && !connection.handle.trim().is_empty()
+            {
+                error_text(ui, t!("connections.handle_error"));
+            }
+            let label = t!("connections.display", app = name(provider));
+            ui::toggle_row(
+                ui,
+                &mut connection.shown,
+                &label,
+                t!("connections.display_help"),
+            );
         });
-        if provider.handle(&connection.handle).is_none() && !connection.handle.trim().is_empty() {
-            error_text(ui, t!("connections.handle_error"));
-        }
-        let label = t!("connections.display", app = name(provider));
-        ui::toggle_row(
-            ui,
-            &mut connection.shown,
-            &label,
-            t!("connections.display_help"),
-        );
     }
     if let Some(index) = remove {
         settings.connections.remove(index);
     }
-
-    // Any number of accounts, also several on the same site.
-    ui.add_space(ui::SPACE_M);
-    ui.horizontal_wrapped(|ui| {
-        ui.weak(t!("connections.add"));
-        for provider in Provider::ALL {
-            if ui::secondary(ui, name(provider)).clicked() {
-                settings.connections.push(Connection {
-                    provider: provider.key().to_owned(),
-                    handle: String::new(),
-                    shown: true,
-                });
-            }
-        }
-    });
 
     // A card is one encrypted field, so only so many links fit; say how many do.
     let wanted = (settings.connections.iter())
