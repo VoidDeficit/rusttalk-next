@@ -1,0 +1,56 @@
+name: Experimental server images
+
+# Builds the server images from this branch for the Pelican egg's experimental
+# channel. Pushes ghcr.io/<owner>/rusttalk-api and rusttalk-index with
+# exp-<short sha>-<arch> and experimental-<arch>. Unlike Release, it builds no
+# clients, signs nothing and publishes no GitHub release.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['connections-experimental']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: experimental-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Server images
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          # GHCR names are lowercase, while the owner may not be.
+          owner="${OWNER,,}"
+          tag="exp-${SHA:0:7}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for service in api index; do
+            image="ghcr.io/$owner/rusttalk-$service"
+            docker build --build-arg SERVICE=$service --target $service \
+              -f services/api/Dockerfile -t "$image:$tag-${{ matrix.arch }}" .
+            docker tag "$image:$tag-${{ matrix.arch }}" "$image:experimental-${{ matrix.arch }}"
+            docker push "$image:$tag-${{ matrix.arch }}"
+            docker push "$image:experimental-${{ matrix.arch }}"
+          done
+          {
+            echo "### Experimental images built"
+            echo ""
+            echo "Tag: \`$tag-${{ matrix.arch }}\` (also \`experimental-${{ matrix.arch }}\`)"
+            echo ""
+            echo "Egg version: \`$tag\`"
+          } >> "$GITHUB_STEP_SUMMARY"
