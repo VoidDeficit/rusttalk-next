@@ -2269,3 +2269,20 @@ admin.stats_history_empty = Not enough data yet. A point is added every 10 secon
 admin.stats_history_help = Kept in memory for 24 hours and starts over when the server restarts.
 perm.view_server_stats = View server statistics
 perm.view_server_stats_help = See how much traffic, storage and memory the server uses. Only counts and sizes, no content.
+
+# crates/client/src/home.rs: date lines between days (#718)
+chat.today = Today
+chat.yesterday = Yesterday
+chat.day_date = {month} {day}, {year}
+time.month_1 = January
+time.month_2 = February
+time.month_3 = March
+time.month_4 = April
+time.month_5 = May
+time.month_6 = June
+time.month_7 = July
+time.month_8 = August
+time.month_9 = September
+time.month_10 = October
+time.month_11 = November
+time.month_12 = December

@@ -2265,3 +2265,20 @@ admin.stats_history_empty = Nog niet genoeg gegevens. Elke 10 seconden komt er e
 admin.stats_history_help = Wordt 24 uur in het geheugen bewaard en begint opnieuw als de server herstart.
 perm.view_server_stats = Serverstatistieken bekijken
 perm.view_server_stats_help = Zien hoeveel verkeer, opslag en geheugen de server gebruikt. Alleen aantallen en groottes, geen inhoud.
+
+# crates/client/src/home.rs: date lines between days (#718), machine translated
+chat.today = Vandaag
+chat.yesterday = Gisteren
+chat.day_date = {day} {month} {year}
+time.month_1 = januari
+time.month_2 = februari
+time.month_3 = maart
+time.month_4 = april
+time.month_5 = mei
+time.month_6 = juni
+time.month_7 = juli
+time.month_8 = augustus
+time.month_9 = september
+time.month_10 = oktober
+time.month_11 = november
+time.month_12 = december
