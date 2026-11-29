@@ -471,7 +471,7 @@ impl Home {
         let browse = servers.is_empty();
         let mut friends = Friends::default();
         friends.adopt(&net.contacts());
-        Ok(Self {
+        let mut home = Self {
             identity,
             net,
             view: if browse { View::Find } else { View::Server(0) },
@@ -534,7 +534,15 @@ impl Home {
             notify: Notify::open(&data_dir, notify::unix_now()),
             focused: true,
             restored: false,
-        })
+        };
+        // A sign-in from an earlier start keeps working: ask Spotify again with the
+        // saved token. With no token the person picks Connect, so no browser opens by
+        // itself.
+        let client_id = home.voice.audio.settings().spotify_client_id;
+        if !client_id.trim().is_empty() && crate::spotify::token().is_some() {
+            let _ = home.spotify.start(&client_id);
+        }
+        Ok(home)
     }
 
     /// Do not disturb, picked on this or another of my devices: no notifications or

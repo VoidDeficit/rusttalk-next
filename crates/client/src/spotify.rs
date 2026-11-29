@@ -115,18 +115,26 @@ fn run(
 ) -> Result<()> {
     let mut refresh = match token() {
         Some(token) => token,
-        None => {
-            let token = Zeroizing::new(sign_in(client_id, stopped)?);
-            save_token(&token);
-            token
-        }
+        None => sign_in_and_save(client_id, stopped)?,
     };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
-    let (first, renewed) = access_token(client_id, &refresh)?;
+    // Spotify may refuse a token it gave before (revoked, or another app now): sign in
+    // again rather than being stuck on a token that can never work.
+    let (first, renewed) = match access_token(client_id, &refresh) {
+        Ok(pair) => pair,
+        Err(error) => {
+            tracing::info!(error = %format_args!("{error:#}"), "the saved Spotify token was refused");
+            forget_token();
+            refresh = sign_in_and_save(client_id, stopped)?;
+            access_token(client_id, &refresh)?
+        }
+    };
     let mut access = Zeroizing::new(first);
     if let Some(renewed) = renewed {
+        // Spotify rotates the token: keep the newest one, or the next start cannot ask.
+        save_token(&renewed);
         refresh = Zeroizing::new(renewed);
     }
     *lock(state) = State::On;
@@ -140,9 +148,7 @@ fn run(
                 let (new_access, renewed) = access_token(client_id, &refresh)?;
                 access = Zeroizing::new(new_access);
                 if let Some(renewed) = renewed {
-                    if running(stopped) {
-                        save_token(&renewed);
-                    }
+                    save_token(&renewed);
                     refresh = Zeroizing::new(renewed);
                 }
                 continue;
@@ -159,12 +165,14 @@ fn run(
     }
 }
 
-/// Whether the person still wants Spotify asked: a dropped sender means they stopped it.
-fn running(stopped: &std::sync::mpsc::Receiver<()>) -> bool {
-    !matches!(
-        stopped.try_recv(),
-        Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected)
-    )
+/// Ask the person to allow RustTalk, and keep the token Spotify gives.
+fn sign_in_and_save(
+    client_id: &str,
+    stopped: &std::sync::mpsc::Receiver<()>,
+) -> Result<Zeroizing<String>> {
+    let token = Zeroizing::new(sign_in(client_id, stopped)?);
+    save_token(&token);
+    Ok(token)
 }
 
 /// Why a request for the current track failed.
