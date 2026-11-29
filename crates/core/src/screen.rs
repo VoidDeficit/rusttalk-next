@@ -161,6 +161,56 @@ struct BgraFrame {
     pixels: Vec<u8>,
 }
 
+/// A small RGBA picture of a screen or window, for the share picker.
+#[derive(Clone, Debug)]
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// One small picture of `source`, at most `max_width` wide. Blocks up to about a
+/// second; minimized windows and the Linux picker entry have none.
+pub fn thumbnail(source: &ScreenSource, max_width: u32) -> Result<Thumbnail> {
+    #[cfg(windows)]
+    return platform::thumbnail(source, max_width);
+    #[cfg(not(windows))]
+    {
+        let _ = (source, max_width);
+        anyhow::bail!("screen thumbnails are unavailable on this platform")
+    }
+}
+
+/// Shrink a BGRA frame to at most `max_width` wide as RGBA, averaging each block.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn shrink_bgra(width: u32, height: u32, bgra: &[u8], max_width: u32) -> Thumbnail {
+    let step = width.div_ceil(max_width.max(1)).max(1);
+    let (w, h) = ((width / step).max(1), (height / step).max(1));
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            let mut count = 0;
+            for sy in (y * step)..((y + 1) * step).min(height) {
+                for sx in (x * step)..((x + 1) * step).min(width) {
+                    let at = ((sy * width + sx) * 4) as usize;
+                    for (s, v) in sum.iter_mut().zip(&bgra[at..at + 4]) {
+                        *s += u32::from(*v);
+                    }
+                    count += 1;
+                }
+            }
+            let [b, g, r, _] = sum.map(|s| (s / count.max(1)) as u8);
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    Thumbnail {
+        width: w,
+        height: h,
+        rgba,
+    }
+}
+
 /// The RGBA size of a frame, refused when out of range: check before allocating one.
 pub fn frame_bytes(width: u32, height: u32) -> Result<usize> {
     ensure!(
@@ -699,6 +749,20 @@ pub async fn start_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnails_average_blocks_and_swap_to_rgba() {
+        // 4x2 BGRA: left half blue, right half red.
+        let blue = [255, 0, 0, 255];
+        let red = [0, 0, 255, 255];
+        let row = [blue, blue, red, red].concat();
+        let frame = [row.clone(), row].concat();
+        let small = shrink_bgra(4, 2, &frame, 2);
+        assert_eq!((small.width, small.height), (2, 1));
+        assert_eq!(small.rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
+        let same = shrink_bgra(4, 2, &frame, 100);
+        assert_eq!((same.width, same.height), (4, 2));
+    }
 
     #[test]
     fn frame_size_bounds() {

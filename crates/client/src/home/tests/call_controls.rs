@@ -624,3 +624,72 @@ fn the_whole_call_goes_full_screen() {
         }
     }
 }
+
+/// The share dialog: windows and screens in tabs of pictures, the stream's settings
+/// behind the gear, and Share starts the picked one with them.
+#[test]
+fn share_dialog_picks_from_pictures() {
+    use crate::call::{Sharing, share_picker};
+    use crate::screen::Kind;
+    let Ok(found) = crate::screen::targets() else {
+        return;
+    };
+    // Made-up names, so screenshots never show this computer's windows.
+    let named = |kind: Kind, names: &[&str]| -> Vec<_> {
+        let mut found: Vec<_> = found.iter().filter(|t| t.kind == kind).cloned().collect();
+        let source = found.pop();
+        names
+            .iter()
+            .filter_map(|name| {
+                let mut t = source.clone()?;
+                t.name = (*name).into();
+                Some(t)
+            })
+            .collect()
+    };
+    let mut targets = named(Kind::Monitor, &["Screen 1", "Screen 2"]);
+    targets.extend(named(Kind::Window, &["Notes", "Browser", "Paint"]));
+    if !targets.iter().any(|t| t.kind == Kind::Window) {
+        return;
+    }
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        for size in [Vec2::new(390.0, 844.0), Vec2::new(1100.0, 700.0)] {
+            let mut h = in_call(dark, size, data.path());
+            share_picker::open_with(
+                &mut h.state_mut().as_mut().unwrap().0.voice,
+                targets.clone(),
+            );
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::RadioButton, "Notes")
+                .click();
+            h.run_steps(2);
+            capture(&mut h, size, dark, "share-picker");
+            h.get_by_label(t!("call.stream_settings")).click();
+            h.run_steps(3);
+            capture(&mut h, size, dark, "share-picker-gear");
+            h.get_by_label(t!("call.mode_gaming")).click();
+            h.run_steps(3);
+            h.get_by_label(&format!("🖥  {}", t!("call.screens")))
+                .click();
+            h.run_steps(2);
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Screen 2")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Browser")
+                    .is_none()
+            );
+            h.get_by_label(&format!("🗗  {}", t!("call.windows")))
+                .click();
+            h.run_steps(2);
+            h.get_by_label(t!("call.share")).click();
+            h.run_steps(3);
+            let voice = &home(&h).voice;
+            assert!(voice.sharing == Sharing::Starting, "sharing started");
+            let s = voice.audio.settings();
+            assert_eq!((s.screen_height, s.screen_fps), (Some(1440), 60));
+        }
+    }
+}

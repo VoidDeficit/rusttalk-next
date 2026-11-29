@@ -680,7 +680,7 @@ fn screen_quick_options(m: &mut ui::Menu, s: &mut crate::audio::Settings) -> boo
 
 /// Quality and frame rate as submenus, then the cursor: the same rows before and
 /// while sharing. Returns `now` with what was picked.
-fn screen_option_rows(m: &mut ui::Menu, now: screen::Options) -> screen::Options {
+pub(super) fn screen_option_rows(m: &mut ui::Menu, now: screen::Options) -> screen::Options {
     let mut options = now;
     m.submenu("📺", t!("call.quality"), |m| {
         for (height, label, _) in super::screen_qualities() {
@@ -1326,7 +1326,7 @@ pub(super) fn sound_menu(
 
 /// t!("call.all_system_audio") and each app playing now, with a check on the `chosen`
 /// ones, then a refresh. `none` adds t!("call.no_sound") on top.
-fn sound_rows(
+pub(super) fn sound_rows(
     m: &mut ui::Menu,
     apps: &Mutex<Listing<App>>,
     chosen: &[App],
