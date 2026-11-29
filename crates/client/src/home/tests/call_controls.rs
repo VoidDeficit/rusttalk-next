@@ -624,3 +624,69 @@ fn the_whole_call_goes_full_screen() {
         }
     }
 }
+
+/// With the chat under the call on a wide window, the member list moves under the
+/// call too, beside the chat, so the call spans the whole width.
+#[test]
+fn members_sit_under_the_call_beside_its_chat() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
+        h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+        h.run_steps(4);
+        let members = h
+            .get_by_label(&t!("home.members_count", count = 2).to_uppercase())
+            .rect();
+        assert!(members.top() > size.y / 3.0, "under the call: {members:?}");
+        assert!(members.left() > size.x * 0.6, "beside the chat");
+        capture(&mut h, size, dark, "members-under-call");
+        // The call above, chat only: the list goes back beside everything.
+        h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = true;
+        h.run_steps(4);
+        let members = h
+            .get_by_label(&t!("home.members_count", count = 2).to_uppercase())
+            .rect();
+        assert!(members.top() < size.y / 3.0, "beside the call: {members:?}");
+    }
+}
+
+/// The member list under the call: a click on someone shows their card, a right
+/// click their menu, as beside the chat.
+#[test]
+fn the_member_list_under_the_call_takes_clicks() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+    h.run_steps(4);
+    let row = |h: &Harness<'_, Option<Screen>>| {
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .find(|node| node.rect().left() > size.x * 0.6 && node.rect().top() > size.y * 0.5)
+            .map(|node| node.rect())
+            .expect("Ann in the member list under the call")
+    };
+    let at = row(&h).center();
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .find(|node| node.rect().center() == at)
+        .unwrap()
+        .click();
+    h.run_steps(4);
+    capture(&mut h, size, true, "member-card");
+    assert!(
+        h.query_by_label(t!("home.message")).is_some(),
+        "the card opened"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .find(|node| node.rect().center() == at)
+        .unwrap()
+        .click_secondary();
+    h.run_steps(4);
+    capture(&mut h, size, true, "member-menu");
+    assert!(
+        h.query_by_label(t!("common.details")).is_some(),
+        "the menu opened"
+    );
+}
