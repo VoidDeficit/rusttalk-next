@@ -314,8 +314,9 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
                 .dm_server(person)
                 .map_or(&none, |i| &home.servers[i].dir);
             // What they are playing says more than "Online", as in Discord.
+            let line = home.voice.audio.snapshot().music_status;
             let caption = (dir.members.get(person))
-                .and_then(person::activity_text)
+                .and_then(|member| person::activity_text(member, line))
                 .unwrap_or(caption);
             ui::right_row(ui, ROW, |ui| {
                 let button = |ui: &mut Ui, glyph: &str, tip: &str| {

@@ -3870,6 +3870,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     const ROW: f32 = 40.0;
     let server = &home.servers[index];
     let dir = &server.dir;
+    let line = home.voice.audio.snapshot().music_status;
     let grouped = MemberGroups::cached(ui.ctx(), dir);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -3919,7 +3920,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                     } else {
                         emoji::text(&label)
                     };
-                    let activity = person::activity_text(member);
+                    let activity = person::activity_text(member, line);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add(Label::new(text).truncate());

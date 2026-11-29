@@ -130,8 +130,9 @@ fn run(
         refresh = Zeroizing::new(renewed);
     }
     *lock(state) = State::On;
+    let mut art = None;
     loop {
-        match currently_playing(&client, &access) {
+        match currently_playing(&client, &access, &mut art) {
             Ok(playing) => *lock(music) = playing,
             Err(Fetch::Expired) => {
                 // Access tokens last an hour; Spotify may also hand back a new refresh
@@ -176,6 +177,7 @@ enum Fetch {
 fn currently_playing(
     client: &reqwest::blocking::Client,
     access: &str,
+    art: &mut Option<(String, String)>,
 ) -> Result<Option<Music>, Fetch> {
     let response = client
         .get("https://api.spotify.com/v1/me/player/currently-playing")
@@ -215,6 +217,7 @@ fn currently_playing(
         position_ms: reply["progress_ms"].as_u64().unwrap_or(0) as u32,
         duration_ms: item["duration_ms"].as_u64().unwrap_or(0) as u32,
         at: now_ms(),
+        art: album_art(client, item, art),
     };
     Ok(music.cleaned())
 }
@@ -312,6 +315,54 @@ fn sign_in(client_id: &str, stopped: &std::sync::mpsc::Receiver<()>) -> Result<S
     (reply["refresh_token"].as_str())
         .map(str::to_owned)
         .context("Spotify sent no refresh token")
+}
+
+/// The album picture of the track, as a small JPEG in base64: taken once per cover and
+/// kept, so the ten-second poll does not fetch it again.
+fn album_art(
+    client: &reqwest::blocking::Client,
+    item: &Value,
+    cache: &mut Option<(String, String)>,
+) -> Option<String> {
+    let url = (item["album"]["images"].as_array()?)
+        .iter()
+        .filter_map(|image| Some((image["width"].as_u64().unwrap_or(0), image["url"].as_str()?)))
+        .filter(|(width, _)| *width >= 96)
+        .min_by_key(|(width, _)| *width)
+        .map(|(_, url)| url.to_owned())?;
+    if let Some((cached, art)) = cache.as_ref()
+        && *cached == url
+    {
+        return Some(art.clone());
+    }
+    let bytes = client
+        .get(&url)
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .ok()?;
+    if bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.thumbnail(96, 96);
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70)
+        .encode_image(&image)
+        .ok()?;
+    use base64::Engine as _;
+    let art = base64::engine::general_purpose::URL_SAFE.encode(&jpeg);
+    *cache = Some((url, art.clone()));
+    Some(art)
 }
 
 /// The value of `name` in the query of an HTTP request line.

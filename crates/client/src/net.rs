@@ -3787,6 +3787,15 @@ async fn set_card(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut State) {
     match client.set_activity(&card).await {
         Ok(()) => state.card = None,
         Err(error) => {
+            // A server from before the picture size takes the card without the cover.
+            let mut plain = card.clone();
+            if let Some(music) = &mut plain.music {
+                music.art = None;
+            }
+            if plain != card && client.set_activity(&plain).await.is_ok() {
+                state.card = None;
+                return;
+            }
             tracing::warn!(error = %format_args!("{error:#}"), "setting connections card failed");
             state.card = None;
             ctx.send(Update::Failed(t!("net.card_failed").into()));

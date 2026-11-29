@@ -474,7 +474,8 @@ pub enum Metadata {
 impl Metadata {
     fn limit(self) -> usize {
         match self {
-            Self::ServerIcon | Self::Avatar | Self::EmojiImage => IMAGE_CIPHERTEXT,
+            // A card may carry a small album picture, so it gets the picture size.
+            Self::ServerIcon | Self::Avatar | Self::EmojiImage | Self::Activity => IMAGE_CIPHERTEXT,
             // W05 roles already have a 512-byte storage limit.
             Self::RoleName => 512,
             _ => SMALL_METADATA + HEADER + TAG,

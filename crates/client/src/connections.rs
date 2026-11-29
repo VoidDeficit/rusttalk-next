@@ -13,6 +13,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{audio::Settings, games, home::Home, spotify::State, ui};
 
+/// What a list shows under someone's name for what they are listening to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicLine {
+    /// The artist, as Discord does.
+    #[default]
+    Artist,
+    /// The track's own name.
+    Title,
+}
+
 /// Where a person's card is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -408,14 +408,17 @@ bio at 8 lines and 190 characters, which always fit.
 
 A member's connections card (`activity_ct`, `Metadata::Activity`) is space-key
 metadata holding a small JSON object:
-`{"playing": "<what they run>", "links": [{"provider": "<site>", "handle": "<handle>"}]}`.
+`{"playing": "<what they run>", "music": {"title", "artist", "position_ms",
+"duration_ms", "at", "art"}, "links": [{"provider": "<site>", "handle": "<handle>"}]}`.
 A person may list any number of accounts, several on the same site; only
 `steam`, `youtube`, `reddit` and `spotify` are kept, each with the handle part of
 that provider's own profile address. The playing line is at most 80 characters
-and never holds a link, and everything else is dropped when the card is read. A
-card is one encrypted field, so links that no longer fit the 1024 bytes are
-dropped from the end rather than clearing it. Servers store and forward it as
-ciphertext, like the bio.
+and never holds a link, and everything else is dropped when the card is read.
+`art` is the album cover, base64 of a 96×96 JPEG at most 48,000 characters, taken
+by the sharer; readers decode it as untrusted input. Because a card may carry
+that picture, `Metadata::Activity` uses the picture size (256 KiB, like an
+avatar) instead of the 1 KiB metadata cap; `Card::plaintext` drops links that no
+longer fit. Servers store and forward the card as ciphertext, like the bio.
 
 The desktop app keeps one default display name and one bio for the person,
 synced between their devices in the encrypted device sync blob together with

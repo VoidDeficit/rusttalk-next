@@ -194,6 +194,8 @@ pub struct Settings {
     pub share_activity: bool,
     /// The Client ID of the person's own Spotify app, for what they are listening to.
     pub spotify_client_id: String,
+    /// In lists: the artist (as Discord) or the track's own name under a name.
+    pub music_status: crate::connections::MusicLine,
     /// Notice a game running on this computer for the card. This device only: another
     /// computer plays another game.
     pub detect_games: bool,
@@ -295,6 +297,7 @@ impl Default for Settings {
             activity_servers: Default::default(),
             share_activity: false,
             spotify_client_id: String::new(),
+            music_status: Default::default(),
             detect_games: true,
             phone: Default::default(),
             phone_contacts: Vec::new(),

@@ -598,7 +598,9 @@ are kept in `voice.json`. Both stay on this device and are never synced.
   deletes the token and stops the requests. Only the track (title, artist, position
   and length) goes into the card, sealed like the bio and sent only to the servers
   Activity Privacy allows; the RustTalk server and the other providers never see the
-  token.
+  token. The album cover comes from Spotify's picture host on the person's own
+  device, is shrunk to 96×96 and sealed inside the card with everything else, so
+  readers get it from the RustTalk server and never contact Spotify themselves.
 - **Pasted web pictures:** When the person pastes a picture copied from a web
   page and the browser put only a still copy of a moving picture (GIF or WebP)
   on the clipboard, the desktop client downloads the original over HTTPS from

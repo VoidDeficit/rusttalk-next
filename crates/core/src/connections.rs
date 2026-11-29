@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 
 /// The most characters of a playing line; room for a long game title.
 pub const PLAYING_CHARS: usize = 80;
-/// A card's plaintext stays under the metadata cap (`keys::SMALL_METADATA`), with the
-/// longest line and many links still fitting; `Card::plaintext` drops what is over.
-pub const MAX_BYTES: usize = 1000;
+/// The card's plaintext stays under the metadata cap (`keys::IMAGE_CIPHERTEXT`): a
+/// track's album picture (at most [`ART_CHARS`]) and many links fit; `Card::plaintext`
+/// drops links that no longer do.
+pub const MAX_BYTES: usize = 64 * 1024;
 /// Cards keep at most this many links; the size cap usually bites first.
 pub const MAX_LINKS: usize = 32;
 /// Cards hold at most one link per provider.
@@ -140,8 +141,10 @@ pub struct Link {
     pub handle: String,
 }
 
-/// What a person is listening to, as their own device sent it.
+/// What a person is listening to, as their own device sent it. Missing fields read as
+/// empty, so a card written by another version still shows what it has.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Music {
     pub title: String,
     pub artist: String,
@@ -150,6 +153,9 @@ pub struct Music {
     /// Unix milliseconds when `position_ms` was read, so a reader can move it on while
     /// the same track keeps playing.
     pub at: i64,
+    /// The album picture, base64 of a small JPEG, taken and sealed by the sharer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
 }
 
 /// What a member shares about what they are doing.
@@ -250,6 +256,9 @@ fn links_from_any<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Link
 /// The most a track's line and artist may hold.
 pub const TITLE_CHARS: usize = 100;
 pub const ARTIST_CHARS: usize = 80;
+/// The most a base64 album picture may hold: about 36 KB of JPEG, enough for a 96×96
+/// cover, and far under the field's own cap.
+pub const ART_CHARS: usize = 48_000;
 
 impl Music {
     /// The track as it may be shown, or `None` when nothing is left of it.
@@ -265,6 +274,13 @@ impl Music {
         if self.at <= 0 {
             self.at = 0;
         }
+        self.art = (self.art.take()).filter(|art| {
+            !art.is_empty()
+                && art.len() <= ART_CHARS
+                && art
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_'))
+        });
         Some(self)
     }
 
@@ -511,6 +527,7 @@ mod tests {
                 position_ms: 25_000,
                 duration_ms: 183_000,
                 at: 1_000,
+                art: None,
             }),
             ..Card::default()
         };
@@ -545,6 +562,24 @@ mod tests {
         assert_eq!(music.artist.chars().count(), ARTIST_CHARS);
         assert_eq!(music.position_ms, 100);
         assert_eq!(music.at, 0);
+
+        // A picture travels as base64, capped, and anything else in it is dropped.
+        let art = Card::received(
+            serde_json::json!({"music": {"title": "x", "art": "AAAA"}})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(art.music.unwrap().art.as_deref(), Some("AAAA"));
+        let bad = serde_json::json!({"music": {
+            "title": "x", "art": format!("aa {} bb", "a/".repeat(ART_CHARS)),
+        }});
+        assert!(
+            Card::received(bad.to_string().as_bytes())
+                .music
+                .unwrap()
+                .art
+                .is_none()
+        );
     }
 
     #[test]

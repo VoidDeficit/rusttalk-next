@@ -29,8 +29,6 @@ pub enum Pick {
     AskToJoin,
     Details,
     EditProfile,
-    /// Open Settings → Connected Apps, for your own card's "Add a connection".
-    AddConnection,
     Befriend(Act),
     ShowVideo(bool),
     /// Mute for everyone, move or remove from a voice channel.
@@ -228,7 +226,14 @@ impl<'a> Person<'a> {
             ui::caption_label(ui, t!("connections.listening"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-                connections::icon(ui, Provider::Spotify, 36.0);
+                if let Some(texture) = music.art.as_deref().and_then(|art| album_art(ui, art)) {
+                    ui.add(egui::Image::new((
+                        texture.id(),
+                        eframe::egui::Vec2::splat(52.0),
+                    )));
+                } else {
+                    connections::icon(ui, Provider::Spotify, 36.0);
+                }
                 ui.vertical(|ui| {
                     ui.add(Label::new(ui::bold(&music.title)).truncate());
                     if !music.artist.is_empty() {
@@ -269,7 +274,7 @@ impl<'a> Person<'a> {
         let links: Vec<(Provider, &str)> = member
             .map(|mine| mine.activity.shown().collect())
             .unwrap_or_default();
-        if !links.is_empty() || self.me() {
+        if !links.is_empty() {
             ui.add_space(ui::SPACE_S);
             ui::caption_label(ui, t!("connections.card_links"));
             for (provider, handle) in links {
@@ -280,9 +285,6 @@ impl<'a> Person<'a> {
                     let text = format!("{} · {handle} ↗", connections::name(provider));
                     ui.hyperlink_to(ui::caption(text), url);
                 });
-            }
-            if self.me() && ui.link(t!("connections.add")).clicked() {
-                pick = Some(Pick::AddConnection);
             }
         }
         ui.add_space(ui::SPACE_M);
@@ -331,35 +333,58 @@ impl<'a> Person<'a> {
 /// What a list shows under someone's name, like Discord: what they are listening to,
 /// or the game they play and how many more things their card has. Nothing while they
 /// are offline, since a card left behind would claim they are still in it.
-pub(crate) fn activity_text(member: &Member) -> Option<String> {
+pub(crate) fn activity_text(member: &Member, line: connections::MusicLine) -> Option<String> {
     if member.presence == Presence::Offline {
         return None;
     }
-    // What they are listening to says more than what game is open.
-    if let Some(music) = &member.activity.music {
-        let line = if music.artist.is_empty() {
-            &music.title
-        } else {
-            &music.artist
-        };
-        return Some(format!("♪ {line}"));
-    }
+    // A game first, as Discord lists it; music next; never the links.
     let game = member.activity.playing.trim();
-    if game.is_empty() {
-        return None;
+    let music = member.activity.music.is_some();
+    if !game.is_empty() {
+        return Some(if music {
+            format!("{game} +1")
+        } else {
+            game.to_owned()
+        });
     }
-    let links = member.activity.links.len();
-    Some(if links == 0 {
-        game.to_owned()
-    } else {
-        format!("{game} +{links}")
-    })
+    // The track's name or its artist, as this device chose to read it.
+    let music = member.activity.music.as_ref()?;
+    let name = match line {
+        connections::MusicLine::Artist if !music.artist.is_empty() => &music.artist,
+        _ => &music.title,
+    };
+    Some(format!("♪ {name}"))
 }
 
 /// `ms` as the length of a track, like `3:07`.
 fn clock_ms(ms: u32) -> String {
     let seconds = ms / 1000;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// The album picture of a track, base64 in the card, decoded once and kept for the
+/// session by its own hash. Treated as hostile: a small, size-limited image only.
+fn album_art(ui: &Ui, art: &str) -> Option<egui::TextureHandle> {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    if art.len() > rusttalk_core::connections::ART_CHARS {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE.decode(art).ok()?;
+    let key: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let id = egui::Id::unique(("album art", key));
+    if let Some(texture) = ui.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    let frame = rusttalk_core::client::decode_profile_first_frame(&bytes).ok()?;
+    let image = frame.buffer();
+    let size = [image.width() as usize, image.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    let texture = ui
+        .ctx()
+        .load_texture("album art", pixels, Default::default());
+    ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+    Some(texture)
 }
 
 pub fn status_text(presence: Presence) -> &'static str {
@@ -444,7 +469,6 @@ pub fn apply(home: &mut Home, index: usize, person: Id, pick: Pick, now: f64) {
         Pick::AskToJoin => home.ask_to_join(index, person, now),
         Pick::Details => home.dialog = Some(Dialog::Member(index, person)),
         Pick::EditProfile => home.settings = Some(Tab::Profile),
-        Pick::AddConnection => home.settings = Some(Tab::ConnectedApps),
         Pick::Befriend(act) => home.befriend(person, act, now),
         Pick::ShowVideo(true) => {
             home.voice.hidden.remove(&person);
@@ -464,6 +488,7 @@ mod tests {
     use rusttalk_core::client::voice::VoiceStatus;
 
     use super::*;
+    use crate::connections::MusicLine::{Artist, Title};
     use crate::server::{Peer, Perms, Role, Status};
 
     const ME: Id = [1; 32];
@@ -1039,18 +1064,33 @@ mod tests {
     }
 
     #[test]
-    fn the_list_line_names_the_game_and_the_rest_of_the_card() {
+    fn the_list_line_names_the_game_and_counts_only_the_music() {
         let mut ann = member(ANN, "Ann");
         ann.activity.playing = "Fortnite".into();
-        assert_eq!(activity_text(&ann).as_deref(), Some("Fortnite"));
+        assert_eq!(activity_text(&ann, Artist).as_deref(), Some("Fortnite"));
+        // A connection is not an activity: it never adds "+1".
         ann.activity.links.push(rusttalk_core::connections::Link {
             provider: "steam".into(),
             handle: "menno".into(),
         });
-        assert_eq!(activity_text(&ann).as_deref(), Some("Fortnite +1"));
-        // Nothing playing: the list keeps its usual status line.
+        assert_eq!(activity_text(&ann, Artist).as_deref(), Some("Fortnite"));
+        // Spotify next to a game is one more activity.
+        ann.activity.music = Some(rusttalk_core::connections::Music {
+            title: "Serpent Grail".into(),
+            artist: "Eckle".into(),
+            ..Default::default()
+        });
+        assert_eq!(activity_text(&ann, Artist).as_deref(), Some("Fortnite +1"));
+        // Music alone: the artist by default, the track's name when chosen.
         ann.activity.playing.clear();
-        assert_eq!(activity_text(&ann), None);
+        assert_eq!(activity_text(&ann, Artist).as_deref(), Some("♪ Eckle"));
+        assert_eq!(
+            activity_text(&ann, Title).as_deref(),
+            Some("♪ Serpent Grail")
+        );
+        // Nothing playing: the list keeps its usual status line.
+        ann.activity.music = None;
+        assert_eq!(activity_text(&ann, Artist), None);
     }
 
     #[test]
