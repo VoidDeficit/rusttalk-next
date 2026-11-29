@@ -611,8 +611,7 @@ impl Home {
         let settings = self.voice.audio.settings();
         let music = self.spotify.music();
         for server in &self.servers {
-            if server.status == Status::Online && server.dir.activities && !server.card_unavailable
-            {
+            if server.status == Status::Online && server.dir.activities {
                 let card =
                     (self.connections).card_for(&settings, server.address.as_str(), music.clone());
                 server.send(Command::SetActivity(card));
@@ -985,7 +984,7 @@ impl Home {
                 server.send(Command::SetBio(bio));
             }
             // The game changes while a server may be offline, so it is told again here.
-            if server.dir.activities && !server.card_unavailable && mine.activity != card {
+            if server.dir.activities && mine.activity != card {
                 server.send(Command::SetActivity(card));
             }
         }
@@ -1544,7 +1543,6 @@ impl Home {
                 if status == Status::Online {
                     self.next_backfill = now;
                     server.order_unavailable = false;
-                    server.card_unavailable = false;
                     // Opens that failed while offline.
                     for (channel, chat) in &server.chats {
                         if chat.loading
@@ -1587,12 +1585,6 @@ impl Home {
             Update::ChannelOrderUnavailable(address) => {
                 if let Some(index) = self.index(&address) {
                     self.servers[index].order_unavailable = true;
-                }
-            }
-            Update::CardUnavailable(address) => {
-                // Its copy of the app is too old for the card: stop asking, quietly.
-                if let Some(index) = self.index(&address) {
-                    self.servers[index].card_unavailable = true;
                 }
             }
             Update::Directory(address, dir) => {
@@ -4707,7 +4699,6 @@ pub(crate) fn new_server(
         compatibility: Compatibility::default(),
         max_files: rusttalk_core::messages::LEGACY_MAX_ATTACHMENTS,
         order_unavailable: false,
-        card_unavailable: false,
         dir: Directory::default(),
         chats: HashMap::new(),
         open: None,

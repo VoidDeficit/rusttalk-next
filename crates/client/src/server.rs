@@ -42,9 +42,6 @@ pub struct Server {
     /// Stored files per message this server takes; four until it says more.
     pub max_files: usize,
     pub order_unavailable: bool,
-    /// This server's copy is too old to store a connections card: leave it alone,
-    /// and ask again only after a reconnect.
-    pub card_unavailable: bool,
     pub dir: Directory,
     pub chats: HashMap<Id, Chat>,
     /// The channel shown when this server is picked.
