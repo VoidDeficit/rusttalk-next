@@ -381,6 +381,7 @@ impl Voice {
     }
 
     /// Whether this device is actively transmitting voice in its current call.
+    #[cfg(test)]
     pub(crate) fn local_speaking(&self, servers: &[Server]) -> bool {
         let Some(call) = &self.call else {
             return false;
