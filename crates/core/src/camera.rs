@@ -175,15 +175,19 @@ fn pick(formats: &[CameraFormat], options: CameraOptions) -> Option<CameraFormat
 
 pub type RgbaImage = image::RgbaImage;
 
-fn to_i420(frame: &Buffer) -> Result<(I420Buffer, RgbaImage)> {
-    let rgba = match frame.source_frame_format() {
+fn to_rgba(frame: &Buffer) -> Result<RgbaImage> {
+    Ok(match frame.source_frame_format() {
         // Pure-Rust JPEG; nokhwa's own MJPEG decoder needs a C library.
         FrameFormat::MJPEG => {
             image::load_from_memory_with_format(frame.buffer(), image::ImageFormat::Jpeg)?
                 .into_rgba8()
         }
         _ => frame.decode_image::<RgbAFormat>()?,
-    };
+    })
+}
+
+fn to_i420(frame: &Buffer) -> Result<(I420Buffer, RgbaImage)> {
+    let rgba = to_rgba(frame)?;
     Ok((
         rgba_to_i420(rgba.width(), rgba.height(), rgba.as_raw())?,
         rgba,
@@ -352,6 +356,129 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
         stop,
         thread: Some(thread),
     })
+}
+
+impl CameraDevice {
+    /// A device by name only, for tests of other crates: it never opens.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            indexes: Vec::new(),
+        }
+    }
+}
+
+/// A camera or capture card shared as a screen: its thread, stopped when dropped.
+pub(crate) struct DeviceShare {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl DeviceShare {
+    pub(crate) fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
+
+impl Drop for DeviceShare {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Open `device` in the mode closest to the screen share's options (capture cards
+/// offer 60 FPS, so these are not limited to the camera's choices) and send its
+/// frames as screen frames. The first frame comes later; an error ends `frames`.
+pub(crate) fn share_as_screen(
+    device: CameraDevice,
+    options: crate::screen::ScreenOptions,
+) -> Result<(
+    String,
+    tokio::sync::watch::Receiver<Option<crate::screen::BgraFrame>>,
+    DeviceShare,
+)> {
+    camera_access()?;
+    let wanted = CameraOptions {
+        height: options.max_height.unwrap_or(2160),
+        fps: options.fps,
+    };
+    let (output, frames) = tokio::sync::watch::channel(None);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let name = device.name.clone();
+    let thread = std::thread::Builder::new()
+        .name("device share".into())
+        .spawn(move || {
+            init_com();
+            let open = |index: CameraIndex| -> Result<Camera> {
+                #[cfg(target_os = "macos")]
+                let formats = settable(
+                    nokhwa_bindings_macos::AVCaptureDevice::new(&index)?.supported_formats()?,
+                );
+                let mut camera =
+                    Camera::new(index, RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST))?;
+                #[cfg(not(target_os = "macos"))]
+                let formats = camera.compatible_camera_formats()?;
+                let format = pick(&formats, wanted).context("device offers no usable mode")?;
+                camera.set_camera_requset(RequestedFormat::with_formats(
+                    RequestedFormatType::Exact(format),
+                    &[format.format()],
+                ))?;
+                camera.open_stream()?;
+                Ok(camera)
+            };
+            let mut camera = None;
+            for index in device.indexes {
+                match open(index) {
+                    Ok(opened) => {
+                        camera = Some(opened);
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::debug!(error = %format_args!("{error:#}"), "device node unusable")
+                    }
+                }
+            }
+            let Some(mut camera) = camera else {
+                tracing::warn!("could not open the device to share");
+                return;
+            };
+            let mut failures = 0;
+            while !stopped.load(Ordering::Relaxed) && !output.is_closed() {
+                match camera
+                    .frame()
+                    .map_err(anyhow::Error::from)
+                    .and_then(|f| to_rgba(&f))
+                {
+                    Ok(rgba) => {
+                        failures = 0;
+                        let (width, height) = rgba.dimensions();
+                        let mut pixels = rgba.into_raw();
+                        // The screen pipeline takes BGRA.
+                        for pixel in pixels.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                        let _ = output.send(Some(crate::screen::BgraFrame {
+                            width,
+                            height,
+                            pixels,
+                        }));
+                    }
+                    Err(error) if failures < 30 => {
+                        failures += 1;
+                        tracing::debug!(%error, "skipped device frame");
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "device share ended");
+                        break;
+                    }
+                }
+            }
+            if let Err(error) = camera.stop_stream() {
+                tracing::warn!(%error, "could not stop the shared device");
+            }
+        })?;
+    Ok((name, frames, DeviceShare { stop, thread }))
 }
 
 #[cfg(test)]
