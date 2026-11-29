@@ -854,6 +854,7 @@ call.mic_not_now = 今はしない
 call.mic_dont_ask = 今後は表示しない
 call.mic_hint = マイクのヒント
 call.mic_hint_help = 通話中にマイクの雑音が多い、または音が大きすぎるときに対処法を提案します。
+overlay.experimental = 通話オーバーレイは実験的な機能です。今後のバージョンで変更または削除される場合があります。
 overlay.section = オーバーレイ
 overlay.show = 通話オーバーレイを表示
 overlay.show_help = 通話中、話している人を画面の隅にゲームや他のアプリの上に表示します。ウィンドウまたはボーダーレス全画面のゲームで使えます。

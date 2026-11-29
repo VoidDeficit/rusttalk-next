@@ -1668,6 +1668,7 @@ pub fn settings_tab(ui: &mut Ui, voice: &mut Voice) {
 fn overlay_settings(ui: &mut Ui, s: &mut Settings) {
     use game_overlay::Corner;
     ui::page_section(ui, t!("overlay.section"));
+    ui.weak(t!("overlay.experimental"));
     ui::toggle_row(
         ui,
         &mut s.overlay,
