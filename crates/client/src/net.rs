@@ -3262,7 +3262,18 @@ async fn on_command(
                     return Err(error);
                 }
             };
-            // A missing key fails below as before.
+            // Only to a DM that just the two people can read: pinned to this person,
+            // with a key from one of their devices. A missing key fails below as before.
+            let scope = rusttalk_core::keys::Scope {
+                kind: rusttalk_core::keys::Kind::Channel,
+                id: channel,
+            };
+            // A DM just made (a first friend request, say) can get a new key from
+            // the other side at once; until its envelope is here, sending fails and
+            // the message is lost. Wait for it a moment, syncing.
+            if draft.peer.is_some() {
+                dm_key(client, scope).await;
+            }
             if let Some(peer) = draft.peer
                 && !dm_ready(ctx, url, client, state, &channel, &peer).await
             {
@@ -3728,6 +3739,27 @@ async fn dm_ready(
     ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
     false
 }
+
+/// Sync until this DM's current key is here, for a few seconds at most; the send
+/// after it reports a key that never came.
+async fn dm_key(client: &mut KeyClient<'_>, scope: rusttalk_core::keys::Scope) {
+    for attempt in 0..DM_KEY_TRIES {
+        if client.current_key(scope).is_ok() {
+            return;
+        }
+        if attempt > 0 {
+            tokio::time::sleep(DM_KEY_WAIT).await;
+        }
+        if let Err(error) = client.sync().await {
+            tracing::warn!(error = %format_args!("{error:#}"), "DM key sync failed");
+            return;
+        }
+    }
+}
+
+/// How often and how long `dm_key` waits for a DM's key.
+const DM_KEY_TRIES: u32 = 6;
+const DM_KEY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// A DM message waits on an epoch that isn't trusted yet: try to recover it now
 /// instead of at the next scheduled attempt. Whether the DM is private afterwards.

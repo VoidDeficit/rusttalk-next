@@ -2396,6 +2396,11 @@ impl Home {
                     }
                     return;
                 }
+                // A friend message has no composer to go back to: say it didn't go.
+                if draft.friend.is_some() {
+                    self.toast = Some((t!("friends.not_sent").into(), now + 6.0));
+                    return;
+                }
                 // A poke's note doesn't belong in the composer, where it would go out as text.
                 // Nor do votes, or a poll's question.
                 let Some(index) =
