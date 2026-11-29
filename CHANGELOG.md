@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
+- The quick switcher is a plain search box with one-line results, finds servers too, and narrows with @ (people), # (text channels), ! (voice channels) and * (servers); Settings are found by typing.
 
 ## v0.13.0 - 2026-12-01
 

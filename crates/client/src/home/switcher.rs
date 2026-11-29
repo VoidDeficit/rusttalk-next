@@ -1,5 +1,6 @@
 //! The quick switcher: Ctrl+K (Cmd+K on macOS), or the search button on phones,
-//! opens one box that finds people, channels and Settings pages and jumps there.
+//! opens one box that finds people, channels, servers and Settings pages and jumps
+//! there. Settings only show once something is typed.
 //! It searches only what this device already has; nothing is asked of a server.
 //! Each kind of result is one `Kind`: a new kind is a variant, its `entries` and,
 //! in `picture`, how its rows look.
@@ -15,8 +16,10 @@ use crate::{friends::Relation, server::Id, ui};
 const RECENT: usize = 5;
 /// Results per kind, so one kind can't push the others out of sight.
 const PER_KIND: usize = 6;
-const ROW: f32 = 44.0;
-const PICTURE: f32 = 28.0;
+const ROW: f32 = 36.0;
+/// How wide the switcher grows on a roomy window.
+const WIDTH: f32 = 560.0;
+const PICTURE: f32 = 24.0;
 
 #[derive(Default)]
 pub struct Switcher {
@@ -48,6 +51,8 @@ pub enum Target {
     Person(Id),
     /// A channel on the server at this address.
     Channel(url::Url, Id),
+    /// The server at this address.
+    Server(url::Url),
     /// A Settings page, by its name or the name of one of its options.
     Setting(Tab, &'static str),
 }
@@ -56,16 +61,18 @@ pub enum Target {
 enum Kind {
     People,
     Channels,
+    Servers,
     Settings,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::People, Self::Channels, Self::Settings];
+    const ALL: [Self; 4] = [Self::People, Self::Channels, Self::Servers, Self::Settings];
 
     fn title(self) -> &'static str {
         match self {
             Self::People => t!("switcher.people"),
             Self::Channels => t!("switcher.channels"),
+            Self::Servers => t!("switcher.servers"),
             Self::Settings => t!("settings.title"),
         }
     }
@@ -75,6 +82,7 @@ impl Kind {
         match self {
             Self::People => people(home),
             Self::Channels => channels(home),
+            Self::Servers => servers(home),
             Self::Settings => settings(),
         }
     }
@@ -84,7 +92,7 @@ impl Kind {
 struct Entry {
     target: Target,
     label: String,
-    /// Under the label: shared servers, the server, or the Settings page.
+    /// Beside the label: shared servers, the channel's server or the Settings page.
     detail: String,
     /// The glyph before a channel's name, or a Settings page's icon.
     icon: &'static str,
@@ -198,6 +206,18 @@ fn options() -> Vec<(Tab, &'static str)> {
     ]
 }
 
+/// Every server this device is on.
+fn servers(home: &Home) -> Vec<Entry> {
+    (home.servers.iter())
+        .map(|server| Entry {
+            target: Target::Server(server.address.clone()),
+            label: server.name().to_owned(),
+            detail: String::new(),
+            icon: "",
+        })
+        .collect()
+}
+
 /// How well `query` matches `text`, ignoring case and the spaces typed; `None`
 /// when it doesn't. The query in one piece beats one spread over the text; within
 /// each, at the start beats at a word start beats anywhere, and earlier and
@@ -263,6 +283,10 @@ fn rank(kinds: Vec<(Kind, Vec<Entry>)>, query: &str, recent: &VecDeque<Target>) 
             .collect();
         let mut groups = Vec::new();
         for (kind, entries) in &kinds {
+            // Settings are found, not listed: only once something is typed.
+            if *kind == Kind::Settings {
+                continue;
+            }
             let entries: Vec<Entry> = (entries.iter())
                 .filter(|entry| !recent.iter().any(|r| r.target == entry.target))
                 .take(PER_KIND)
@@ -312,9 +336,101 @@ fn rank(kinds: Vec<(Kind, Vec<Entry>)>, query: &str, recent: &VecDeque<Target>) 
     ranked.into_iter().map(|(_, group)| group).collect()
 }
 
+/// What a symbol at the start narrows the search to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Only {
+    People,
+    Text,
+    Voice,
+    Servers,
+}
+
+/// The symbols, as the hint under the results shows them.
+const NARROW: [(char, Only); 4] = [
+    ('@', Only::People),
+    ('#', Only::Text),
+    ('!', Only::Voice),
+    ('*', Only::Servers),
+];
+
+/// The narrowing a query starts with, and the rest of it.
+fn narrow(query: &str) -> (Option<Only>, &str) {
+    let query = query.trim_start();
+    let mut chars = query.chars();
+    match chars
+        .next()
+        .and_then(|c| NARROW.iter().find(|(symbol, _)| *symbol == c))
+    {
+        Some((_, only)) => (Some(*only), chars.as_str()),
+        None => (None, query),
+    }
+}
+
 fn results(home: &Home, query: &str, recent: &VecDeque<Target>) -> Vec<Group> {
-    let kinds = Kind::ALL.map(|kind| (kind, kind.entries(home)));
-    rank(kinds.into(), query, recent)
+    let (only, query) = narrow(query);
+    let voice = |entry: &Entry| match &entry.target {
+        Target::Channel(address, channel) => (home.servers.iter())
+            .find(|server| server.address == *address)
+            .is_some_and(|server| server.is_voice(channel)),
+        _ => false,
+    };
+    let kinds = (Kind::ALL.into_iter())
+        .filter(|kind| match only {
+            None => true,
+            Some(Only::People) => *kind == Kind::People,
+            Some(Only::Text | Only::Voice) => *kind == Kind::Channels,
+            Some(Only::Servers) => *kind == Kind::Servers,
+        })
+        .map(|kind| {
+            let mut entries = kind.entries(home);
+            if let Some(only @ (Only::Text | Only::Voice)) = only {
+                entries.retain(|entry| voice(entry) == (only == Only::Voice));
+            }
+            (kind, entries)
+        })
+        .collect();
+    rank(kinds, query, recent)
+}
+
+/// One result: its picture, its name in bold and what it is beside it; a
+/// channel's or page's place on the right.
+fn result_row(ui: &mut Ui, home: &Home, entry: &Entry) -> egui::Response {
+    ui::row_button(ui, ROW, &entry.label, |ui| {
+        picture(ui, home, entry);
+        ui.add_space(ui::SPACE_XS);
+        let label = match entry.target {
+            Target::Channel(..) => format!("{} {}", entry.icon, entry.label),
+            _ => entry.label.clone(),
+        };
+        let inline = matches!(entry.target, Target::Person(_));
+        let right = (!inline).then_some(&entry.detail);
+        if let Some(detail) = right {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(ui::SPACE_S);
+                ui.add(Label::new(ui::caption(detail)).truncate());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(Label::new(ui::bold(label)).truncate());
+                });
+            });
+        } else {
+            ui.add(Label::new(ui::bold(label)).truncate());
+            ui.add(Label::new(ui::caption(&entry.detail)).truncate());
+        }
+    })
+}
+
+/// "Start searches with @ # ! * to narrow down results", the symbols as keys.
+fn narrow_hint(ui: &mut Ui) {
+    let text = t!("switcher.narrow");
+    let (before, after) = text.split_once("{keys}").unwrap_or((text, ""));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = ui::SPACE_XS;
+        ui.label(ui::caption(before.trim_end()));
+        for (symbol, _) in NARROW {
+            ui::key_chip(ui, &symbol.to_string());
+        }
+        ui.label(ui::caption(after.trim_start()));
+    });
 }
 
 /// Ctrl+K, or Cmd+K on macOS: opens the switcher, or closes it again. Taken before
@@ -346,7 +462,7 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
     });
     let mut switcher = std::mem::take(&mut home.switcher);
     let mut picked = None;
-    let ((), close) = ui::dialog(ctx, "switcher", t!("switcher.title"), |ui| {
+    let ((), close) = ui::dialog_bare(ctx, "switcher", t!("switcher.title"), WIDTH, |ui| {
         let field = ui.add(
             ui::field(&mut switcher.query)
                 .hint_text(t!("switcher.hint"))
@@ -377,42 +493,46 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
         }
         let moved = down + up > 0;
         let mut at = 0;
-        for group in &groups {
-            ui.add_space(ui::SPACE_XS);
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                ui::caption_label(ui, group.title);
-            });
-            for entry in &group.entries {
-                let selected = at == switcher.selected;
-                if selected {
-                    let rect =
-                        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ROW));
-                    ui.painter()
-                        .rect_filled(rect, ui::RADIUS_ROW, ui::colors(ui).selected);
-                }
-                let row = ui::row_button(ui, ROW, &entry.label, |ui| {
-                    picture(ui, home, entry);
+        // The results scroll on their own, so the box and the hint stay in view.
+        let room = (ctx.content_rect().height() * 0.6).max(4.0 * ROW);
+        egui::ScrollArea::vertical()
+            .max_height(room)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for group in &groups {
                     ui.add_space(ui::SPACE_XS);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let label = match entry.target {
-                            Target::Channel(..) => format!("{} {}", entry.icon, entry.label),
-                            _ => entry.label.clone(),
-                        };
-                        ui.add(Label::new(ui::bold(label)).truncate());
-                        ui.add(Label::new(ui::caption(&entry.detail)).truncate());
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui::caption_label(ui, group.title);
                     });
-                });
-                if selected && moved {
-                    row.scroll_to_me(None);
+                    for entry in &group.entries {
+                        let selected = at == switcher.selected;
+                        if selected {
+                            let size = Vec2::new(ui.available_width(), ROW);
+                            let rect = Rect::from_min_size(ui.cursor().min, size);
+                            ui.painter()
+                                .rect_filled(rect, ui::RADIUS_ROW, ui::colors(ui).selected);
+                        }
+                        let row = result_row(ui, home, entry);
+                        if selected && moved {
+                            row.scroll_to_me(None);
+                        }
+                        if row.clicked() {
+                            picked = Some(entry.target.clone());
+                        }
+                        at += 1;
+                    }
                 }
-                if row.clicked() {
-                    picked = Some(entry.target.clone());
-                }
-                at += 1;
-            }
-        }
+            });
+        ui.add_space(ui::SPACE_S);
+        let line = ui.available_rect_before_wrap();
+        ui.painter().hline(
+            line.x_range(),
+            line.top(),
+            egui::Stroke::new(1.0, ui::colors(ui).border),
+        );
+        ui.add_space(ui::SPACE_S);
+        narrow_hint(ui);
     });
     if close || picked.is_some() {
         switcher.open = false;
@@ -427,8 +547,8 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
     }
 }
 
-/// The picture before a result: the person's, the channel's server icon, or the
-/// Settings page's icon.
+/// The picture before a result: the person's, or the server's icon for a channel
+/// or a server.
 fn picture(ui: &mut Ui, home: &Home, entry: &Entry) {
     match &entry.target {
         Target::Person(person) => {
@@ -436,7 +556,7 @@ fn picture(ui: &mut Ui, home: &Home, entry: &Entry) {
             let dir = (home.dm_server(person)).map_or(&none, |index| &home.servers[index].dir);
             face(ui, dir, person, &entry.label, PICTURE, false);
         }
-        Target::Channel(address, _) => {
+        Target::Channel(address, _) | Target::Server(address) => {
             let Some(server) = home.servers.iter().find(|s| s.address == *address) else {
                 return;
             };
@@ -469,7 +589,7 @@ fn picture(ui: &mut Ui, home: &Home, entry: &Entry) {
 }
 
 /// Open what was picked: the DM (started on a shared server when there is none
-/// yet), the channel on its server, or the Settings page.
+/// yet), the channel on its server, the server, or the Settings page.
 fn go(home: &mut Home, target: &Target, now: f64) {
     match target {
         Target::Person(person) => home.open_dm(*person, now),
@@ -483,6 +603,12 @@ fn go(home: &mut Home, target: &Target, now: f64) {
                 home.layout.list = false;
             }
         }
+        Target::Server(address) => {
+            if let Some(index) = home.index(address) {
+                home.view = View::Server(index);
+                home.layout.list = false;
+            }
+        }
         Target::Setting(tab, _) => home.settings = Some(*tab),
     }
 }
@@ -490,6 +616,15 @@ fn go(home: &mut Home, target: &Target, now: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_symbol_at_the_start_narrows_the_search() {
+        assert_eq!(narrow("@ann"), (Some(Only::People), "ann"));
+        assert_eq!(narrow(" #general"), (Some(Only::Text), "general"));
+        assert_eq!(narrow("!"), (Some(Only::Voice), ""));
+        assert_eq!(narrow("*camp"), (Some(Only::Servers), "camp"));
+        assert_eq!(narrow("ann@home"), (None, "ann@home"));
+    }
 
     fn entry(target: Target, label: &str, detail: &str) -> Entry {
         Entry {
@@ -527,7 +662,10 @@ mod tests {
             let address: url::Url = "https://camp.example.org/".parse().unwrap();
             entry(Target::Channel(address, [n; 32]), name, "Camp")
         };
-        let voice = || entry(Target::Setting(Tab::Voice, "Voice"), "Voice", "Settings");
+        let voice = || {
+            let address: url::Url = "https://voice.example.org/".parse().unwrap();
+            entry(Target::Server(address), "Voice", "")
+        };
         let kinds = || {
             vec![
                 (
@@ -538,7 +676,7 @@ mod tests {
                     Kind::Channels,
                     vec![channel(3, "general"), channel(4, "games")],
                 ),
-                (Kind::Settings, vec![voice()]),
+                (Kind::Servers, vec![voice()]),
             ]
         };
         let titles = |groups: &[Group]| groups.iter().map(|g| g.title).collect::<Vec<_>>();

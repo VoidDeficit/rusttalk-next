@@ -1954,10 +1954,12 @@ view_as.read_only = Deze rollen kunnen dit kanaal alleen lezen.
 view_as.menu_off = Voorbeeld: hier werkt niets.
 # crates/client/src/home/switcher.rs
 switcher.title = Ga naar
-switcher.hint = Zoek mensen, kanalen of instellingen
+switcher.hint = Zoek naar kanalen, mensen of servers
 switcher.people = Mensen
 switcher.channels = Kanalen
+switcher.servers = Servers
 switcher.recent = Recent
+switcher.narrow = Begin je zoekopdracht met {keys} om de resultaten te beperken.
 
 # crates/client/src/call/diagram.rs
 diagram.failed = Het diagram kon niet starten.

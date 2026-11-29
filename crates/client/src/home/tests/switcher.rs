@@ -36,7 +36,7 @@ fn two_servers(dark: bool) -> (Home, tokio::sync::mpsc::UnboundedReceiver<Comman
 }
 
 #[test]
-fn quick_switcher_opens_people_channels_and_settings() {
+fn quick_switcher_opens_people_channels_and_servers() {
     for ((width, height), dark) in [(390, 844), (1100, 700)]
         .into_iter()
         .flat_map(|size| [(size, true), (size, false)])
@@ -142,8 +142,18 @@ fn quick_switcher_opens_people_channels_and_settings() {
         h.run_steps(3);
         assert!(h.state().view == View::Direct(Some(ANN)));
 
-        // A main option opens its Settings page.
+        // A server opens it; * looks for servers only.
         open(&mut h);
+        search(&mut h, "*camp");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let camp = (h.state().servers.iter()).position(|s| s.name() == "Camp");
+        assert!(h.state().view == View::Server(camp.unwrap()));
+
+        // Settings aren't listed in an empty box, but typing finds them.
+        open(&mut h);
+        let settings = t!("settings.title").to_uppercase();
+        assert!(h.query_by_label(&settings).is_none());
         search(&mut h, t!("settings.language"));
         h.key_press(Key::Enter);
         h.run_steps(3);
