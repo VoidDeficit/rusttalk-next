@@ -1241,7 +1241,6 @@ impl Updater {
 
     pub fn settings(&mut self, ui: &mut egui::Ui) {
         let can_check = !self.busy();
-        crate::ui::page_section(ui, t!("settings.updates"));
         ui.add_enabled_ui(can_check, |ui| {
             let mut changed = crate::ui::toggle_row(
                 ui,
