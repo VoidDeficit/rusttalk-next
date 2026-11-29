@@ -234,6 +234,8 @@ pub enum Command {
     SetDisplayName(String),
     /// Set this person's bio here; empty clears it.
     SetBio(String),
+    /// Set this person's connections card here (what they play and their links).
+    SetActivity(rusttalk_core::connections::Card),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),
     /// Online, away or invisible.
@@ -912,6 +914,8 @@ struct State {
     /// A picture selected while this server was still waiting for the space key.
     pending_avatar: Option<Vec<u8>>,
     display_name: Option<String>,
+    /// The connections card chosen here, until this server's space key can seal it.
+    card: Option<rusttalk_core::connections::Card>,
     notices: u64,
     server_id: Id,
     /// Who the server says is in each voice channel.
@@ -1437,6 +1441,7 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         | Command::SetIdle(_)
         | Command::SetHideOffline(_)
         | Command::SetBio(_)
+        | Command::SetActivity(_)
         | Command::CheckGone(..)
         | Command::Backfill(_) => {}
         Command::ShareApp(app) => {
@@ -2703,6 +2708,7 @@ async fn on_event(
             }
             retry_messages(ctx, url, client, state).await?;
             set_display_name(ctx, client, state).await;
+            set_card(ctx, client, state).await;
             publish_selected_avatar(ctx, client, state).await;
             repair_default_avatar(ctx, client, state).await;
         }
@@ -3105,6 +3111,11 @@ async fn on_command(
             }
         }
         Command::SetBio(_) => {}
+        // Sent once this server's space key arrived, or again after a reconnect.
+        Command::SetActivity(card) => {
+            state.card = Some(card);
+            set_card(ctx, client, state).await;
+        }
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;
@@ -3761,6 +3772,24 @@ async fn set_display_name(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut Sta
             tracing::warn!(error = %format_args!("{error:#}"), "setting display name failed");
             state.display_name = None;
             ctx.send(Update::Failed(t!("net.name_failed").into()));
+        }
+    }
+}
+
+/// Set a connections card chosen before the space key arrived, once it has.
+async fn set_card(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut State) {
+    let Some(card) = state.card.clone() else {
+        return;
+    };
+    if !client.has_space_key() {
+        return;
+    }
+    match client.set_activity(&card).await {
+        Ok(()) => state.card = None,
+        Err(error) => {
+            tracing::warn!(error = %format_args!("{error:#}"), "setting connections card failed");
+            state.card = None;
+            ctx.send(Update::Failed(t!("net.card_failed").into()));
         }
     }
 }

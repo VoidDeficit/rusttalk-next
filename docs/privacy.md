@@ -11,7 +11,7 @@ their expiry) are kept only in memory for at most 60 seconds. For automatic lock
 
 | Table | Columns |
 | --- | --- |
-| `members` | `person_id` (root public key), `joined_at` (Unix seconds), nullable `display_name_ct`, nullable `avatar_ct`, `avatar_initialized` (whether a picture was explicitly set or cleared), nullable `bio_ct` (the profile bio), `presence_status` (current choice: online, away or invisible), `hide_offline` (whether to leave them out of member lists while offline), `voice_muted` (a moderator's server-wide voice mute) |
+| `members` | `person_id` (root public key), `joined_at` (Unix seconds), nullable `display_name_ct`, nullable `avatar_ct`, `avatar_initialized` (whether a picture was explicitly set or cleared), nullable `bio_ct` (the profile bio), nullable `activity_ct` (the connections card: what they are playing and their profile links, a small JSON in one ciphertext), `presence_status` (current choice: online, away or invisible), `hide_offline` (whether to leave them out of member lists while offline), `voice_muted` (a moderator's server-wide voice mute) |
 | `timeouts` | `person_id`, `ends_at` (Unix seconds when a moderator's timeout ends, plain because the server enforces it), nullable `reason_ct` (the moderator's reason, space-key ciphertext returned only to that member) |
 | `reports` | `id` (random, chosen by the reporter), `reporter_id`, `channel_id`, `message_id` and nullable `edit_id` (the edit that was shown), each with the stored record's signing device, epoch and SHA-256 envelope hash, `sender_id`, `dm`, `body_ct` (the sealed report: reason, note, the signed message and the key of only that message, readable only by reviewer devices; emptied when the report is closed), `created_at`, nullable `resolved_at`, `resolved_by` and `resolution` (dismissed, deleted, timed out, kicked or banned). The server sees who reported which message and when, but not why or what it says. Making a report is not in the audit log, so the log doesn't show its readers who reported whom; closing one is, and for a DM report only the owner sees that entry. A member has at most 20 open reports, a server 1,000, each counted apart for DMs and channels; reports by banned members stay listed until handled and count too |
 | `report_keys` | `report_id`, `device_id` (a reviewer device), `wrapped` (the report key sealed to that device); deleted when the report is closed |
@@ -376,12 +376,23 @@ list, and how a voice channel splits its call and chat). Of these, only the voic
 and its key, activation level, echo cancellation, noise suppression, auto
 gain), the camera resolution and frame rate, the dismissed official
 servers, "Allow DMs from" (`allow_dms`, and `friends_only` for older apps), the default display name, the
-bio and the servers with a name of their own sync to the person's other
-devices; the chosen microphone, speakers and camera stay on this device.
+bio, the servers with a name of their own, the connections card's profile
+links and whether the card says what the person plays sync to the person's
+other devices; the chosen microphone, speakers and camera stay on this device.
 `voice.json` also lists the servers this device still has to send a name or
 bio change to. The default name and the bio are sealed for each server like
 other member names, so only members of servers the person is in see them;
-friends see them on the servers they share.
+friends see them on the servers they share. The connections card is sealed the
+same way and reaches the same people.
+"Show what I'm doing" (Settings → Connections, off by default) lets this device
+notice the game it plays, to put its name on the card. The name comes from a
+running program's path under Steam's `steamapps/common`, or, when no Steam game
+runs, from the program whose window fills a screen, unless it is one of the
+usual desktop apps. Reading that list of running programs and windows needs no
+permission on Windows or Linux and is not stored; on Linux only Steam games are
+noticed, because the window in front differs per compositor. Nothing is asked of
+any site or service: the name goes only into the card above. Turning the setting
+off stops the reading.
 `notify.json` holds the notification choices (desktop notifications, sound,
 "only when not focused", and per server address and channel ID the level,
 @everyone suppression and mute end time) and, per channel ID, the time of the

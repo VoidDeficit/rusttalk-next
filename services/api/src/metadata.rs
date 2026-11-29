@@ -249,6 +249,8 @@ pub struct Profile {
     avatar_ct: Option<Option<String>>,
     #[serde(default, deserialize_with = "patch_field")]
     bio_ct: Option<Option<String>>,
+    #[serde(default, deserialize_with = "patch_field")]
+    activity_ct: Option<Option<String>>,
 }
 
 pub async fn update_profile(
@@ -261,6 +263,7 @@ pub async fn update_profile(
         display_name_ct,
         avatar_ct,
         bio_ct,
+        activity_ct,
     } = payload(body)?;
     let (mut tx, actor) = authenticate(&app, &headers).await?;
     let epoch = keys::space_epoch(&mut tx, &app).await?;
@@ -271,7 +274,8 @@ pub async fn update_profile(
             avatar_ct = CASE WHEN ? THEN ? ELSE avatar_ct END,
             avatar_hash = CASE WHEN ? THEN ? ELSE avatar_hash END,
             avatar_initialized = CASE WHEN ? THEN 1 ELSE avatar_initialized END,
-            bio_ct = CASE WHEN ? THEN ? ELSE bio_ct END
+            bio_ct = CASE WHEN ? THEN ? ELSE bio_ct END,
+            activity_ct = CASE WHEN ? THEN ? ELSE activity_ct END
          WHERE person_id = ? AND (NOT ? OR (avatar_initialized = 0 AND avatar_ct IS NULL))",
     )
     .bind(display_name_ct.is_some())
@@ -287,6 +291,8 @@ pub async fn update_profile(
     .bind(avatar_ct.is_some())
     .bind(bio_ct.is_some())
     .bind(optional(Metadata::Bio, epoch, bio_ct.flatten())?)
+    .bind(activity_ct.is_some())
+    .bind(optional(Metadata::Activity, epoch, activity_ct.flatten())?)
     .bind(actor.person.as_slice())
     .bind(avatar_if_unset)
     .execute(&mut *tx)
@@ -309,13 +315,15 @@ pub(crate) async fn profile(
         Ciphertext,
         Option<String>,
         Ciphertext,
+        Ciphertext,
         bool,
         bool,
         bool,
         Option<i64>,
     );
     let row: Option<ProfileRow> = query_as(
-        "SELECT display_name_ct, avatar_hash, bio_ct, hide_offline, avatar_initialized, voice_muted,
+        "SELECT display_name_ct, avatar_hash, bio_ct, activity_ct, hide_offline,
+                avatar_initialized, voice_muted,
                 (SELECT ends_at FROM timeouts t WHERE t.person_id = m.person_id AND ends_at > ?)
          FROM members m WHERE person_id = ?",
     )
@@ -328,6 +336,7 @@ pub(crate) async fn profile(
             display_name,
             avatar_hash,
             bio,
+            activity,
             hide_offline,
             avatar_initialized,
             voice_muted,
@@ -337,6 +346,7 @@ pub(crate) async fn profile(
                 display_name_ct: encoded(display_name),
                 avatar_hash,
                 bio_ct: encoded(bio),
+                activity_ct: encoded(activity),
                 hide_offline,
                 avatar_initialized,
                 voice_muted,
@@ -355,6 +365,8 @@ pub struct Member {
     avatar_initialized: bool,
     /// Always present (null without a bio), so clients can tell this server stores bios.
     bio_ct: Option<String>,
+    /// Always present (null without one), so clients can tell this server stores cards.
+    activity_ct: Option<String>,
     role_ids: Vec<String>,
     /// Clients leave this member out of member lists while they are offline.
     hide_offline: bool,
@@ -366,12 +378,13 @@ pub struct Member {
     timeout_until: Option<i64>,
 }
 
-/// Person, display name, avatar hash, bio, `hide_offline`, `voice_muted`, `avatar_initialized`
-/// and a running timeout's end.
+/// Person, display name, avatar hash, bio, activity, `hide_offline`, `voice_muted`,
+/// `avatar_initialized` and a running timeout's end.
 type MemberRow = (
     Vec<u8>,
     Ciphertext,
     Option<String>,
+    Ciphertext,
     Ciphertext,
     bool,
     bool,
@@ -382,7 +395,8 @@ type MemberRow = (
 pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Vec<Member>>> {
     let (mut tx, _) = authenticate_read(&app, &headers).await?;
     let rows: Vec<MemberRow> = query_as(
-        "SELECT person_id, display_name_ct, avatar_hash, bio_ct, hide_offline, voice_muted, avatar_initialized,
+        "SELECT person_id, display_name_ct, avatar_hash, bio_ct, activity_ct, hide_offline,
+                voice_muted, avatar_initialized,
                 (SELECT ends_at FROM timeouts t WHERE t.person_id = m.person_id AND ends_at > ?)
          FROM members m
          ORDER BY person_id",
@@ -412,6 +426,7 @@ pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
                     display_name,
                     avatar_hash,
                     bio,
+                    activity,
                     hide_offline,
                     voice_muted,
                     avatar_initialized,
@@ -428,6 +443,7 @@ pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
                         avatar_hash,
                         avatar_initialized,
                         bio_ct: encoded(bio),
+                        activity_ct: encoded(activity),
                         role_ids: roles.remove(&person).unwrap_or_default(),
                         hide_offline,
                         voice_muted,
@@ -599,7 +615,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn members_set_their_own_encrypted_bio_within_the_metadata_cap() -> anyhow::Result<()> {
+    async fn members_set_their_own_encrypted_profile_within_the_metadata_cap() -> anyhow::Result<()>
+    {
         use crate::testing::{app, as_person};
         let dir = tempfile::tempdir()?;
         let app = app(dir.path(), 2).await?;
@@ -613,9 +630,8 @@ mod tests {
         drop(conn);
         let key = rusttalk_core::keys::random_key()?;
         let me = crate::testing::person(2);
-        let sealed = |clear: &[u8]| {
-            Metadata::Bio
-                .seal(&server, &me, 1, &key, clear)
+        let sealed = |kind: Metadata, clear: &[u8]| {
+            kind.seal(&server, &me, 1, &key, clear)
                 .map(|ct| encode(&ct))
         };
         let set = |headers, body: Value| {
@@ -625,27 +641,47 @@ mod tests {
                 Ok(Json(serde_json::from_value(body).unwrap())),
             )
         };
-        let bio_of = |row: usize| {
+        let field_of = |row: usize, field: &'static str| {
             let app = app.clone();
             async move {
                 let Json(rows) = members(State(app), as_person(1)).await.unwrap();
-                serde_json::to_value(&rows[row]).unwrap()["bio_ct"].clone()
+                serde_json::to_value(&rows[row]).unwrap()[field].clone()
             }
         };
-        // Present but null before anyone writes one, so clients know bios are stored.
+        let bio_of = |row: usize| field_of(row, "bio_ct");
+        // Present but null before anyone writes one, so clients know both are stored.
         assert_eq!(bio_of(1).await, Value::Null);
+        assert_eq!(field_of(1, "activity_ct").await, Value::Null);
 
-        let bio = sealed("Hi :wave:\nsecond line".as_bytes())?;
+        let bio = sealed(Metadata::Bio, "Hi :wave:\nsecond line".as_bytes())?;
         let status = set(as_person(2), json!({ "bio_ct": bio })).await?;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(bio_of(1).await, json!(bio));
         // Only the caller's own row changes, and other fields stay.
         assert_eq!(bio_of(0).await, Value::Null);
-        set(as_person(2), json!({ "display_name_ct": sealed(b"x")? })).await?;
+        set(
+            as_person(2),
+            json!({ "display_name_ct": sealed(Metadata::DisplayName, b"x")? }),
+        )
+        .await?;
         assert_eq!(bio_of(1).await, json!(bio));
 
+        // A connections card is sealed like a bio and only its owner sets it.
+        let clear = br#"{"playing":"Hades II","links":{"steam":"menno"}}"#;
+        let sealed_card = Metadata::Activity.seal(&server, &me, 1, &key, clear)?;
+        let card = encode(&sealed_card);
+        set(as_person(2), json!({ "activity_ct": card })).await?;
+        assert_eq!(field_of(1, "activity_ct").await, json!(card));
+        assert_eq!(field_of(0, "activity_ct").await, Value::Null);
+        assert_eq!(bio_of(1).await, json!(bio));
+        // The client reads it back as the card it sent, and null clears it.
+        let opened = Metadata::Activity.open(&server, &me, &key, &sealed_card)?;
+        assert_eq!(opened, clear);
+        set(as_person(2), json!({ "activity_ct": null })).await?;
+        assert_eq!(field_of(1, "activity_ct").await, Value::Null);
+
         // The plaintext cap is the metadata cap (1024 bytes); the server sees only ciphertext.
-        let fits = sealed(&[b'a'; rusttalk_core::keys::SMALL_METADATA])?;
+        let fits = sealed(Metadata::Bio, &[b'a'; rusttalk_core::keys::SMALL_METADATA])?;
         assert_eq!(
             set(as_person(2), json!({ "bio_ct": fits })).await?,
             StatusCode::NO_CONTENT

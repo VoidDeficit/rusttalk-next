@@ -547,6 +547,7 @@ pub fn groups(updates_new: bool) -> [Group<Tab>; 3] {
                 page(Tab::Profile, "👤", t!("settings.my_account")),
                 page(Tab::Privacy, "🔒", t!("settings.privacy")),
                 page(Tab::Devices, "💻", t!("settings.devices")),
+                page(Tab::Connections, "🔗", t!("connections.title")),
             ],
         },
         Group {
@@ -645,6 +646,7 @@ pub fn show(
                 }
                 Tab::Privacy => privacy_tab(ui, home, keystore),
                 Tab::Devices => devices_page(ui, home),
+                Tab::Connections => crate::connections::page(ui, home),
                 #[cfg(target_os = "android")]
                 Tab::Advanced => {
                     let mut settings = home.voice.audio.settings();
@@ -1248,6 +1250,7 @@ mod tests {
             Tab::Profile,
             Tab::Voice,
             Tab::Network,
+            Tab::Connections,
             Tab::About,
             Tab::WhatsNew,
         ] {

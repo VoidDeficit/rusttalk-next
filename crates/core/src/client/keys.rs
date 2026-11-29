@@ -1598,6 +1598,23 @@ impl<'a> KeyClient<'a> {
         Ok(())
     }
 
+    /// Encrypt and replace this member's connections card; an empty card clears it.
+    pub async fn set_activity(&self, card: &crate::connections::Card) -> Result<()> {
+        let activity_ct = match card.plaintext() {
+            Some(clear) => {
+                let me = self.identity.certificate.person_id();
+                Some(self.encrypt_metadata(Metadata::Activity, me, &clear)?)
+            }
+            None => None,
+        };
+        self.request(Method::PUT, "/v1/me/profile")
+            .json(&json!({"activity_ct": activity_ct}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Create a category with an encrypted name.
     pub async fn create_category(&self, name: &[u8]) -> Result<[u8; 32]> {
         let id = *keys::random_key()?;

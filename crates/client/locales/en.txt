@@ -2220,3 +2220,20 @@ reports.done_dismissed_all = Reports dismissed
 reports.none_dismissed = Nothing was left to dismiss
 reports.reviewer_devices_warning = ⚠ Reports go to {count} devices. Above 200, nobody can send reports here: give this to fewer people.
 audit.reports_dismissed = {actor} dismissed {count} reports by {target}
+
+# crates/client/src/connections.rs
+connections.title = Connections
+connections.experimental = Connections is experimental: it can change or disappear in a later version.
+connections.playing = What you're doing
+connections.share = Show what I'm doing
+connections.share_help = People on your servers see what you're playing and your links on your profile. It is encrypted, like your bio.
+connections.detect = Notice games
+connections.detect_help = When a game starts, your profile says so until it stops. Steam games are named by Steam; other games by the app in front of you.
+connections.detect_unsupported = This device can't notice games.
+connections.links = Your links
+connections.links_help = Add a link, or your name on a site. Others open it in their browser; nothing is fetched here.
+connections.handle_hint = Your name or profile link
+connections.handle_error = That isn't a link to your profile on this site.
+connections.card_playing = Playing {game}
+connections.card_links = Profiles
+net.card_failed = Couldn't share what you're playing.

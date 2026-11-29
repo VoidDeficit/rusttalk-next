@@ -207,12 +207,14 @@ impl Event {
 pub const MAX_INLINE_EVENT_BYTES: usize = 3800;
 
 /// A member's profile as `GET /v1/members` lists it, without presence and roles.
-/// Names and bios stay ciphertext; the picture is fetched by its hash.
+/// Names, bios and connection cards stay ciphertext; the picture is fetched by its hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemberProfile {
     pub display_name_ct: Option<String>,
     pub avatar_hash: Option<String>,
     pub bio_ct: Option<String>,
+    /// What they are playing and their profile links; see `connections::Card`.
+    pub activity_ct: Option<String>,
     pub hide_offline: bool,
     pub avatar_initialized: bool,
     pub voice_muted: bool,
@@ -465,6 +467,8 @@ pub enum Metadata {
     SystemMessages,
     /// Why a moderator timed a member out; the member's person ID is the metadata ID.
     TimeoutReason,
+    /// A member's connections card: what they are playing and their profile links.
+    Activity,
 }
 
 impl Metadata {

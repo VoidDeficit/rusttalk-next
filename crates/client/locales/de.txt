@@ -2216,3 +2216,20 @@ reports.done_dismissed_all = Meldungen verworfen
 reports.none_dismissed = Es gab nichts mehr zu verwerfen
 reports.reviewer_devices_warning = ⚠ Meldungen gehen an {count} Geräte. Über 200 kann hier niemand mehr melden: Gib dies weniger Personen.
 audit.reports_dismissed = {actor} hat {count} Meldungen von {target} verworfen
+
+# crates/client/src/connections.rs
+connections.title = Verbindungen
+connections.experimental = Verbindungen ist experimentell: Es kann sich ändern oder in einer späteren Version verschwinden.
+connections.playing = Was du gerade machst
+connections.share = Zeigen, was ich gerade mache
+connections.share_help = Leute auf deinen Servern sehen auf deinem Profil, was du spielst und welche Links du hast. Es ist verschlüsselt, wie deine Beschreibung.
+connections.detect = Spiele erkennen
+connections.detect_help = Wenn ein Spiel startet, steht es auf deinem Profil, bis es endet. Steam-Spiele nennt Steam, andere das Programm im Vordergrund.
+connections.detect_unsupported = Dieses Gerät kann keine Spiele erkennen.
+connections.links = Deine Links
+connections.links_help = Füge einen Link oder deinen Namen auf einer Seite hinzu. Andere öffnen ihn im Browser; hier wird nichts abgerufen.
+connections.handle_hint = Dein Name oder Profil-Link
+connections.handle_error = Das ist kein Link zu deinem Profil auf dieser Seite.
+connections.card_playing = Spielt {game}
+connections.card_links = Profile
+net.card_failed = Was du spielst, konnte nicht geteilt werden.

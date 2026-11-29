@@ -482,6 +482,7 @@ mod tests {
             presence: Default::default(),
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         };

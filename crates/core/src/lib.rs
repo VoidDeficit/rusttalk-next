@@ -14,6 +14,8 @@ pub mod camera;
 pub mod capture;
 #[cfg(feature = "client")]
 pub mod client;
+#[cfg(feature = "client")]
+pub mod connections;
 #[cfg(feature = "voice")]
 pub mod control;
 #[cfg(feature = "voice")]

@@ -182,6 +182,14 @@ pub struct Settings {
     pub name_overrides: Vec<String>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
+    /// The profiles shared on this person's card, by provider key, as typed. Synced.
+    pub connections: std::collections::BTreeMap<String, String>,
+    /// Show what this device is playing on the card. Synced; off by default, since it
+    /// is experimental and says something about the person's computer.
+    pub share_activity: bool,
+    /// Notice a game running on this computer for the card. This device only: another
+    /// computer plays another game.
+    pub detect_games: bool,
     /// The SIP account for phone calls into a voice room; its password is in the
     /// keychain (see `phone`). This device only, never synced.
     pub phone: crate::phone::Account,
@@ -275,6 +283,9 @@ impl Default for Settings {
             bio: String::new(),
             name_overrides: Vec::new(),
             profile_pending: Default::default(),
+            connections: Default::default(),
+            share_activity: false,
+            detect_games: true,
             phone: Default::default(),
             phone_contacts: Vec::new(),
             phone_always_share: false,

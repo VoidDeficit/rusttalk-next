@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- New Settings → Connections (experimental): link your Steam, YouTube, Reddit and Spotify profiles to your card, and let it say what you're playing on Windows and Linux.
 - Windows and Linux: turn on the call overlay in Voice & audio to see who is talking on top of your games.
 
 ## v0.12.0 - 2026-11-28

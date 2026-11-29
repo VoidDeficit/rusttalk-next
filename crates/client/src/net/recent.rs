@@ -390,6 +390,7 @@ impl Listing {
                     devices: vec![],
                     roles: vec![],
                     bio: None,
+                    activity: Default::default(),
                     voice_muted: false,
                     timeout_until: None,
                 })

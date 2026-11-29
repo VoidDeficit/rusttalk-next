@@ -9,13 +9,14 @@ use super::{Dialog, Home, Tab, member_face};
 use crate::{
     admin::{self, Moderate},
     audio::Audio,
-    call,
+    call, connections,
     friends::{Act, Friends, Relation},
     net::{Admin, Command},
     notify::unix_now,
     server::{Id, Member, Server},
     ui,
 };
+use rusttalk_core::connections::Provider;
 
 /// The owner's role rank on the server; nobody outranks it.
 const OWNER_RANK: i64 = 1000;
@@ -214,6 +215,33 @@ impl<'a> Person<'a> {
             let text = t!("timeout.card", time = admin::timeout::clock(until));
             ui.label(ui::caption(format!("⏳ {text}")));
         }
+        // What they are playing, then the profiles they linked, before the bio: it is
+        // the part that changes.
+        if let Some(playing) = member
+            .map(|m| m.activity.playing.as_str())
+            .filter(|line| !line.is_empty())
+        {
+            ui.add_space(ui::SPACE_S);
+            let text = t!("connections.card_playing", game = playing);
+            ui.label(ui::caption(format!("🎮 {text}")));
+        }
+        let links: Vec<(Provider, String)> = (Provider::ALL.into_iter())
+            .filter_map(|provider| {
+                member
+                    .and_then(|m| m.activity.link(provider))
+                    .map(|url| (provider, url))
+            })
+            .collect();
+        if !links.is_empty() {
+            ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("connections.card_links"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = eframe::egui::vec2(ui::SPACE_S, ui::SPACE_XS);
+                for (provider, url) in links {
+                    ui.hyperlink_to(ui::caption(connections::name(provider)), url);
+                }
+            });
+        }
         if let Some(bio) = member
             .and_then(|m| m.bio.as_deref())
             .filter(|b| !b.is_empty())
@@ -393,6 +421,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         }
@@ -938,6 +967,25 @@ mod tests {
         let home = harness.state().as_ref().unwrap();
         assert!(!home.is_blocked(&ANN));
         assert!(!home.voice.audio.mix().person(&ANN).voice.muted);
+    }
+
+    #[test]
+    fn the_card_says_what_they_play_and_links_their_profiles() {
+        let (mut harness, _sent, _other) = kick_harness(false);
+        {
+            let home = harness.state_mut().as_mut().unwrap();
+            let mut edit = home.servers[0].dir.members.edit();
+            let ann = edit.iter_mut().find(|member| member.person == ANN).unwrap();
+            ann.activity.playing = "Hades II".into();
+            ann.activity.links.insert("steam".into(), "menno".into());
+        }
+        harness.run_steps(4);
+        (harness.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Ann")).click();
+        harness.run_steps(4);
+        let playing = format!("🎮 {}", t!("connections.card_playing", game = "Hades II"));
+        assert!(shown(&harness, &playing));
+        // The link opens the profile the card names, and only that address.
+        assert!(shown(&harness, "Steam"));
     }
 
     #[test]

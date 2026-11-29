@@ -312,6 +312,7 @@ fn profile_and_part_notices_stay_readable_by_older_apps() {
             display_name_ct: Some("ct".into()),
             avatar_hash: None,
             bio_ct: None,
+            activity_ct: None,
             hide_offline: true,
             avatar_initialized: true,
             voice_muted: false,

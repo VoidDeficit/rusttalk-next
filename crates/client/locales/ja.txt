@@ -2216,3 +2216,20 @@ reports.done_dismissed_all = 報告を却下しました
 reports.none_dismissed = 却下する報告は残っていませんでした
 reports.reviewer_devices_warning = ⚠ 報告は {count} 台のデバイスに届きます。200 台を超えると誰も報告できなくなります。付与する人を減らしてください。
 audit.reports_dismissed = {actor} が {target} からの報告 {count} 件を却下しました
+
+# crates/client/src/connections.rs
+connections.title = 連携
+connections.experimental = 連携は実験的な機能です。今後変更されたり、なくなったりすることがあります。
+connections.playing = いま何をしているか
+connections.share = いま何をしているかを表示
+connections.share_help = サーバーのメンバーは、あなたのプロフィールで、いま遊んでいるゲームとリンクを見られます。自己紹介と同じく暗号化されます。
+connections.detect = ゲームを検出
+connections.detect_help = ゲームを始めると、終わるまでプロフィールに表示されます。SteamのゲームはSteamの名前で、それ以外は前面のアプリの名前で表示されます。
+connections.detect_unsupported = この端末ではゲームを検出できません。
+connections.links = リンク
+connections.links_help = サイトのリンクかあなたの名前を追加します。ほかの人はブラウザで開きます。ここでは何も取得しません。
+connections.handle_hint = 名前またはプロフィールのリンク
+connections.handle_error = このサイトのあなたのプロフィールへのリンクではありません。
+connections.card_playing = {game} をプレイ中
+connections.card_links = プロフィール
+net.card_failed = いま何をしているかを共有できませんでした。

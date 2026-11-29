@@ -805,6 +805,7 @@ mod tests {
             display_name_ct: Some("a".repeat(len)),
             avatar_hash: None,
             bio_ct: None,
+            activity_ct: None,
             hide_offline: false,
             avatar_initialized: true,
             voice_muted: false,

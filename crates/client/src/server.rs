@@ -291,6 +291,8 @@ pub struct Directory {
     pub timeout_reason: Option<String>,
     /// The server stores bios (older servers drop them).
     pub bios: bool,
+    /// The server stores connections cards (older servers drop them).
+    pub activities: bool,
     /// This person has a name here this device can't read yet (no key for its
     /// epoch), so it must not be taken for having no name.
     pub my_name_hidden: bool,
@@ -684,6 +686,8 @@ pub struct Member {
     pub hide_offline: bool,
     /// Their profile bio as they typed it, `:shortcodes:` included.
     pub bio: Option<String>,
+    /// What they are playing and the profiles they linked, as their own device sent it.
+    pub activity: rusttalk_core::connections::Card,
     /// A moderator muted them in every voice channel.
     pub voice_muted: bool,
     /// While a moderator has them in a timeout: when it ends, in unix seconds.
@@ -1522,6 +1526,7 @@ mod tests {
             presence,
             hide_offline,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         };
@@ -1889,6 +1894,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         }

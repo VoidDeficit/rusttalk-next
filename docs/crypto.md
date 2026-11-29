@@ -318,9 +318,11 @@ object_id || epoch (8 bytes, big endian)
 The object type values are server name (1), description (2), icon (3),
 channel name (4), topic (5), category name (6), role name (7), display
 name (8), avatar (9), server emoji or sticker name (10), server emoji
-or sticker picture (11), role display (12), profile bio (13), emoji pack name (14)
-and system message destination (15). Server objects use the raw server ID. Channels
-and categories use their raw 32-byte IDs. Members (display name, avatar and bio) use the raw person ID.
+or sticker picture (11), role display (12), profile bio (13), emoji pack name (14),
+system message destination (15), a timeout's reason (16) and a member's
+connections card (17). Server objects use the raw server ID. Channels
+and categories use their raw 32-byte IDs. Members (display name, avatar, bio,
+timeout reason and connections card) use the raw person ID.
 Server emoji, stickers and emoji packs use their raw 32-byte IDs.
 Role names use the role ID's UTF-8 bytes. New metadata uses the newest
 space epoch held by the client, and the API accepts writes only when
@@ -331,6 +333,9 @@ their own display name after a space rotation. Avatar, icon and emoji picture
 ciphertext is capped at 256 KiB including the 48-byte encryption framing and tag. Clients
 decode PNG, JPEG and GIF with pure Rust decoders, a 512×512 canvas limit,
 up to 100 GIF frames and a 32 MiB limit on retained RGBA frame pixels.
+The connections card is a small JSON object capped at 700 bytes and cleaned
+again by every reader: only four providers, the handle part of a profile link,
+and a link-free playing line.
 
 A channel's NSFW mark is a plain setting like slow mode, not metadata: it
 is neither encrypted nor signed, so the server knows which channels are

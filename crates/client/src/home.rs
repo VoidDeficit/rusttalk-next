@@ -192,6 +192,8 @@ pub struct Home {
     /// My account: the default name being edited, and the bio as typed, unsaved.
     pub name_draft: Option<String>,
     pub bio_draft: Option<String>,
+    /// The game this computer is playing, for the connections card.
+    connections: crate::connections::Connections,
     /// "What should people call you?" and the bio after it (`welcome`).
     welcome: welcome::Step,
     /// Made on this device just now: asks for a name at once.
@@ -393,6 +395,8 @@ pub enum Tab {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Phone,
     Network,
+    /// Experimental: the profiles shown on the card and the game noticed running.
+    Connections,
     #[cfg(target_os = "android")]
     Advanced,
     Updates,
@@ -509,6 +513,7 @@ impl Home {
             crop: None,
             name_draft: None,
             bio_draft: None,
+            connections: Default::default(),
             welcome: welcome::Step::Idle,
             new_account: false,
             synced_once: false,
@@ -577,6 +582,32 @@ impl Home {
         }
         // Without input egui stops drawing; wake up to notice the time passing.
         ui.ctx().request_repaint_after(Duration::from_secs(30));
+        self.track_connections(ui);
+    }
+
+    /// Notice the game running here while the person shares it, and tell the servers
+    /// when the line changes. Looking costs little: its thread checks every ten seconds.
+    fn track_connections(&mut self, ui: &Ui) {
+        let settings = self.voice.audio.settings();
+        let on = settings.share_activity && settings.detect_games;
+        if self.connections.poll(on) {
+            self.publish_card();
+        }
+        if on {
+            // Games start and stop on their own, so wake up to notice.
+            ui.ctx().request_repaint_after(Duration::from_secs(5));
+        }
+    }
+
+    /// Show this device's connections card on every server that stores one.
+    pub fn publish_card(&mut self) {
+        let settings = self.voice.audio.settings();
+        let card = self.connections.card(&settings);
+        for server in &self.servers {
+            if server.status == Status::Online && server.dir.activities {
+                server.send(Command::SetActivity(card.clone()));
+            }
+        }
     }
 
     /// Stop showing a server, and leave its call and any dialog that points into the list.
@@ -921,6 +952,7 @@ impl Home {
         if settings.display_name.is_empty() && self.servers.iter().all(Server::profile_ready) {
             self.migrate_names(&mut settings);
         }
+        let card = self.connections.card(&settings);
         let server = &self.servers[index];
         if let Some(mine) = server
             .member(&server.dir.me)
@@ -937,6 +969,10 @@ impl Home {
             }
             if let Some(bio) = bio {
                 server.send(Command::SetBio(bio));
+            }
+            // The game changes while a server may be offline, so it is told again here.
+            if server.dir.activities && mine.activity != card {
+                server.send(Command::SetActivity(card));
             }
         }
         self.voice.audio.set_settings(settings);
@@ -5449,6 +5485,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 presence: Presence::Offline,
                 hide_offline: false,
                 bio: None,
+                activity: Default::default(),
                 voice_muted: false,
                 timeout_until: None,
             })
@@ -8317,6 +8354,7 @@ mod tests {
                         presence: Presence::Online,
                         hide_offline: false,
                         bio: None,
+                        activity: Default::default(),
                         voice_muted: false,
                         timeout_until: None,
                     }]
@@ -8402,6 +8440,7 @@ mod tests {
                 presence: Presence::Online,
                 hide_offline: false,
                 bio: None,
+                activity: Default::default(),
                 voice_muted: false,
                 timeout_until: None,
             }]
@@ -8607,6 +8646,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         };
@@ -9380,6 +9420,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         }]

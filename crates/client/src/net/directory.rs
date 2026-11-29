@@ -376,6 +376,7 @@ fn patch_profile(sources: &mut Sources, person: &str, profile: &MemberProfile, o
     row["display_name_ct"] = json!(profile.display_name_ct);
     row["avatar_hash"] = json!(profile.avatar_hash);
     row["bio_ct"] = json!(profile.bio_ct);
+    row["activity_ct"] = json!(profile.activity_ct);
     row["hide_offline"] = json!(profile.hide_offline);
     row["avatar_initialized"] = json!(profile.avatar_initialized);
     row["voice_muted"] = json!(profile.voice_muted);
@@ -829,6 +830,11 @@ fn build(
             presence: serde_json::from_value(row["presence"].clone()).unwrap_or_default(),
             hide_offline: row["hide_offline"].as_bool().unwrap_or_default(),
             bio: received_bio(text(Metadata::Bio, &person, row["bio_ct"].as_str())),
+            activity: received_card(text(
+                Metadata::Activity,
+                &person,
+                row["activity_ct"].as_str(),
+            )),
             voice_muted: row["voice_muted"].as_bool().unwrap_or_default(),
             timeout_until: row["timeout_until"].as_i64(),
         });
@@ -908,6 +914,8 @@ fn build(
         ),
         my_name_hidden,
         bios: (members.as_array().into_iter().flatten()).any(|row| row.get("bio_ct").is_some()),
+        activities: (members.as_array().into_iter().flatten())
+            .any(|row| row.get("activity_ct").is_some()),
         me: *client.identity.certificate.person_id(),
         perms,
         categories,
@@ -927,6 +935,13 @@ fn build(
 /// A bio as decrypted, capped like the editor caps it, so nobody can send a huge card.
 fn received_bio(bio: Option<String>) -> Option<String> {
     bio.map(|bio| crate::profile::fit_bio(&bio))
+}
+
+/// A connections card as decrypted: a card may only show what this app renders, so
+/// anything else a member sent is dropped.
+fn received_card(card: Option<String>) -> rusttalk_core::connections::Card {
+    card.map(|card| rusttalk_core::connections::Card::received(card.as_bytes()))
+        .unwrap_or_default()
 }
 
 /// The cache key of a member's avatar or the server icon: its owner and ciphertext hash.
@@ -1252,6 +1267,7 @@ mod tests {
         let row = |id: &str, name: &str| {
             json!({"person_id": id, "presence": "online", "display_name_ct": name,
                 "avatar_hash": "h1", "avatar_initialized": true, "bio_ct": null,
+                "activity_ct": null,
                 "role_ids": ["member"], "hide_offline": false})
         };
         let mut sources = Sources {
@@ -1269,6 +1285,7 @@ mod tests {
             display_name_ct: Some("new".into()),
             avatar_hash: Some("h1".into()),
             bio_ct: Some("bio".into()),
+            activity_ct: None,
             hide_offline: true,
             avatar_initialized: true,
             voice_muted: true,
@@ -1386,6 +1403,7 @@ mod tests {
             presence: Default::default(),
             hide_offline: false,
             bio: None,
+            activity: Default::default(),
             voice_muted: false,
             timeout_until: None,
         }

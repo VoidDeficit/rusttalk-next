@@ -2216,3 +2216,20 @@ reports.done_dismissed_all = Meldingen genegeerd
 reports.none_dismissed = Er was niets meer te negeren
 reports.reviewer_devices_warning = ⚠ Meldingen gaan naar {count} apparaten. Boven de 200 kan hier niemand meer melden: geef dit aan minder mensen.
 audit.reports_dismissed = {actor} negeerde {count} meldingen van {target}
+
+# crates/client/src/connections.rs
+connections.title = Verbindingen
+connections.experimental = Verbindingen is experimenteel: het kan veranderen of in een latere versie verdwijnen.
+connections.playing = Wat je nu doet
+connections.share = Laten zien wat ik doe
+connections.share_help = Mensen op je servers zien op je profiel wat je speelt en welke links je hebt. Het is versleuteld, net als je beschrijving.
+connections.detect = Games herkennen
+connections.detect_help = Als een game start, staat dat op je profiel tot het stopt. Steam-games noemt Steam, andere het programma op de voorgrond.
+connections.detect_unsupported = Dit apparaat kan geen games herkennen.
+connections.links = Jouw links
+connections.links_help = Voeg een link of je naam op een site toe. Anderen openen hem in hun browser; hier wordt niets opgehaald.
+connections.handle_hint = Je naam of profiellink
+connections.handle_error = Dat is geen link naar je profiel op deze site.
+connections.card_playing = Speelt {game}
+connections.card_links = Profielen
+net.card_failed = Kon niet delen wat je speelt.

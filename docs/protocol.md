@@ -339,9 +339,9 @@ in a state response indicating that the first epoch is still pending.
 | GET `/v1/space` | Empty | Any member. 200, `{name_ct, description_ct, icon_hash, system_messages_ct, first_text_channel}` |
 | GET `/v1/space/icon` | Empty | Any member. 200, `{icon_ct}`, or `404 icon_not_found` |
 | PUT `/v1/space` | `{name_ct?, description_ct?, icon_ct?, system_messages_ct?}` | `manage_server`. 204 |
-| GET `/v1/members` | Empty | Any member. 200, `[{person_id, display_name_ct, avatar_hash, avatar_initialized, bio_ct, role_ids, presence, hide_offline, voice_muted?}]`. `bio_ct` is always present (null without a bio), so clients know the server stores bios. Clients keep members with `hide_offline` out of the member list while their presence is `offline`, but still use their name and picture elsewhere. `voice_muted` is present and true while a moderator mutes them. `presence` is `online`, `away`, `dnd` or `offline` |
+| GET `/v1/members` | Empty | Any member. 200, `[{person_id, display_name_ct, avatar_hash, avatar_initialized, bio_ct, activity_ct, role_ids, presence, hide_offline, voice_muted?}]`. `bio_ct` is always present (null without a bio), so clients know the server stores bios; `activity_ct` likewise, so they know it stores connections cards. Clients keep members with `hide_offline` out of the member list while their presence is `offline`, but still use their name and picture elsewhere. `voice_muted` is present and true while a moderator mutes them. `presence` is `online`, `away`, `dnd` or `offline` |
 | GET `/v1/members/{person}/avatar` | Empty | Any member. 200, `{avatar_ct}`, or `404 avatar_not_found` |
-| PUT `/v1/me/profile` | `{display_name_ct?, avatar_ct?, bio_ct?, avatar_if_unset?}` | Updates the authenticated member's own profile. 204; conditional avatar publication returns 412 if already set or cleared |
+| PUT `/v1/me/profile` | `{display_name_ct?, avatar_ct?, bio_ct?, activity_ct?, avatar_if_unset?}` | Updates the authenticated member's own profile. 204; conditional avatar publication returns 412 if already set or cleared |
 | POST `/v1/invite-preview` | `{code}` | No bearer. 200, `{space_key_ct, name_ct}`. Missing, expired, spent or unpreviewable invite returns 404 |
 
 `system_messages_ct` seals the raw text channel ID with the space key. Empty plaintext
@@ -405,6 +405,14 @@ A ciphertext from a different epoch returns `409 metadata_epoch_changed`.
 Server names, descriptions, channel names and topics, category names,
 display names and bios allow 1024 plaintext bytes each. The desktop app caps a
 bio at 8 lines and 190 characters, which always fit.
+
+A member's connections card (`activity_ct`, `Metadata::Activity`) is space-key
+metadata holding a small JSON object: `{"playing": "<what they run>", "links":
+{"<provider>": "<handle>"}}`. Only `steam`, `youtube`, `reddit` and `spotify`
+are kept, each with the handle part of that provider's own profile address, and
+the playing line is at most 80 characters and never holds a link; everything
+else is dropped when the card is read. Servers store and forward it as
+ciphertext, like the bio.
 
 The desktop app keeps one default display name and one bio for the person,
 synced between their devices in the encrypted device sync blob together with
@@ -1486,7 +1494,7 @@ pushing updates.
 | --- | --- |
 | `keys_needed` | `scope`, `epoch`, `device`. Reconcile pending wraps and delivered keys. Completion also wakes the recipient |
 | `rotate_needed` | `scope`. Fetch the current epoch and try to publish its successor |
-| `member_changed` | `person`, optional `device`, optional `profile`. Refresh the member and device directory and catalog. With `profile` (`display_name_ct`, `avatar_hash`, `bio_ct`, `hide_offline`, `avatar_initialized`, `voice_muted`, as `GET /v1/members` lists them) only that member's profile changed: update that member, no key or directory reload needed. Left out when the notice would exceed 3,800 bytes |
+| `member_changed` | `person`, optional `device`, optional `profile`. Refresh the member and device directory and catalog. With `profile` (`display_name_ct`, `avatar_hash`, `bio_ct`, `activity_ct`, `hide_offline`, `avatar_initialized`, `voice_muted`, as `GET /v1/members` lists them) only that member's profile changed: update that member, no key or directory reload needed. Left out when the notice would exceed 3,800 bytes |
 | `presence_changed` | `person_id`, `status`, optional `chosen`. Sent to members when visible presence changes. With `chosen` (the member's new status choice), sent only to that member's own sockets when the choice changes, with `status` as others were last told |
 | `channel_changed` | Optional `part`. Refresh the catalog, server metadata, server emoji and server events. With `part`, only that changed, and no keys or access: `channels` (the catalog: channel and category names, topics, order, settings, focus mode), `space` (`GET /v1/space`), `emoji`, `calendar` or `lockdown` (`GET /v1/settings/lockdown`, for people with `lock_down`; others ignore it). Treat an unknown `part` like none |
 | `voice_changed` | `channel`, optional `people` and `unknown` as from GET `/v1/voice/{channel}/participants`. Without them (older servers, or a roster too big for one frame), fetch current voice participants. Sent to current channel readers on signed LiveKit join, leave and room-end notices |
