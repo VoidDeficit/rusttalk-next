@@ -147,6 +147,25 @@ impl Edit {
     }
 }
 
+/// Whether the person shares their card on `address`. Settings travel only through the
+/// servers they picked: one they turned off never holds a copy that could put an older
+/// choice back, and learns nothing about their card either.
+fn shared(state: &State, address: &Url) -> bool {
+    match (state.settings.get("activity_where"))
+        .and_then(Value::as_str)
+        .unwrap_or("all")
+    {
+        "all" => true,
+        "none" => false,
+        "picked" => (state.settings.get("activity_servers"))
+            .and_then(Value::as_object)
+            .and_then(|servers| servers.get(address.as_str()))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
 /// This person's deleted DM messages in the synced settings.
 pub fn dm_deleted(settings: &BTreeMap<String, Value>) -> Tombstones {
     (settings.get(DM_DELETED).cloned())
@@ -353,6 +372,7 @@ impl DeviceSync {
         let covers = self.requested.load(Ordering::SeqCst);
         let connected: Vec<(Url, Api, Session)> = lock(&self.peers)
             .iter()
+            .filter(|(address, _)| shared(&saved.snapshot.state, address))
             .map(|(address, (api, session))| (address.clone(), api.clone(), session.clone()))
             .collect();
         let peers: Vec<sync::Peer> = (connected.iter())
@@ -564,6 +584,31 @@ pub fn adopt(settings: &Settings, synced: &BTreeMap<String, Value>) -> Settings 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn settings_travel_only_through_the_servers_the_card_is_shared_on() {
+        let kept: Url = "https://kept.test/".parse().unwrap();
+        let turned_off: Url = "https://off.test/".parse().unwrap();
+        let mut state = State::default();
+        // Nothing chosen yet: as before, every joined server carries them.
+        assert!(shared(&state, &turned_off));
+        state
+            .settings
+            .insert("activity_where".into(), json!("none"));
+        assert!(!shared(&state, &kept));
+        state
+            .settings
+            .insert("activity_where".into(), json!("picked"));
+        assert!(!shared(&state, &kept));
+        state.settings.insert(
+            "activity_servers".into(),
+            json!({ kept.to_string(): true, turned_off.to_string(): false }),
+        );
+        assert!(shared(&state, &kept));
+        assert!(!shared(&state, &turned_off));
+        // A server the map has never heard of is not picked.
+        assert!(!shared(&state, &"https://new.test/".parse().unwrap()));
+    }
 
     #[tokio::test]
     async fn avatar_cache_survives_restart_but_not_newer_selection_or_account_change() -> Result<()>

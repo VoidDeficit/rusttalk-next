@@ -94,7 +94,9 @@ impl Connections {
     /// Look at what is running if `game`; returns whether anything the card shows
     /// changed. `music` is what Spotify says is playing here.
     pub fn poll(&mut self, game: bool, music: Option<Music>) -> bool {
-        let mut changed = music != self.music;
+        // How far into a track it is moves on by itself: readers advance it from `at`,
+        // so only a different track (or none) is worth telling the servers about.
+        let mut changed = !Self::same_track(music.as_ref(), self.music.as_ref());
         self.music = music;
         if !game {
             let had = self.games.is_some() || !self.playing.is_empty();
@@ -121,6 +123,21 @@ impl Connections {
             changed = true;
         }
         changed
+    }
+
+    /// Whether two readings show the same track: the title, the artist, the length and the
+    /// cover, but not the position, which readers move on themselves.
+    fn same_track(a: Option<&Music>, b: Option<&Music>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.title == b.title
+                    && a.artist == b.artist
+                    && a.duration_ms == b.duration_ms
+                    && a.art == b.art
+            }
+            _ => false,
+        }
     }
 
     /// The card to show on the server at `server`: what this device noticed, the
@@ -284,6 +301,7 @@ pub fn privacy_page(ui: &mut Ui, home: &mut Home) {
 
     if settings != before {
         home.voice.audio.set_settings(settings);
+        home.publish_settings();
         home.publish_card();
     }
 }
@@ -292,6 +310,9 @@ pub fn privacy_page(ui: &mut Ui, home: &mut Home) {
 pub fn apps_page(ui: &mut Ui, home: &mut Home) {
     let mut settings = home.voice.audio.settings();
     let before = settings.clone();
+    // What is typed is saved as it goes, but a card and a sync only go out once the
+    // person is done with the field, or picked something.
+    let mut commit = false;
 
     ui::page_section(ui, t!("connections.links"));
     ui.weak(t!("connections.links_help"));
@@ -311,6 +332,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
                     handle: String::new(),
                     shown: true,
                 });
+                commit = true;
             }
         }
     });
@@ -337,26 +359,35 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
                     }
                 });
             });
-            ui.add(
-                ui::field(&mut connection.handle)
-                    .hint_text(t!("connections.handle_hint"))
-                    .desired_width(f32::INFINITY),
-            );
+            if ui
+                .add(
+                    ui::field(&mut connection.handle)
+                        .hint_text(t!("connections.handle_hint"))
+                        .desired_width(f32::INFINITY),
+                )
+                .lost_focus()
+            {
+                commit = true;
+            }
             if provider.handle(&connection.handle).is_none() && !connection.handle.trim().is_empty()
             {
                 error_text(ui, t!("connections.handle_error"));
             }
             let label = t!("connections.display", app = name(provider));
-            ui::toggle_row(
+            let shown = ui::toggle_row(
                 ui,
                 &mut connection.shown,
                 &label,
                 t!("connections.display_help"),
             );
+            if shown.changed() {
+                commit = true;
+            }
         });
     }
     if let Some(index) = remove {
         settings.connections.remove(index);
+        commit = true;
     }
 
     // A card is one encrypted field, so only so many links fit; say how many do.
@@ -387,18 +418,24 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
     ui::page_section(ui, t!("connections.spotify"));
     ui.weak(t!("connections.spotify_help"));
     let mut client_id = settings.spotify_client_id.clone();
+    let mut id_done = false;
     ui::setting_row(
         ui,
         t!("connections.spotify_id"),
         t!("connections.spotify_id_help"),
         |ui| {
-            ui.add(
-                ui::field(&mut client_id)
-                    .hint_text("Client ID")
-                    .desired_width(260.0),
-            );
+            id_done = ui
+                .add(
+                    ui::field(&mut client_id)
+                        .hint_text("Client ID")
+                        .desired_width(260.0),
+                )
+                .lost_focus();
         },
     );
+    if id_done {
+        commit = true;
+    }
     if client_id.trim() != settings.spotify_client_id.trim() {
         settings.spotify_client_id = client_id.trim().to_owned();
     }
@@ -441,7 +478,10 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
 
     if settings != before {
         home.voice.audio.set_settings(settings);
-        home.publish_card();
+        if commit {
+            home.publish_settings();
+            home.publish_card();
+        }
     }
 }
 
@@ -536,6 +576,30 @@ mod tests {
         assert!(card.playing.is_empty());
         assert_eq!(card.links.len(), 2);
         connections.playing.clear();
+    }
+
+    #[test]
+    fn the_same_track_further_on_is_not_republished() {
+        let track = |title: &str, position_ms: u32, at: i64| Music {
+            title: title.into(),
+            artist: "Telefon Tel Aviv".into(),
+            position_ms,
+            duration_ms: 214_000,
+            at,
+            art: None,
+        };
+        // Ten-second polls move the track on, which readers do themselves.
+        assert!(Connections::same_track(
+            Some(&track("Ttv", 1_000, 10)),
+            Some(&track("Ttv", 12_000, 11_000)),
+        ));
+        // Another track, or none, is worth a new card.
+        assert!(!Connections::same_track(
+            Some(&track("Ttv", 0, 0)),
+            Some(&track("The Long Return", 0, 0)),
+        ));
+        assert!(!Connections::same_track(None, Some(&track("Ttv", 0, 0))));
+        assert!(Connections::same_track(None, None));
     }
 
     #[test]

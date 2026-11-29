@@ -614,6 +614,13 @@ impl Home {
             if server.status == Status::Online && server.dir.activities {
                 let card =
                     (self.connections).card_for(&settings, server.address.as_str(), music.clone());
+                // A server the person keeps the card off gets one clearing, then silence:
+                // nothing about their card goes there at all.
+                let stored =
+                    (server.member(&server.dir.me)).is_some_and(|mine| !mine.activity.is_empty());
+                if card.is_empty() && !stored {
+                    continue;
+                }
                 server.send(Command::SetActivity(card));
             }
         }

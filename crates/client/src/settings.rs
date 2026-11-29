@@ -708,6 +708,8 @@ pub fn show(
         home.name_draft = None;
         home.bio_draft = None;
         home.publish_settings();
+        // Whatever was typed on the Connections pages reaches the servers now.
+        home.publish_card();
     }
 
     if let Some(form) = &mut home.remove_device {
