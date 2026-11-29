@@ -8567,6 +8567,7 @@ mod tests {
     mod diagram;
     mod dialogs;
     mod directory_reports;
+    mod dm_order;
     mod emoji;
     mod empty_categories;
     mod file_limits;

@@ -174,12 +174,12 @@ impl Home {
         self.friends.sort(peer, allow, self.newest_from(peer))
     }
 
-    /// Everyone with a DM, split into the normal list and message requests.
+    /// Everyone with a DM, split into the normal list and message requests, the
+    /// newest message first.
     pub(super) fn dm_split(&self) -> (Vec<Id>, Vec<Id>) {
-        let sorted = self
-            .dm_peers()
-            .into_iter()
-            .map(|peer| (peer, self.dm_sort(&peer)));
+        let mut peers = self.dm_peers();
+        peers.sort_by_cached_key(|peer| std::cmp::Reverse(self.dm_activity(peer)));
+        let sorted = peers.into_iter().map(|peer| (peer, self.dm_sort(&peer)));
         let (mut shown, mut requests) = (Vec::new(), Vec::new());
         for (peer, sort) in sorted {
             match sort {
@@ -189,6 +189,19 @@ impl Home {
             }
         }
         (shown, requests)
+    }
+
+    /// When the DM last had a message: theirs on any server, or a loaded one of either.
+    fn dm_activity(&self, peer: &Id) -> i64 {
+        let theirs = (self.replicas(peer).into_iter())
+            .filter_map(|(index, channel)| {
+                let server = &self.servers[index].address;
+                self.notify.activity.get(&(server.clone(), channel))
+            })
+            .map(|activity| activity.latest);
+        let loaded = (self.threads.get(peer).into_iter())
+            .flat_map(|thread| thread.chat.messages.iter().map(|msg| msg.at));
+        theirs.chain(loaded).max().unwrap_or(0)
     }
 
     /// The server time of their newest message loaded in the DM.
