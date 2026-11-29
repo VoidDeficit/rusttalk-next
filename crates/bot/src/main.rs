@@ -15,10 +15,10 @@ use rusttalk_core::{
     auth::{InviteLink, decode},
     camera,
     client::{
-        KeyClient, Server,
+        Event, FriendSignal, KeyClient, MessageBody, MessageRecord, Server,
         voice::{RoomEvent, TrackSource},
     },
-    identity::DeviceIdentity,
+    identity::{DeviceCertificate, DeviceIdentity},
     pinned_tls, screen as capture,
 };
 use tracing::Level;
@@ -30,9 +30,10 @@ struct Args {
     /// Invite with an available redemption for this bot.
     #[arg(long, env = "RUSTTALK_BOT_INVITE", hide_env_values = true)]
     invite: String,
-    /// Opaque voice channel ID from the server catalog.
+    /// Opaque voice channel ID from the server catalog; without it, the first voice
+    /// channel this bot can see.
     #[arg(long)]
-    channel: String,
+    channel: Option<String>,
     #[arg(long)]
     identity: String,
     #[arg(long, value_parser = clap::value_parser!(u32).range(100..=2000), required_unless_present_any = ["share_app_audio", "share_screen", "expect_screen", "share_camera", "expect_camera"], conflicts_with = "share_app_audio")]
@@ -96,12 +97,14 @@ async fn main() -> ExitCode {
 
 async fn run(args: Args) -> Result<()> {
     let mut link = InviteLink::parse(&args.invite)?;
-    if link.server.tls_fingerprint.is_none() {
-        let cert = CertificateDer::from_pem_file(Path::new(".dev/tls/cert.pem"))
+    // A local dev server's certificate pins it; without one, a server behind a public
+    // certificate (an invite with no pin) is checked like a website.
+    let dev_cert = Path::new(".dev/tls/cert.pem");
+    if link.server.tls_fingerprint.is_none() && dev_cert.exists() {
+        let cert = CertificateDer::from_pem_file(dev_cert)
             .context("read .dev/tls/cert.pem or include the TLS pin in the invite")?;
         link.server.tls_fingerprint = Some(pinned_tls::fingerprint(cert.as_ref()));
     }
-    let channel = decode(&args.channel)?;
     let server = Server::connect(
         link.server.address.clone(),
         link.server.tls_fingerprint,
@@ -109,14 +112,31 @@ async fn run(args: Args) -> Result<()> {
         &args.data_dir,
     )
     .await?;
-    let (_, device) = DeviceIdentity::create(&args.identity)?;
-    let session = server
-        .sign_in(&device, Some(&link.code))
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let device = identity(&args.data_dir, &args.identity)?;
+    // A member signs in on their own; the invite is only spent the first time.
+    let member = server.sign_in(&device, None).await?;
+    let response = if member.status().is_success() {
+        member
+    } else {
+        server.sign_in(&device, Some(&link.code)).await?
+    };
+    let session = response.error_for_status()?.json().await?;
     let mut keys = KeyClient::connect(&server, &device, &session).await?;
+    let channel = match &args.channel {
+        Some(channel) => decode(channel)?,
+        None => {
+            let mut voice: Vec<_> = (keys.catalog().await?.channels.into_iter())
+                .filter(|channel| channel.kind == "voice")
+                .collect();
+            voice.sort_by_key(|channel| channel.position);
+            let first = voice
+                .first()
+                .context("no voice channel this bot can join")?;
+            let id = rusttalk_core::auth::encode(&first.id);
+            tracing::info!(channel = %id, "picked the first voice channel");
+            first.id
+        }
+    };
     let scope = rusttalk_core::keys::Scope {
         kind: rusttalk_core::keys::Kind::Channel,
         id: channel,
@@ -237,7 +257,13 @@ async fn run(args: Args) -> Result<()> {
             loop {
                 tokio::select! {
                     event = keys.next_event() => {
-                        ensure!(event?.is_some(), "API event stream closed: {:?}", keys.close_reason);
+                        let event = event?;
+                        ensure!(event.is_some(), "API event stream closed: {:?}", keys.close_reason);
+                        if let Some(Event::MessageCreated { channel, id, record }) = event
+                            && let Err(error) = accept_friend(&mut keys, &channel, &id, record).await
+                        {
+                            tracing::warn!(error = %format_args!("{error:#}"), "could not read a message");
+                        }
                         if let Err(error) = room.sync_key(&keys) {
                             tracing::warn!(%error, "voice key update pending");
                         }
@@ -260,4 +286,66 @@ async fn run(args: Args) -> Result<()> {
     }.await;
     let closed = room.leave().await;
     result.and(closed)
+}
+
+/// Say yes to a friend request someone sends the bot in a DM, so the bot can stand
+/// in for a friend in tests (Active now, friends' calls).
+async fn accept_friend(
+    keys: &mut KeyClient<'_>,
+    channel: &str,
+    id: &str,
+    record: Option<Box<MessageRecord>>,
+) -> Result<()> {
+    let channel: [u8; 32] = decode(channel)?;
+    let id: [u8; 32] = decode(id)?;
+    let record = keys.created(&channel, &id, record).await?;
+    let body = keys.open_message(&channel, &record).await?;
+    tracing::info!(friend = ?body.friend, "message received");
+    if body.friend != Some(FriendSignal::Request) {
+        return Ok(());
+    }
+    let sent = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
+    let answer = MessageBody {
+        friend: Some(FriendSignal::Accept),
+        friend_sent: sent,
+        ..MessageBody::default()
+    };
+    keys.send_message(&channel, &answer).await?;
+    tracing::info!("accepted a friend request");
+    Ok(())
+}
+
+/// The bot's identity, kept in `data_dir` (dev data, never committed) so a restart
+/// is the same person: its membership and friends stay. Made on the first run.
+fn identity(data_dir: &Path, name: &str) -> Result<DeviceIdentity> {
+    let path = data_dir.join(format!("{name}.identity"));
+    if let Ok(secret) = std::fs::read(&path) {
+        let (keys, certificate) = secret
+            .split_first_chunk::<128>()
+            .context("truncated bot identity")?;
+        let [signing, agreement, sync, person] = keys.as_chunks::<32>().0 else {
+            unreachable!("128 bytes are four 32-byte keys");
+        };
+        let certificate = DeviceCertificate::verify(*person, certificate)
+            .context("verify the bot's certificate")?;
+        return Ok(DeviceIdentity::from_key_bytes(
+            signing,
+            agreement,
+            sync,
+            certificate,
+        )?);
+    }
+    let (_, device) = DeviceIdentity::create(name)?;
+    let certificate = device.certificate.to_bytes();
+    let mut secret = Vec::with_capacity(128 + certificate.len());
+    secret.extend_from_slice(device.signing_key.as_bytes());
+    secret.extend_from_slice(device.agreement_key.as_bytes());
+    secret.extend_from_slice(device.sync_key.as_ref());
+    secret.extend_from_slice(device.certificate.person_id());
+    secret.extend_from_slice(&certificate);
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(&path, secret)?;
+    Ok(device)
 }
