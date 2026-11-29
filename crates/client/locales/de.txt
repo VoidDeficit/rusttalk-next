@@ -854,6 +854,7 @@ call.mic_not_now = Nicht jetzt
 call.mic_dont_ask = Nicht mehr fragen
 call.mic_hint = Mikrofon-Tipps
 call.mic_hint_help = Schlägt in einem Anruf eine Lösung vor, wenn dein Mikrofon rauscht oder zu laut ist.
+overlay.experimental = Das Overlay ist experimentell: Es kann sich ändern oder in einer späteren Version verschwinden.
 overlay.section = Overlay
 overlay.show = Anruf-Overlay anzeigen
 overlay.show_help = Zeigt während eines Anrufs in einer Bildschirmecke, wer spricht, über Spielen und anderen Apps. Funktioniert mit Spielen im Fenster oder randlosen Vollbild.

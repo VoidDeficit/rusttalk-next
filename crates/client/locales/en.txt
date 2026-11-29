@@ -858,6 +858,7 @@ call.mic_not_now = Not now
 call.mic_dont_ask = Don't ask again
 call.mic_hint = Microphone tips
 call.mic_hint_help = Suggests a fix in a call when your microphone is noisy or too loud.
+overlay.experimental = Call overlay is experimental: it can change or disappear in a later version.
 overlay.section = Overlay
 overlay.show = Show call overlay
 overlay.show_help = While you're in a call, shows who is talking in a corner of your screen, on top of games and other apps. Works with games in a window or borderless full screen.
