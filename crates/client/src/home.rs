@@ -4869,6 +4869,42 @@ fn time(at: i64) -> String {
     }
 }
 
+/// How tall a voice channel's header is where it floats over the call.
+const FLOATING_HEADER: f32 = 44.0;
+
+/// A voice channel's header floating over its call, `fade` faded: a dark band along
+/// the call's top with the name, the files buttons and `controls`.
+fn floating_header(
+    ui: &mut Ui,
+    home: &mut Home,
+    call: Rect,
+    fade: f32,
+    title: &str,
+    channel: Id,
+    controls: impl FnOnce(&mut Ui, &mut Home) -> bool,
+) {
+    let band = Rect::from_min_size(call.min, Vec2::new(call.width(), FLOATING_HEADER));
+    let r = ui::RADIUS;
+    let corners = egui::CornerRadius {
+        nw: r,
+        ne: r,
+        sw: 0,
+        se: 0,
+    };
+    let shade = ui::colors(ui).rail.gamma_multiply(0.85 * fade);
+    ui.painter().rect_filled(band, corners, shade);
+    let inner = band.shrink2(Vec2::new(ui::SPACE_S, 0.0));
+    let layout = Layout::right_to_left(Align::Center);
+    let mut header = ui.new_child(UiBuilder::new().max_rect(inner).layout(layout));
+    header.multiply_opacity(fade);
+    controls(&mut header, home);
+    files_button(&mut header, channel);
+    gallery::button(&mut header, channel);
+    header.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.add(Label::new(ui::title(title)).truncate());
+    });
+}
+
 /// A voice channel shares its chat pane with the stage only while someone is in voice.
 /// Returns whether the member list's edge under the call is being dragged.
 fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
@@ -4883,27 +4919,43 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         .chat_title(&channel)
         .map(|(name, _)| name)
         .unwrap_or_default();
+    let title = format!("🔊 {title}");
     let mut join = false;
     let mut split = home.layout.call_split();
-    pane_title_with(
-        ui,
-        "room-title",
-        &format!("🔊 {title}"),
-        Some(channel),
-        |ui| {
-            layout::members_button(ui, &mut home.layout);
-            ui.add_space(ui::SPACE_S);
-            if occupied {
-                layout::split_buttons(ui, &mut split);
-            } else {
-                join = ui
-                    .add_enabled_ui(server.status == Status::Online, |ui| {
-                        ui::primary(ui, t!("call.join_voice")).clicked()
-                    })
-                    .inner;
+    // The header's buttons, right to left. True when Join voice was clicked.
+    let controls = |ui: &mut Ui, home: &mut Home, split: &mut layout::Split| {
+        layout::members_button(ui, &mut home.layout);
+        ui.add_space(ui::SPACE_S);
+        if occupied {
+            layout::split_buttons(ui, split);
+            // The call's own buttons, here so the call gets its room.
+            if !split.stage_hidden {
+                ui.add_space(ui::SPACE_S);
+                let stage = &mut home.voice.stage;
+                call::stage_tools(
+                    ui,
+                    stage,
+                    &mut split.video_only,
+                    joined,
+                    layout::SPLIT_BUTTON,
+                );
             }
-        },
-    );
+            false
+        } else {
+            let online = home.servers[index].status == Status::Online;
+            (ui.add_enabled_ui(online, |ui| ui::primary(ui, t!("call.join_voice")))
+                .inner)
+                .clicked()
+        }
+    };
+    // With the call shown on a wide window, the header floats over the call instead
+    // (`floating_header`); phones have no pointer to bring it back.
+    let floating = occupied && !split.stage_hidden && !home.layout.phone;
+    if !floating {
+        pane_title_with(ui, "room-title", &title, Some(channel), |ui| {
+            join = controls(ui, home, &mut split);
+        });
+    }
     home.layout.set_call_split(split);
     focus::banner(ui, home.servers[index].channel(&channel));
     if join {
@@ -4930,8 +4982,17 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         (None, None, Some(area))
     };
     if let Some(rect) = stage {
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
-        call::stage(&mut ui, home, index, channel);
+        // The tiles sit between a strip for the floating header and one for the
+        // chat button, so neither covers a tile's own buttons.
+        ui.painter()
+            .rect_filled(rect, ui::RADIUS, ui::colors(ui).rail);
+        let mut tiles = rect;
+        if floating {
+            tiles.min.y += FLOATING_HEADER - ui::SPACE_S;
+        }
+        tiles.max.y -= ui::ICON_BUTTON + ui::SPACE_S;
+        let mut stage_ui = ui.new_child(UiBuilder::new().id_salt("call stage").max_rect(tiles));
+        call::stage(&mut stage_ui, home, index, channel);
     }
     let mut members_dragging = false;
     if let Some(mut rect) = chat {
@@ -4962,6 +5023,38 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
                 layout::MEMBERS_RANGE,
             );
         }
+    }
+    // Over the call, only while the pointer is on it (or a menu of theirs is open):
+    // the header when it floats, and the chat button. Last, since what comes and goes
+    // shifts the IDs of what follows: an open profile card would lose its row.
+    if let Some(rect) = stage {
+        let ctx = ui.ctx().clone();
+        let on_call = ctx.pointer_hover_pos().is_some_and(|at| rect.contains(at))
+            || egui::Popup::is_any_open(&ctx);
+        let fade = if home.layout.phone {
+            1.0
+        } else {
+            ctx.animate_bool_with_time(egui::Id::unique("call chrome"), on_call, ui::HOVER_SECONDS)
+        };
+        let mut split = home.layout.call_split();
+        if fade > 0.0 {
+            if floating {
+                floating_header(ui, home, rect, fade, &title, channel, |ui, home| {
+                    controls(ui, home, &mut split)
+                });
+            }
+            // Show or hide the chat, at the call's bottom left.
+            let size = Vec2::splat(ui::ICON_BUTTON);
+            let corner = egui::pos2(
+                rect.left() + ui::SPACE_S,
+                rect.bottom() - ui::SPACE_S - size.y,
+            );
+            let mut corner_ui =
+                ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(corner, size)));
+            corner_ui.multiply_opacity(fade);
+            layout::chat_button(&mut corner_ui, &mut split, size);
+        }
+        home.layout.set_call_split(split);
     }
     home.layout.split_dragging = divider
         .is_some_and(|divider| layout::split_divider(ui, divider, area, &mut home.layout.split));

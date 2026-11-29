@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
+- A voice channel's header floats over the call with the call's own buttons and shows while the pointer is on it; the show or hide chat button sits at the call's bottom left.
 
 ## v0.13.0 - 2026-12-01
 

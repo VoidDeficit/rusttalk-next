@@ -10,6 +10,12 @@ use egui_kittest::{
 
 type Screen = (Home, crate::update::Updater, crate::keystore::Keystore);
 
+/// Rest the pointer on the call, where its floating header and buttons show.
+fn hover_call(h: &mut Harness<'_, Option<Screen>>, size: Vec2) {
+    h.hover_at(egui::pos2(size.x * 0.7, 160.0));
+    h.run_steps(4);
+}
+
 fn in_call(dark: bool, size: Vec2, data: &std::path::Path) -> Harness<'static, Option<Screen>> {
     let (mut base, _sent) = files_harness(dark);
     let mut home = base.state_mut().take().unwrap();
@@ -165,6 +171,7 @@ fn tablets_and_desktops_keep_controls_in_the_sidebar() {
             // The chat shows beside the call as before, and the only leave button is
             // the voice panel's in the sidebar.
             assert!(!home(&h).layout.call_split().chat_hidden);
+            hover_call(&mut h, size);
             assert!(h.query_by_label(t!("layout.hide_chat")).is_some());
             let leave = h.get_by_label(t!("call.leave")).rect();
             let sidebar = RAIL_WIDTH + home(&h).layout.channels;
@@ -590,6 +597,7 @@ fn the_whole_call_goes_full_screen() {
             assert!(
                 h.query_by_label(t!("call.voice_connected")).is_some() || home(&h).layout.phone
             );
+            hover_call(&mut h, size);
             h.get_by_label(t!("call.full_screen")).click();
             h.run_steps(3);
             assert!(home(&h).voice.stage.whole);
@@ -619,6 +627,7 @@ fn the_whole_call_goes_full_screen() {
             assert!(!home(&h).voice.stage.whole);
             assert!(home(&h).voice.call.is_some());
 
+            hover_call(&mut h, size);
             h.get_by_label(t!("call.full_screen")).click();
             h.run_steps(3);
             h.get_by_label(t!("call.exit_full_screen")).click();

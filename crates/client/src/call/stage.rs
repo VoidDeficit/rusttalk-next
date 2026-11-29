@@ -89,6 +89,9 @@ pub struct Stage {
     pub whole: bool,
     /// When full screen shows its controls.
     chrome: Chrome,
+    /// Something on the stage can be presented, as of its last frame; for its
+    /// buttons in the channel's header (`stage_tools`).
+    presentable: bool,
 }
 
 /// Seconds the full-screen controls stay after the pointer last moved.
@@ -633,6 +636,52 @@ fn entries<'p>(
     diagrams
 }
 
+/// The stage's buttons, laid out right to left: full screen (in the call), present
+/// a share, and only video. In the channel's header, or over the stage full screen.
+pub fn stage_tools(
+    ui: &mut Ui,
+    stage: &mut Stage,
+    video_only: &mut bool,
+    joined: bool,
+    size: Vec2,
+) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let on = Look::On(ui::accent(ui).base);
+    if joined {
+        let (tip, look) = if stage.whole {
+            (t!("call.exit_full_screen"), on)
+        } else {
+            (t!("call.full_screen"), Look::Plain)
+        };
+        if ui::icon_button(ui, "⛶", tip, look, size).clicked() {
+            stage.whole ^= true;
+        }
+    }
+    let (tip, look) = if stage.presenting {
+        (t!("call.leave_presentation"), on)
+    } else {
+        (t!("call.presentation_mode"), Look::Plain)
+    };
+    let present = ui.add_enabled_ui(joined && stage.presentable, |ui| {
+        ui::icon_button(ui, "🖥", tip, look, size)
+    });
+    let present = present
+        .inner
+        .on_disabled_hover_text(t!("call.presentation_help"));
+    if present.clicked() {
+        stage.presenting ^= true;
+        stage.focus = None;
+    }
+    let (tip, look) = if *video_only {
+        (t!("call.show_everyone"), on)
+    } else {
+        (t!("call.show_only_video"), Look::Plain)
+    };
+    if ui::icon_button(ui, "📷", tip, look, size).clicked() {
+        *video_only ^= true;
+    }
+}
+
 /// The stage for a voice channel, filling `ui`: tiles, bubbles, its toolbar and,
 /// before joining, t!("call.join_voice").
 pub fn stage(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
@@ -669,57 +718,28 @@ pub fn stage(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
     {
         stage.whole = false;
     }
-    // The toolbar, top right; full screen only while in this call.
-    let tools = if joined { 3.0 } else { 2.0 };
-    let bar = Rect::from_min_size(
-        pos2(
-            rect.right() - GAP - tools * (TOOL.x + 4.0) + 4.0,
-            rect.top() + GAP,
-        ),
-        vec2(tools * (TOOL.x + 4.0) - 4.0, TOOL.y),
-    );
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(bar)
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let on = Look::On(ui::accent(ui).base);
-            if joined {
-                let (tip, look) = if stage.whole {
-                    (t!("call.exit_full_screen"), on)
-                } else {
-                    (t!("call.full_screen"), Look::Plain)
-                };
-                if ui::icon_button(ui, "⛶", tip, look, TOOL).clicked() {
-                    stage.whole ^= true;
-                }
-            }
-            let (tip, look) = if stage.presenting {
-                (t!("call.leave_presentation"), on)
-            } else {
-                (t!("call.presentation_mode"), Look::Plain)
-            };
-            let present = ui.add_enabled_ui(joined && presentable.is_some(), |ui| {
-                ui::icon_button(ui, "🖥", tip, look, TOOL)
-            });
-            let present = present
-                .inner
-                .on_disabled_hover_text(t!("call.presentation_help"));
-            if present.clicked() {
-                stage.presenting ^= true;
-                stage.focus = None;
-            }
-            let (tip, look) = if *video_only {
-                (t!("call.show_everyone"), on)
-            } else {
-                (t!("call.show_only_video"), Look::Plain)
-            };
-            if ui::icon_button(ui, "📷", tip, look, TOOL).clicked() {
-                *video_only ^= true;
-            }
-        },
-    );
+    stage.presentable = presentable.is_some();
+    // The toolbar, top right, only full screen: else it sits in the channel's
+    // header (`stage_tools`), so the call gets the room.
+    let bar = if stage.whole {
+        let count = if joined { 3.0 } else { 2.0 };
+        let bar = Rect::from_min_size(
+            pos2(
+                rect.right() - GAP - count * (TOOL.x + 4.0) + 4.0,
+                rect.top() + GAP,
+            ),
+            vec2(count * (TOOL.x + 4.0) - 4.0, TOOL.y),
+        );
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(bar)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| stage_tools(ui, stage, video_only, joined, TOOL),
+        );
+        bar
+    } else {
+        Rect::from_min_size(rect.min, vec2(rect.width(), 0.0))
+    };
 
     let shown: Vec<&Entry> = all
         .iter()
