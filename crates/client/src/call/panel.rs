@@ -17,7 +17,11 @@ use super::{
 use crate::{
     camera::{Controls, Pick},
     files::Ask,
-    home::{Home, Tab, user_bar},
+    home::{
+        Home, Tab,
+        person::{self, Person},
+        user_bar,
+    },
     mic_check::Verdict,
     net::Command,
     server::{CallState, Id, Server, Stats},
@@ -34,6 +38,8 @@ const FAIR_PING_MS: f64 = 300.0;
 const GOOD_LOSS_PERCENT: f64 = 2.0;
 const FAIR_LOSS_PERCENT: f64 = 8.0;
 const SIGNAL_SIZE: Vec2 = Vec2::splat(ICON_BUTTON);
+/// The pictures of the people in the call, under its name.
+const PERSON_SIZE: f32 = 24.0;
 const CHART_HEIGHT: f32 = 64.0;
 const TRAFFIC_CHART_HEIGHT: f32 = 52.0;
 const STOP_SIZE: Vec2 = Vec2::splat(24.0);
@@ -246,6 +252,8 @@ struct Picked {
     live: Option<LiveAction>,
     voice_settings: bool,
     video_settings: bool,
+    /// From a picture of someone in the call: their card or menu.
+    person: Option<(Id, person::Pick)>,
 }
 
 /// Which optional buttons the share row has on this device.
@@ -377,6 +385,9 @@ pub fn call_bar(ui: &mut Ui, home: &mut Home, short: bool) {
                     });
                 });
             });
+            if let Some(server) = server {
+                picked.person = people(ui, &home.friends, &home.voice, server, &channel);
+            }
             ui.add_space(6.0);
             let extras = Extras::of(&mut home.voice, true);
             let size = even(ui, extras.count(), ICON_BUTTON);
@@ -387,6 +398,51 @@ pub fn call_bar(ui: &mut Ui, home: &mut Home, short: bool) {
             picked.live = live_files(ui, &home.voice.live_files, server);
         });
     apply(ui, home, picked);
+}
+
+/// Who is in the call, as small pictures outlined while they talk. A click shows
+/// their card, a right click their menu; returns what was picked there.
+fn people(
+    ui: &mut Ui,
+    friends: &crate::friends::Friends,
+    voice: &Voice,
+    server: &Server,
+    channel: &Id,
+) -> Option<(Id, person::Pick)> {
+    let peers = server
+        .voice
+        .get(channel)
+        .filter(|peers| !peers.is_empty())?;
+    let mut picked = None;
+    ui.add_space(SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(SPACE_XS);
+        for peer in peers {
+            let name = server.member_name(&peer.person);
+            let speaking = voice.speaking(server, channel, &peer.person);
+            let face = crate::home::face_speaking(
+                ui,
+                &server.dir,
+                &peer.person,
+                &name,
+                PERSON_SIZE,
+                false,
+                speaking,
+            );
+            let face = (face.interact(Sense::click()))
+                .on_hover_text(&name)
+                .on_hover_cursor(CursorIcon::PointingHand);
+            face.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            if peer.unknown {
+                continue;
+            }
+            let target = Person::with(friends, voice, server, peer.person);
+            if let Some(pick) = person::interact(ui, &face, &target, false) {
+                picked = Some((peer.person, pick));
+            }
+        }
+    });
+    picked
 }
 
 /// The call's controls along the bottom of the call view on phones, where the sidebar
@@ -752,6 +808,12 @@ fn live_screen_menu(
 
 /// Carry out what the call's buttons asked for.
 fn apply(ui: &Ui, home: &mut Home, picked: Picked) {
+    if let Some((who, pick)) = picked.person
+        && let Some(index) = (home.voice.call.as_ref())
+            .and_then(|call| home.servers.iter().position(|s| s.address == call.server))
+    {
+        person::apply(home, index, who, pick, ui.input(|input| input.time));
+    }
     let server = home
         .voice
         .call

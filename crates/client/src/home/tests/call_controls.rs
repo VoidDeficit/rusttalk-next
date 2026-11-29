@@ -624,3 +624,30 @@ fn the_whole_call_goes_full_screen() {
         }
     }
 }
+
+/// The voice panel shows who is in the call; a right click on someone there opens
+/// their menu.
+#[test]
+fn the_voice_panel_shows_who_is_in_the_call() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
+        let sidebar = RAIL_WIDTH + home(&h).layout.channels;
+        let pictures = |h: &Harness<'_, Option<Screen>>, name: &str| {
+            h.get_all_by_role_and_label(egui::Role::Button, name)
+                .filter(|node| node.rect().right() <= sidebar && node.rect().width() < 30.0)
+                .map(|node| node.rect())
+                .collect::<Vec<_>>()
+        };
+        let ann = pictures(&h, "Ann");
+        assert_eq!(ann.len(), 1, "Ann's picture in the voice panel: {ann:?}");
+        capture(&mut h, size, dark, "voice-panel");
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .find(|node| node.rect() == ann[0])
+            .unwrap()
+            .click_secondary();
+        h.run_steps(3);
+        assert!(h.query_by_label(t!("common.details")).is_some());
+    }
+}
