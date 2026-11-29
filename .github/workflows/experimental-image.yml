@@ -7,7 +7,7 @@ name: Experimental server images
 on:
   workflow_dispatch:
   push:
-    branches: ['connections-experimental']
+    branches: ['connections-experimental', 'experimental']
 
 permissions:
   contents: read
