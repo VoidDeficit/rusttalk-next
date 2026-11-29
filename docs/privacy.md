@@ -383,7 +383,10 @@ other devices; the chosen microphone, speakers and camera stay on this device.
 bio change to. The default name and the bio are sealed for each server like
 other member names, so only members of servers the person is in see them;
 friends see them on the servers they share. The connections card is sealed the
-same way and reaches the same people.
+same way and reaches the same people. Where the card is shown is this device's
+choice: in every server, only the servers the person picks, or in none. A server
+left out is never sent the card, so it cannot tell that one exists. Providers
+turned off with "Display on profile" are simply not in the card.
 "Show what I'm doing" (Settings → Connections, off by default) lets this device
 notice the game it plays, to put its name on the card. The name comes from a
 running program's path under Steam's `steamapps/common`, or, when no Steam game

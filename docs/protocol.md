@@ -407,11 +407,14 @@ display names and bios allow 1024 plaintext bytes each. The desktop app caps a
 bio at 8 lines and 190 characters, which always fit.
 
 A member's connections card (`activity_ct`, `Metadata::Activity`) is space-key
-metadata holding a small JSON object: `{"playing": "<what they run>", "links":
-{"<provider>": "<handle>"}}`. Only `steam`, `youtube`, `reddit` and `spotify`
-are kept, each with the handle part of that provider's own profile address, and
-the playing line is at most 80 characters and never holds a link; everything
-else is dropped when the card is read. Servers store and forward it as
+metadata holding a small JSON object:
+`{"playing": "<what they run>", "links": [{"provider": "<site>", "handle": "<handle>"}]}`.
+A person may list any number of accounts, several on the same site; only
+`steam`, `youtube`, `reddit` and `spotify` are kept, each with the handle part of
+that provider's own profile address. The playing line is at most 80 characters
+and never holds a link, and everything else is dropped when the card is read. A
+card is one encrypted field, so links that no longer fit the 1024 bytes are
+dropped from the end rather than clearing it. Servers store and forward it as
 ciphertext, like the bio.
 
 The desktop app keeps one default display name and one bio for the person,

@@ -63,12 +63,24 @@ impl Games {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn probe() -> Option<String> {
-    let paths = processes();
-    if let Some(game) = (paths.iter()).find_map(|path| rusttalk_core::connections::steam_game(path))
-    {
-        return Some(game);
+    // A library can have several games running (one left open in the background), so
+    // the one in front wins, and the first found is only the fallback.
+    let games: Vec<(String, String)> = (processes().into_iter())
+        .filter_map(|path| {
+            let game = rusttalk_core::connections::steam_game(&path)?;
+            Some((path, game))
+        })
+        .collect();
+    if games.is_empty() {
+        return (front()).filter(|name| !desktop(name));
     }
-    (front()).filter(|name| !desktop(name))
+    if let Some(foreground) = foreground_path()
+        && let Some((_, game)) =
+            (games.iter()).find(|(path, _)| path.eq_ignore_ascii_case(&foreground))
+    {
+        return Some(game.clone());
+    }
+    Some(games[0].1.clone())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -192,23 +204,18 @@ fn processes() -> Vec<String> {
         .collect()
 }
 
-/// The app whose window fills a screen, if one does.
+/// The program whose window is in front, if there is one.
 #[cfg(windows)]
-fn front() -> Option<String> {
-    use windows::Win32::Foundation::{CloseHandle, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-    };
+fn foreground_path() -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     use windows::core::PWSTR;
 
-    // SAFETY: every call here only reads the window and process it names.
+    // SAFETY: every call here only reads the window and the process it names.
     unsafe {
         let window = GetForegroundWindow();
         if window.is_invalid() {
@@ -217,24 +224,6 @@ fn front() -> Option<String> {
         let mut pid = 0u32;
         GetWindowThreadProcessId(window, Some(&mut pid));
         if pid == 0 {
-            return None;
-        }
-        let mut area = RECT::default();
-        GetWindowRect(window, &mut area).ok()?;
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return None;
-        }
-        let screen = info.rcMonitor;
-        let full = area.left <= screen.left
-            && area.top <= screen.top
-            && area.right >= screen.right
-            && area.bottom >= screen.bottom;
-        if !full {
             return None;
         }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -249,8 +238,51 @@ fn front() -> Option<String> {
         // SAFETY: the handle came from OpenProcess and is closed once here.
         let _ = CloseHandle(handle);
         read.ok()?;
-        label(&String::from_utf16_lossy(&path[..length as usize]))
+        Some(String::from_utf16_lossy(&path[..length as usize]))
     }
+}
+
+/// Which window fills a screen differs per compositor, so Linux names Steam games only.
+#[cfg(target_os = "linux")]
+fn foreground_path() -> Option<String> {
+    None
+}
+
+/// The app whose window fills a screen, if one does.
+#[cfg(windows)]
+fn front() -> Option<String> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+
+    // SAFETY: these calls only read the window's size and the monitor it is on.
+    let full = unsafe {
+        let window = GetForegroundWindow();
+        if window.is_invalid() {
+            return None;
+        }
+        let mut area = RECT::default();
+        GetWindowRect(window, &mut area).ok()?;
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let screen = info.rcMonitor;
+        area.left <= screen.left
+            && area.top <= screen.top
+            && area.right >= screen.right
+            && area.bottom >= screen.bottom
+    };
+    if !full {
+        return None;
+    }
+    label(&foreground_path()?)
 }
 
 #[cfg(target_os = "linux")]

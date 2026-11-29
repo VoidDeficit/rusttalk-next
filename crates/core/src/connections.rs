@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 /// The most characters of a playing line; room for a long game title.
 pub const PLAYING_CHARS: usize = 80;
 /// A card's plaintext stays under the metadata cap (`keys::SMALL_METADATA`), with the
-/// longest line and the longest handles of every provider still fitting.
-pub const MAX_BYTES: usize = 700;
+/// longest line and many links still fitting; `Card::plaintext` drops what is over.
+pub const MAX_BYTES: usize = 1000;
+/// Cards keep at most this many links; the size cap usually bites first.
+pub const MAX_LINKS: usize = 32;
 /// Cards hold at most one link per provider.
 pub const LINKS: usize = 4;
 
@@ -128,26 +130,43 @@ impl Provider {
     }
 }
 
+/// One account on another site, as it travels on a card. A person may have any
+/// number of them, several on the same site.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    /// The provider's key: `steam`, `youtube`, `reddit` or `spotify`.
+    pub provider: String,
+    /// The handle part of their profile there.
+    pub handle: String,
+}
+
 /// What a member shares about what they are doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
     /// What they are playing, as their own device found it.
     pub playing: String,
-    /// Their profiles by provider key.
-    pub links: BTreeMap<String, String>,
+    /// Their profiles, in the order they added them.
+    #[serde(deserialize_with = "links_from_any")]
+    pub links: Vec<Link>,
 }
 
 impl Card {
-    /// The bytes to seal; `None` when the card shows nothing, which clears it.
+    /// The bytes to seal; `None` when the card shows nothing, which clears it. Links
+    /// that no longer fit the metadata cap are dropped from the end, so a card with
+    /// many connections still shares the first ones instead of nothing.
     pub fn plaintext(&self) -> Option<Vec<u8>> {
-        let card = self.clone().cleaned();
+        let mut card = self.clone().cleaned();
         if card.is_empty() {
             return None;
         }
-        serde_json::to_vec(&card)
-            .ok()
-            .filter(|bytes| bytes.len() <= MAX_BYTES)
+        loop {
+            let bytes = serde_json::to_vec(&card).ok()?;
+            if bytes.len() <= MAX_BYTES {
+                return Some(bytes);
+            }
+            card.links.pop()?;
+        }
     }
 
     /// A card as received from someone else: anything unknown, oversized or hostile
@@ -161,12 +180,19 @@ impl Card {
     /// Drop what this app does not render, and cap the rest.
     pub fn cleaned(mut self) -> Card {
         self.playing = clean_playing(&self.playing);
-        let links = std::mem::take(&mut self.links);
-        self.links = (links.into_iter())
-            .filter_map(|(key, handle)| {
-                let provider = Provider::from_key(&key)?;
-                Some((provider.key().to_owned(), provider.handle(&handle)?))
+        let mut seen = std::collections::BTreeSet::new();
+        self.links = (self.links.into_iter())
+            .filter_map(|link| {
+                let provider = Provider::from_key(&link.provider)?;
+                let handle = provider.handle(&link.handle)?;
+                let link = Link {
+                    provider: provider.key().to_owned(),
+                    handle,
+                };
+                seen.insert((link.provider.clone(), link.handle.clone()))
+                    .then_some(link)
             })
+            .take(MAX_LINKS)
             .collect();
         self
     }
@@ -175,10 +201,28 @@ impl Card {
         self.playing.is_empty() && self.links.is_empty()
     }
 
-    /// A link for tapping, if the card has one for `provider`.
-    pub fn link(&self, provider: Provider) -> Option<String> {
-        (self.links.get(provider.key())).map(|handle| provider.url(handle))
+    /// Each link with the provider it is on, as this app may show it.
+    pub fn shown(&self) -> impl Iterator<Item = (Provider, &str)> + '_ {
+        (self.links.iter())
+            .filter_map(|link| Some((Provider::from_key(&link.provider)?, link.handle.as_str())))
     }
+}
+
+/// Cards used to hold one handle per provider in a map; accept both shapes, so a card
+/// stored by an older build still shows.
+fn links_from_any<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Link>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Any {
+        List(Vec<Link>),
+        Map(BTreeMap<String, String>),
+    }
+    Ok(match Any::deserialize(input)? {
+        Any::List(list) => list,
+        Any::Map(map) => (map.into_iter())
+            .map(|(provider, handle)| Link { provider, handle })
+            .collect(),
+    })
 }
 
 /// `text` as a playing line: one line, no control characters, at most
@@ -286,34 +330,70 @@ mod tests {
 
     #[test]
     fn a_card_only_carries_what_the_app_shows() {
-        let mut card = Card {
+        let card = Card {
             playing: "  Hades II\n ".into(),
-            ..Card::default()
+            links: vec![
+                Link {
+                    provider: "steam".into(),
+                    handle: "menno".into(),
+                },
+                Link {
+                    provider: "youtube".into(),
+                    handle: "https://youtube.com/@crew".into(),
+                },
+            ],
         };
-        card.links.insert("steam".into(), "menno".into());
-        card.links
-            .insert("youtube".into(), "https://youtube.com/@crew".into());
         let sent = Card::received(&card.plaintext().unwrap());
         assert_eq!(sent.playing, "Hades II");
         assert_eq!(sent.links.len(), 2);
         assert_eq!(
-            sent.link(Provider::Steam).as_deref(),
+            (sent.shown())
+                .find(|(provider, _)| *provider == Provider::Steam)
+                .map(|(provider, handle)| provider.url(handle))
+                .as_deref(),
             Some("https://steamcommunity.com/id/menno")
+        );
+
+        // Cards saved by the first build held one handle per provider in a map.
+        let old = br#"{"playing":"Hades II","links":{"steam":"menno"}}"#;
+        assert_eq!(
+            Card::received(old).links,
+            [Link {
+                provider: "steam".into(),
+                handle: "menno".into()
+            }]
         );
 
         // A hostile card: an unknown provider, a bad handle, a link in the line, control
         // characters and an overlong title.
         let hostile = serde_json::json!({
             "playing": format!("{}\u{7}", "x".repeat(300)),
-            "links": {"steam": "a/b", "mine": "abc", "spotify": "abc123"},
+            "links": [
+                {"provider": "steam", "handle": "a/b"},
+                {"provider": "mine", "handle": "abc"},
+                {"provider": "spotify", "handle": "abc123"},
+            ],
         });
         let card = Card::received(hostile.to_string().as_bytes());
         assert_eq!(card.playing.chars().count(), PLAYING_CHARS);
         assert!(!card.playing.contains('\u{7}'));
+        assert_eq!(card.links.len(), 1);
+        assert_eq!(card.links[0].provider, "spotify");
+
+        // Several accounts on one site are fine, in order, without exact copies.
+        let several = serde_json::json!({"links": [
+            {"provider": "steam", "handle": "one"},
+            {"provider": "steam", "handle": "two"},
+            {"provider": "steam", "handle": "one"},
+        ]});
+        let card = Card::received(several.to_string().as_bytes());
         assert_eq!(
-            card.links.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["spotify"]
+            (card.links.iter())
+                .map(|link| link.handle.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two"]
         );
+
         // Nothing at all is not a card.
         assert!(Card::received(b"not json").is_empty());
         assert!(Card::received(b"{\"playing\":\"https://evil.test\"}").is_empty());
@@ -327,8 +407,10 @@ mod tests {
             ..Card::default()
         };
         for provider in Provider::ALL {
-            let handle = "a".repeat(provider.lengths().1);
-            card.links.insert(provider.key().into(), handle);
+            card.links.push(Link {
+                provider: provider.key().into(),
+                handle: "a".repeat(provider.lengths().1),
+            });
         }
         let bytes = card.plaintext().expect("a full card fits");
         assert!(bytes.len() <= MAX_BYTES);
@@ -336,6 +418,25 @@ mod tests {
         let back = Card::received(&bytes);
         assert_eq!(back.playing.chars().count(), PLAYING_CHARS);
         assert_eq!(back.links.len(), LINKS);
+    }
+
+    #[test]
+    fn a_card_with_many_links_shares_what_fits() {
+        let card = Card {
+            links: (0..40)
+                .map(|n| Link {
+                    provider: "steam".into(),
+                    handle: format!("user{n}"),
+                })
+                .collect(),
+            ..Card::default()
+        };
+        let bytes = card.plaintext().expect("some links still fit");
+        assert!(bytes.len() <= MAX_BYTES);
+        let back = Card::received(&bytes);
+        assert!(back.links.len() > 5, "{} links kept", back.links.len());
+        assert!(back.links.len() < 40);
+        assert_eq!(back.links[0].handle, "user0");
     }
 
     #[test]

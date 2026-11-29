@@ -300,19 +300,23 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
         for (person, relation, name) in &people {
             let presence = home.presence(person);
             let caption = match relation {
-                Relation::Incoming => t!("friends.wants"),
-                Relation::Outgoing => t!("friends.sent"),
-                Relation::Blocked => t!("friends.tab_blocked"),
+                Relation::Incoming => t!("friends.wants").to_owned(),
+                Relation::Outgoing => t!("friends.sent").to_owned(),
+                Relation::Blocked => t!("friends.tab_blocked").to_owned(),
                 _ => match presence {
-                    Presence::Online => t!("status.online"),
-                    Presence::Away => t!("status.away"),
-                    Presence::Dnd => t!("status.dnd"),
-                    Presence::Offline => t!("friends.offline"),
+                    Presence::Online => t!("status.online").to_owned(),
+                    Presence::Away => t!("status.away").to_owned(),
+                    Presence::Dnd => t!("status.dnd").to_owned(),
+                    Presence::Offline => t!("friends.offline").to_owned(),
                 },
             };
             let dir = home
                 .dm_server(person)
                 .map_or(&none, |i| &home.servers[i].dir);
+            // What they are playing says more than "Online", as in Discord.
+            let caption = (dir.members.get(person))
+                .and_then(person::activity_text)
+                .unwrap_or(caption);
             ui::right_row(ui, ROW, |ui| {
                 let button = |ui: &mut Ui, glyph: &str, tip: &str| {
                     ui::icon_button(ui, glyph, tip, Look::Plain, BUTTON).clicked()

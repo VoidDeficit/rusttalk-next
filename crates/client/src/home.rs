@@ -395,8 +395,10 @@ pub enum Tab {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Phone,
     Network,
-    /// Experimental: the profiles shown on the card and the game noticed running.
-    Connections,
+    /// Experimental: what this device shares and in which servers.
+    ActivityPrivacy,
+    /// Experimental: the profiles shown on the card.
+    ConnectedApps,
     #[cfg(target_os = "android")]
     Advanced,
     Updates,
@@ -602,10 +604,10 @@ impl Home {
     /// Show this device's connections card on every server that stores one.
     pub fn publish_card(&mut self) {
         let settings = self.voice.audio.settings();
-        let card = self.connections.card(&settings);
         for server in &self.servers {
             if server.status == Status::Online && server.dir.activities {
-                server.send(Command::SetActivity(card.clone()));
+                let card = (self.connections).card_for(&settings, server.address.as_str());
+                server.send(Command::SetActivity(card));
             }
         }
     }
@@ -952,7 +954,7 @@ impl Home {
         if settings.display_name.is_empty() && self.servers.iter().all(Server::profile_ready) {
             self.migrate_names(&mut settings);
         }
-        let card = self.connections.card(&settings);
+        let card = (self.connections).card_for(&settings, self.servers[index].address.as_str());
         let server = &self.servers[index];
         if let Some(mine) = server
             .member(&server.dir.me)
@@ -3907,7 +3909,14 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                     } else {
                         emoji::text(&label)
                     };
-                    ui.add(Label::new(text).truncate());
+                    let activity = person::activity_text(member);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(Label::new(text).truncate());
+                        if let Some(line) = activity {
+                            ui.add(Label::new(ui::caption(line)).truncate());
+                        }
+                    });
                 });
                 let target = person::Person::of(home, server, member.person);
                 if let Some(picked) = person::interact(ui, &row, &target, false) {

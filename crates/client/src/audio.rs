@@ -182,8 +182,13 @@ pub struct Settings {
     pub name_overrides: Vec<String>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
-    /// The profiles shared on this person's card, by provider key, as typed. Synced.
-    pub connections: std::collections::BTreeMap<String, String>,
+    /// The profiles shared on this person's card, in the order they added them. Synced.
+    #[serde(default, deserialize_with = "crate::connections::connections_from_any")]
+    pub connections: Vec<crate::connections::Connection>,
+    /// Where the card is shown: every server, only the picked ones, or none.
+    pub activity_where: crate::connections::Where,
+    /// Servers where the card is shown while `activity_where` is `Picked`, by address.
+    pub activity_servers: std::collections::BTreeMap<String, bool>,
     /// Show what this device is playing on the card. Synced; off by default, since it
     /// is experimental and says something about the person's computer.
     pub share_activity: bool,
@@ -284,6 +289,8 @@ impl Default for Settings {
             name_overrides: Vec::new(),
             profile_pending: Default::default(),
             connections: Default::default(),
+            activity_where: Default::default(),
+            activity_servers: Default::default(),
             share_activity: false,
             detect_games: true,
             phone: Default::default(),

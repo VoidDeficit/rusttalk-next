@@ -333,9 +333,10 @@ their own display name after a space rotation. Avatar, icon and emoji picture
 ciphertext is capped at 256 KiB including the 48-byte encryption framing and tag. Clients
 decode PNG, JPEG and GIF with pure Rust decoders, a 512×512 canvas limit,
 up to 100 GIF frames and a 32 MiB limit on retained RGBA frame pixels.
-The connections card is a small JSON object capped at 700 bytes and cleaned
-again by every reader: only four providers, the handle part of a profile link,
-and a link-free playing line.
+The connections card is a small JSON object capped at 1000 bytes (one metadata
+field) and cleaned again by every reader: only four providers, the handle part of
+a profile link, and a link-free playing line. Links that do not fit are dropped
+from the end.
 
 A channel's NSFW mark is a plain setting like slow mode, not metadata: it
 is neither encrypted nor signed, so the server knows which channels are

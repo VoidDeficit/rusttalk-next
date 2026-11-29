@@ -29,6 +29,8 @@ pub enum Pick {
     AskToJoin,
     Details,
     EditProfile,
+    /// Open Settings → Connected Apps, for your own card's "Add a connection".
+    AddConnection,
     Befriend(Act),
     ShowVideo(bool),
     /// Mute for everyone, move or remove from a voice channel.
@@ -215,32 +217,18 @@ impl<'a> Person<'a> {
             let text = t!("timeout.card", time = admin::timeout::clock(until));
             ui.label(ui::caption(format!("⏳ {text}")));
         }
-        // What they are playing, then the profiles they linked, before the bio: it is
-        // the part that changes.
+        // What they are playing, as Discord puts it: a small activity block, while
+        // they are around (a card stays behind after someone leaves).
+        let mut pick = None;
         if let Some(playing) = member
+            .filter(|_| presence != Presence::Offline)
             .map(|m| m.activity.playing.as_str())
             .filter(|line| !line.is_empty())
         {
             ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("connections.activity_section"));
             let text = t!("connections.card_playing", game = playing);
-            ui.label(ui::caption(format!("🎮 {text}")));
-        }
-        let links: Vec<(Provider, String)> = (Provider::ALL.into_iter())
-            .filter_map(|provider| {
-                member
-                    .and_then(|m| m.activity.link(provider))
-                    .map(|url| (provider, url))
-            })
-            .collect();
-        if !links.is_empty() {
-            ui.add_space(ui::SPACE_S);
-            ui::caption_label(ui, t!("connections.card_links"));
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = eframe::egui::vec2(ui::SPACE_S, ui::SPACE_XS);
-                for (provider, url) in links {
-                    ui.hyperlink_to(ui::caption(connections::name(provider)), url);
-                }
-            });
+            ui.label(format!("🎮 {text}"));
         }
         if let Some(bio) = member
             .and_then(|m| m.bio.as_deref())
@@ -250,8 +238,29 @@ impl<'a> Person<'a> {
             ui::caption_label(ui, t!("person.about"));
             super::markdown::bio(ui, dir, bio);
         }
+        // The profiles they linked, one per line, each opening on its own site.
+        let links: Vec<(Provider, &str)> = member
+            .map(|mine| mine.activity.shown().collect())
+            .unwrap_or_default();
+        if !links.is_empty() || self.me() {
+            ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("connections.card_links"));
+            for (provider, handle) in links {
+                let url = provider.url(handle);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+                    ui.label(crate::emoji::text(connections::glyph(provider)).size(ui::TEXT_ICON));
+                    let text = format!("{} · {handle} ↗", connections::name(provider));
+                    ui.hyperlink_to(ui::caption(text), url);
+                });
+            }
+            if self.me() {
+                if ui.link(t!("connections.add")).clicked() {
+                    pick = Some(Pick::AddConnection);
+                }
+            }
+        }
         ui.add_space(ui::SPACE_M);
-        let mut pick = None;
         ui.horizontal(|ui| {
             if self.me() {
                 if ui::secondary(ui, t!("settings.edit_profile")).clicked() {
@@ -292,6 +301,22 @@ impl<'a> Person<'a> {
         }
         pick
     }
+}
+
+/// What a list shows under someone's name, like Discord: the game they play, and how
+/// many more things their card has than that. Nothing while they are offline, since a
+/// card left behind would claim they are still in it.
+pub(crate) fn activity_text(member: &Member) -> Option<String> {
+    let game = member.activity.playing.trim();
+    if game.is_empty() || member.presence == Presence::Offline {
+        return None;
+    }
+    let links = member.activity.links.len();
+    Some(if links == 0 {
+        format!("🎮 {game}")
+    } else {
+        format!("🎮 {game} +{links}")
+    })
 }
 
 pub fn status_text(presence: Presence) -> &'static str {
@@ -376,6 +401,7 @@ pub fn apply(home: &mut Home, index: usize, person: Id, pick: Pick, now: f64) {
         Pick::AskToJoin => home.ask_to_join(index, person, now),
         Pick::Details => home.dialog = Some(Dialog::Member(index, person)),
         Pick::EditProfile => home.settings = Some(Tab::Profile),
+        Pick::AddConnection => home.settings = Some(Tab::ConnectedApps),
         Pick::Befriend(act) => home.befriend(person, act, now),
         Pick::ShowVideo(true) => {
             home.voice.hidden.remove(&person);
@@ -970,6 +996,21 @@ mod tests {
     }
 
     #[test]
+    fn the_list_line_names_the_game_and_the_rest_of_the_card() {
+        let mut ann = member(ANN, "Ann");
+        ann.activity.playing = "Fortnite".into();
+        assert_eq!(activity_text(&ann).as_deref(), Some("🎮 Fortnite"));
+        ann.activity.links.push(rusttalk_core::connections::Link {
+            provider: "steam".into(),
+            handle: "menno".into(),
+        });
+        assert_eq!(activity_text(&ann).as_deref(), Some("🎮 Fortnite +1"));
+        // Nothing playing: the list keeps its usual status line.
+        ann.activity.playing.clear();
+        assert_eq!(activity_text(&ann), None);
+    }
+
+    #[test]
     fn the_card_says_what_they_play_and_links_their_profiles() {
         let (mut harness, _sent, _other) = kick_harness(false);
         {
@@ -977,15 +1018,18 @@ mod tests {
             let mut edit = home.servers[0].dir.members.edit();
             let ann = edit.iter_mut().find(|member| member.person == ANN).unwrap();
             ann.activity.playing = "Hades II".into();
-            ann.activity.links.insert("steam".into(), "menno".into());
+            ann.activity.links.push(rusttalk_core::connections::Link {
+                provider: "steam".into(),
+                handle: "menno".into(),
+            });
         }
         harness.run_steps(4);
         (harness.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Ann")).click();
         harness.run_steps(4);
         let playing = format!("🎮 {}", t!("connections.card_playing", game = "Hades II"));
         assert!(shown(&harness, &playing));
-        // The link opens the profile the card names, and only that address.
-        assert!(shown(&harness, "Steam"));
+        // The link row names the site and the handle, and opens that profile.
+        assert!(shown(&harness, "Steam · menno ↗"));
     }
 
     #[test]

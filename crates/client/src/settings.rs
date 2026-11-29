@@ -538,7 +538,7 @@ pub fn sidebar_header(ui: &mut Ui, name: &str, line: &str, picture: impl FnOnce(
 
 /// The pages of Settings by group, as this device lists them; `updates_new` marks
 /// Updates when a newer app is out.
-pub fn groups(updates_new: bool) -> [Group<Tab>; 3] {
+pub fn groups(updates_new: bool) -> [Group<Tab>; 4] {
     let page = |id, icon, label| Page { id, icon, label };
     let mut groups = [
         Group {
@@ -547,7 +547,17 @@ pub fn groups(updates_new: bool) -> [Group<Tab>; 3] {
                 page(Tab::Profile, "👤", t!("settings.my_account")),
                 page(Tab::Privacy, "🔒", t!("settings.privacy")),
                 page(Tab::Devices, "💻", t!("settings.devices")),
-                page(Tab::Connections, "🔗", t!("connections.title")),
+            ],
+        },
+        Group {
+            title: t!("connections.group"),
+            pages: vec![
+                page(
+                    Tab::ActivityPrivacy,
+                    "🎮",
+                    t!("connections.activity_privacy"),
+                ),
+                page(Tab::ConnectedApps, "🔗", t!("connections.connected_apps")),
             ],
         },
         Group {
@@ -646,7 +656,8 @@ pub fn show(
                 }
                 Tab::Privacy => privacy_tab(ui, home, keystore),
                 Tab::Devices => devices_page(ui, home),
-                Tab::Connections => crate::connections::page(ui, home),
+                Tab::ActivityPrivacy => crate::connections::privacy_page(ui, home),
+                Tab::ConnectedApps => crate::connections::apps_page(ui, home),
                 #[cfg(target_os = "android")]
                 Tab::Advanced => {
                     let mut settings = home.voice.audio.settings();
@@ -1250,7 +1261,8 @@ mod tests {
             Tab::Profile,
             Tab::Voice,
             Tab::Network,
-            Tab::Connections,
+            Tab::ActivityPrivacy,
+            Tab::ConnectedApps,
             Tab::About,
             Tab::WhatsNew,
         ] {
