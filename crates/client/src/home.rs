@@ -172,6 +172,8 @@ pub struct Home {
     pub files: Files,
     /// Link previews fetched on this device.
     pub previews: Previews,
+    /// What Spotify is playing here, when the person connected their app.
+    pub spotify: crate::spotify::Player,
     /// Messages waiting for their link preview, and any sent after them to the same
     /// chat, so they still go out in order.
     sending: VecDeque<Outgoing>,
@@ -500,6 +502,7 @@ impl Home {
             voice: Voice::new(audio, video, runtime),
             files: Files::new(&data_dir),
             previews: Previews::new(ctx, &data_dir),
+            spotify: Default::default(),
             sending: VecDeque::new(),
             emoji_picker: Picker::new(&data_dir),
             switcher: switcher::Switcher::default(),
@@ -591,11 +594,12 @@ impl Home {
     /// when the line changes. Looking costs little: its thread checks every ten seconds.
     fn track_connections(&mut self, ui: &Ui) {
         let settings = self.voice.audio.settings();
-        let on = settings.share_activity && settings.detect_games;
-        if self.connections.poll(on) {
+        let game = settings.share_activity && settings.detect_games;
+        let music = self.spotify.music();
+        if self.connections.poll(game, music) {
             self.publish_card();
         }
-        if on {
+        if game {
             // Games start and stop on their own, so wake up to notice.
             ui.ctx().request_repaint_after(Duration::from_secs(5));
         }
@@ -604,9 +608,11 @@ impl Home {
     /// Show this device's connections card on every server that stores one.
     pub fn publish_card(&mut self) {
         let settings = self.voice.audio.settings();
+        let music = self.spotify.music();
         for server in &self.servers {
             if server.status == Status::Online && server.dir.activities {
-                let card = (self.connections).card_for(&settings, server.address.as_str());
+                let card =
+                    (self.connections).card_for(&settings, server.address.as_str(), music.clone());
                 server.send(Command::SetActivity(card));
             }
         }
@@ -954,7 +960,11 @@ impl Home {
         if settings.display_name.is_empty() && self.servers.iter().all(Server::profile_ready) {
             self.migrate_names(&mut settings);
         }
-        let card = (self.connections).card_for(&settings, self.servers[index].address.as_str());
+        let card = (self.connections).card_for(
+            &settings,
+            self.servers[index].address.as_str(),
+            self.spotify.music(),
+        );
         let server = &self.servers[index];
         if let Some(mine) = server
             .member(&server.dir.me)

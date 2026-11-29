@@ -57,6 +57,7 @@ mod server;
 mod settings;
 mod share;
 mod sounds;
+mod spotify;
 mod sticker_files;
 mod terminal;
 mod ui;
@@ -233,6 +234,7 @@ fn run(
     files::clear_opened();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     phone::set_service(&service);
+    spotify::set_service(&service);
     let (keystore, start) = keystore::Keystore::open(&config, &service)?;
     match &start {
         keystore::Start::Ready(Some(identity)) => tracing::info!(

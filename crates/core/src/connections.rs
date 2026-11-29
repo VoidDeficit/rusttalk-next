@@ -140,12 +140,27 @@ pub struct Link {
     pub handle: String,
 }
 
+/// What a person is listening to, as their own device sent it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Music {
+    pub title: String,
+    pub artist: String,
+    pub position_ms: u32,
+    pub duration_ms: u32,
+    /// Unix milliseconds when `position_ms` was read, so a reader can move it on while
+    /// the same track keeps playing.
+    pub at: i64,
+}
+
 /// What a member shares about what they are doing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Card {
     /// What they are playing, as their own device found it.
     pub playing: String,
+    /// What they are listening to, when they share it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub music: Option<Music>,
     /// Their profiles, in the order they added them.
     #[serde(deserialize_with = "links_from_any")]
     pub links: Vec<Link>,
@@ -165,7 +180,13 @@ impl Card {
             if bytes.len() <= MAX_BYTES {
                 return Some(bytes);
             }
-            card.links.pop()?;
+            if card.links.pop().is_some() {
+                continue;
+            }
+            if card.music.take().is_some() {
+                continue;
+            }
+            return None;
         }
     }
 
@@ -180,6 +201,7 @@ impl Card {
     /// Drop what this app does not render, and cap the rest.
     pub fn cleaned(mut self) -> Card {
         self.playing = clean_playing(&self.playing);
+        self.music = self.music.and_then(Music::cleaned);
         let mut seen = std::collections::BTreeSet::new();
         self.links = (self.links.into_iter())
             .filter_map(|link| {
@@ -198,7 +220,7 @@ impl Card {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.playing.is_empty() && self.links.is_empty()
+        self.playing.is_empty() && self.music.is_none() && self.links.is_empty()
     }
 
     /// Each link with the provider it is on, as this app may show it.
@@ -225,22 +247,62 @@ fn links_from_any<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Link
     })
 }
 
-/// `text` as a playing line: one line, no control characters, at most
-/// [`PLAYING_CHARS`], and nothing at all if it holds a link, since a card is not a way
-/// to put a link on everyone's screen.
-pub fn clean_playing(text: &str) -> String {
+/// The most a track's line and artist may hold.
+pub const TITLE_CHARS: usize = 100;
+pub const ARTIST_CHARS: usize = 80;
+
+impl Music {
+    /// The track as it may be shown, or `None` when nothing is left of it.
+    pub fn cleaned(mut self) -> Option<Music> {
+        self.title = cut(&one_line(&self.title), TITLE_CHARS);
+        self.artist = cut(&one_line(&self.artist), ARTIST_CHARS);
+        if self.title.is_empty() {
+            return None;
+        }
+        // A track longer than six hours, or a position past its end, is not real.
+        self.duration_ms = self.duration_ms.min(6 * 60 * 60 * 1000);
+        self.position_ms = self.position_ms.min(self.duration_ms);
+        if self.at <= 0 {
+            self.at = 0;
+        }
+        Some(self)
+    }
+
+    /// How far into the track they are, moving it on by the time since it was read.
+    pub fn progress_ms(&self, now_ms: i64) -> u32 {
+        let moved = (now_ms - self.at).max(0).min(i64::from(self.duration_ms)) as u32;
+        self.position_ms.saturating_add(moved).min(self.duration_ms)
+    }
+}
+
+/// `text` on one line, without control characters, and nothing at all if it holds a
+/// link, since a card is not a way to put a link on everyone's screen.
+pub fn one_line(text: &str) -> String {
     if crate::names::contains_link(text) {
         return String::new();
     }
     let mut line: String = (text.chars())
         .map(|c| if c.is_control() { ' ' } else { c })
         .skip_while(|c: &char| c.is_whitespace())
-        .take(PLAYING_CHARS)
         .collect();
     while line.ends_with(char::is_whitespace) {
         line.pop();
     }
     line
+}
+
+/// `text` cut to `chars` characters, without whitespace left at the end.
+fn cut(text: &str, chars: usize) -> String {
+    let mut line: String = text.chars().take(chars).collect();
+    while line.ends_with(char::is_whitespace) {
+        line.pop();
+    }
+    line
+}
+
+/// `text` as a playing line: one line, at most [`PLAYING_CHARS`].
+pub fn clean_playing(text: &str) -> String {
+    cut(&one_line(text), PLAYING_CHARS)
 }
 
 /// The game in a Steam library path: the folder after `steamapps/common`. Steam names
@@ -332,6 +394,7 @@ mod tests {
     fn a_card_only_carries_what_the_app_shows() {
         let card = Card {
             playing: "  Hades II\n ".into(),
+            music: None,
             links: vec![
                 Link {
                     provider: "steam".into(),
@@ -437,6 +500,51 @@ mod tests {
         assert!(back.links.len() > 5, "{} links kept", back.links.len());
         assert!(back.links.len() < 40);
         assert_eq!(back.links[0].handle, "user0");
+    }
+
+    #[test]
+    fn a_track_is_shown_as_sent_and_moves_on() {
+        let card = Card {
+            music: Some(Music {
+                title: "MYSTIC STYLES".into(),
+                artist: "Adi T".into(),
+                position_ms: 25_000,
+                duration_ms: 183_000,
+                at: 1_000,
+            }),
+            ..Card::default()
+        };
+        let music = Card::received(&card.plaintext().unwrap())
+            .music
+            .expect("the track travels");
+        assert_eq!(music.title, "MYSTIC STYLES");
+        assert_eq!(music.artist, "Adi T");
+        // Ten seconds after it was read, it is ten seconds further.
+        assert_eq!(music.progress_ms(11_000), 35_000);
+        // It never runs past its end, whatever the reader's clock says.
+        assert_eq!(music.progress_ms(999_000), 183_000);
+
+        // A link in the title leaves no track at all; wild lengths are cut to reality.
+        let hostile = serde_json::json!({"music": {
+            "title": "https://evil.test", "artist": "x",
+            "position_ms": 1, "duration_ms": 999999999u64, "at": 1,
+        }});
+        assert!(
+            Card::received(hostile.to_string().as_bytes())
+                .music
+                .is_none()
+        );
+        let long = serde_json::json!({"music": {
+            "title": "x".repeat(500), "artist": "y".repeat(500),
+            "position_ms": 99999999u64, "duration_ms": 100, "at": -5,
+        }});
+        let music = Card::received(long.to_string().as_bytes())
+            .music
+            .expect("a long track still shows");
+        assert_eq!(music.title.chars().count(), TITLE_CHARS);
+        assert_eq!(music.artist.chars().count(), ARTIST_CHARS);
+        assert_eq!(music.position_ms, 100);
+        assert_eq!(music.at, 0);
     }
 
     #[test]

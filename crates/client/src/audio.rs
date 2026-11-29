@@ -192,6 +192,8 @@ pub struct Settings {
     /// Show what this device is playing on the card. Synced; off by default, since it
     /// is experimental and says something about the person's computer.
     pub share_activity: bool,
+    /// The Client ID of the person's own Spotify app, for what they are listening to.
+    pub spotify_client_id: String,
     /// Notice a game running on this computer for the card. This device only: another
     /// computer plays another game.
     pub detect_games: bool,
@@ -292,6 +294,7 @@ impl Default for Settings {
             activity_where: Default::default(),
             activity_servers: Default::default(),
             share_activity: false,
+            spotify_client_id: String::new(),
             detect_games: true,
             phone: Default::default(),
             phone_contacts: Vec::new(),

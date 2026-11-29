@@ -8,10 +8,10 @@
 //! on the provider's own address, and opened only when someone taps it.
 
 use eframe::egui::{Ui, Vec2};
-use rusttalk_core::connections::{Card, Provider};
+use rusttalk_core::connections::{Card, Music, Provider};
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::Settings, games, home::Home, ui};
+use crate::{audio::Settings, games, home::Home, spotify::State, ui};
 
 /// Where a person's card is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,39 +75,47 @@ pub struct Connections {
     unavailable: bool,
     /// The game line as last noticed, empty while none runs.
     playing: String,
+    /// The track as last shared, so a new song reaches the servers too.
+    music: Option<Music>,
 }
 
 impl Connections {
-    /// Look at what is running if `on`; returns whether the game line changed.
-    pub fn poll(&mut self, on: bool) -> bool {
-        if !on {
+    /// Look at what is running if `game`; returns whether anything the card shows
+    /// changed. `music` is what Spotify says is playing here.
+    pub fn poll(&mut self, game: bool, music: Option<Music>) -> bool {
+        let mut changed = music != self.music;
+        self.music = music;
+        if !game {
             let had = self.games.is_some() || !self.playing.is_empty();
             self.games = None;
             self.unavailable = false;
             self.playing.clear();
-            return had;
+            return changed || had;
         }
         if self.games.is_none() {
             if self.unavailable {
-                return false;
+                return changed;
             }
             self.games = games::Games::start();
             if self.games.is_none() {
                 self.unavailable = true;
-                return false;
+                return changed;
             }
         }
         let playing = (self.games.as_ref())
             .and_then(games::Games::playing)
             .unwrap_or_default();
-        let changed = playing != self.playing;
-        self.playing = playing;
+        if playing != self.playing {
+            self.playing = playing;
+            changed = true;
+        }
         changed
     }
 
     /// The card to show on the server at `server`: what this device noticed, the
-    /// links, and only where the person shares them.
-    pub fn card_for(&self, settings: &Settings, server: &str) -> Card {
+    /// links, and only where the person shares them. `music` is what Spotify says is
+    /// playing here, if anything.
+    pub fn card_for(&self, settings: &Settings, server: &str, music: Option<Music>) -> Card {
         let shared = match settings.activity_where {
             Where::All => true,
             Where::Picked => settings
@@ -126,6 +134,7 @@ impl Connections {
             } else {
                 String::new()
             },
+            music: if settings.share_activity { music } else { None },
             links: (settings.connections.iter())
                 .filter(|connection| connection.shown)
                 .map(|connection| rusttalk_core::connections::Link {
@@ -148,15 +157,32 @@ pub(crate) fn name(provider: Provider) -> &'static str {
     }
 }
 
-/// The emoji standing for a provider on a card; there are no brand pictures, and these
-/// say the same thing without shipping someone's logo.
-pub(crate) fn glyph(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Steam => "🎮",
-        Provider::YouTube => "📺",
-        Provider::Reddit => "💬",
-        Provider::Spotify => "🎧",
-    }
+/// A provider's mark, as a small picture: a white tile with the service's own logo,
+/// bundled from Simple Icons (CC0). Decoded once and kept for the session.
+pub(crate) fn icon(ui: &mut Ui, provider: Provider, size: f32) -> egui::Response {
+    let id = egui::Id::unique(("connection icon", provider.key()));
+    let texture = match ui.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        Some(texture) => texture,
+        None => {
+            let bytes: &[u8] = match provider {
+                Provider::Steam => include_bytes!("../assets/connections/steam.png"),
+                Provider::YouTube => include_bytes!("../assets/connections/youtube.png"),
+                Provider::Reddit => include_bytes!("../assets/connections/reddit.png"),
+                Provider::Spotify => include_bytes!("../assets/connections/spotify.png"),
+            };
+            let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .expect("a bundled connection icon is a PNG")
+                .to_rgba8();
+            let size = [image.width() as usize, image.height() as usize];
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+            let texture = ui
+                .ctx()
+                .load_texture(provider.key(), pixels, Default::default());
+            ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+            texture
+        }
+    };
+    ui.add(egui::Image::new((texture.id(), Vec2::splat(size))).alt_text(name(provider)))
 }
 
 /// Settings → Activity Privacy: what this device shares, and where.
@@ -264,14 +290,10 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
     ui::caption_label(ui, t!("connections.add"));
     ui.horizontal_wrapped(|ui| {
         for provider in Provider::ALL {
-            if (ui::icon_button(
-                ui,
-                glyph(provider),
-                name(provider),
-                ui::Look::Plain,
-                Vec2::splat(ui::TOUCH_TARGET),
-            ))
-            .clicked()
+            if icon(ui, provider, ui::TOUCH_TARGET)
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
             {
                 settings.connections.push(Connection {
                     provider: provider.key().to_owned(),
@@ -296,7 +318,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
         ui.add_space(ui::SPACE_S);
         ui::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(crate::emoji::text(glyph(provider)).size(ui::TEXT_ICON_LARGE));
+                icon(ui, provider, 24.0);
                 ui.add(egui::Label::new(ui::bold(name(provider))).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui::small_close(ui, t!("connections.remove")).clicked() {
@@ -332,6 +354,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
         .count();
     let card = Card {
         playing: String::new(),
+        music: None,
         links: (settings.connections.iter())
             .filter(|connection| connection.shown)
             .map(|connection| rusttalk_core::connections::Link {
@@ -348,6 +371,62 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
         ui.add_space(ui::SPACE_S);
         ui.weak(t!("connections.too_many", kept = kept));
     }
+
+    // What is playing on Spotify, from the person's own Spotify app.
+    ui::page_section(ui, t!("connections.spotify"));
+    ui.weak(t!("connections.spotify_help"));
+    let mut client_id = settings.spotify_client_id.clone();
+    ui::setting_row(
+        ui,
+        t!("connections.spotify_id"),
+        t!("connections.spotify_id_help"),
+        |ui| {
+            ui.add(
+                ui::field(&mut client_id)
+                    .hint_text("Client ID")
+                    .desired_width(260.0),
+            );
+        },
+    );
+    if client_id.trim() != settings.spotify_client_id.trim() {
+        settings.spotify_client_id = client_id.trim().to_owned();
+    }
+    let state = home.spotify.state();
+    match &state {
+        State::Idle => {}
+        State::SigningIn => {
+            ui.weak(t!("connections.spotify_signing_in"));
+        }
+        State::On => match home.spotify.music() {
+            Some(music) => {
+                ui.weak(t!(
+                    "connections.spotify_playing",
+                    track = music.title,
+                    artist = music.artist
+                ));
+            }
+            None => {
+                ui.weak(t!("connections.spotify_on"));
+            }
+        },
+        State::Failed(reason) => {
+            let text = t!("connections.spotify_failed", reason = reason);
+            ui::error_text(ui, Some(&text));
+        }
+    }
+    ui.horizontal(|ui| {
+        if home.spotify.connected() {
+            if ui::secondary(ui, t!("connections.disconnect")).clicked() {
+                home.spotify.disconnect();
+            }
+        } else if ui::primary(ui, t!("connections.connect")).clicked() {
+            let settings = settings.clone();
+            home.voice.audio.set_settings(settings);
+            if let Err(error) = home.spotify.start(&client_id) {
+                home.error = Some(format!("{error:#}"));
+            }
+        }
+    });
 
     if settings != before {
         home.voice.audio.set_settings(settings);
@@ -403,7 +482,7 @@ mod tests {
         };
 
         // Shared everywhere: the game and the links that show, several per site.
-        let card = connections.card_for(&settings, "https://a.test/");
+        let card = connections.card_for(&settings, "https://a.test/", None);
         assert_eq!(card.playing, "Hades II");
         assert_eq!(
             (card.shown()).collect::<Vec<_>>(),
@@ -414,7 +493,7 @@ mod tests {
         settings.activity_where = Where::Picked;
         assert!(
             connections
-                .card_for(&settings, "https://a.test/")
+                .card_for(&settings, "https://a.test/", None)
                 .is_empty()
         );
         settings
@@ -422,12 +501,12 @@ mod tests {
             .insert("https://a.test/".into(), true);
         assert!(
             !connections
-                .card_for(&settings, "https://a.test/")
+                .card_for(&settings, "https://a.test/", None)
                 .is_empty()
         );
         assert!(
             connections
-                .card_for(&settings, "https://b.test/")
+                .card_for(&settings, "https://b.test/", None)
                 .is_empty()
         );
 
@@ -435,14 +514,14 @@ mod tests {
         settings.activity_where = Where::None;
         assert!(
             connections
-                .card_for(&settings, "https://a.test/")
+                .card_for(&settings, "https://a.test/", None)
                 .is_empty()
         );
 
         // Sharing the game off keeps the links.
         settings.activity_where = Where::All;
         settings.share_activity = false;
-        let card = connections.card_for(&settings, "https://a.test/");
+        let card = connections.card_for(&settings, "https://a.test/", None);
         assert!(card.playing.is_empty());
         assert_eq!(card.links.len(), 2);
         connections.playing.clear();

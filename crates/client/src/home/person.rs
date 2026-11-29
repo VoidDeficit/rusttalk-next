@@ -217,9 +217,36 @@ impl<'a> Person<'a> {
             let text = t!("timeout.card", time = admin::timeout::clock(until));
             ui.label(ui::caption(format!("⏳ {text}")));
         }
-        // What they are playing, as Discord puts it: a small activity block, while
-        // they are around (a card stays behind after someone leaves).
+        // What they are listening to, then what they are playing, while they are around
+        // (a card stays behind after someone leaves).
         let mut pick = None;
+        if let Some(music) = member
+            .filter(|_| presence != Presence::Offline)
+            .and_then(|mine| mine.activity.music.as_ref())
+        {
+            ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("connections.listening"));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+                connections::icon(ui, Provider::Spotify, 36.0);
+                ui.vertical(|ui| {
+                    ui.add(Label::new(ui::bold(&music.title)).truncate());
+                    if !music.artist.is_empty() {
+                        ui.add(Label::new(ui::caption(&music.artist)).truncate());
+                    }
+                    if music.duration_ms > 0 {
+                        let done = music.progress_ms(crate::notify::unix_now() * 1000);
+                        let fraction = done as f32 / music.duration_ms as f32;
+                        let text = format!("{} / {}", clock_ms(done), clock_ms(music.duration_ms));
+                        ui.add(
+                            eframe::egui::ProgressBar::new(fraction)
+                                .desired_width(180.0)
+                                .text(ui::caption(text)),
+                        );
+                    }
+                });
+            });
+        }
         if let Some(playing) = member
             .filter(|_| presence != Presence::Offline)
             .map(|m| m.activity.playing.as_str())
@@ -228,7 +255,7 @@ impl<'a> Person<'a> {
             ui.add_space(ui::SPACE_S);
             ui::caption_label(ui, t!("connections.activity_section"));
             let text = t!("connections.card_playing", game = playing);
-            ui.label(format!("🎮 {text}"));
+            ui.label(text);
         }
         if let Some(bio) = member
             .and_then(|m| m.bio.as_deref())
@@ -249,15 +276,13 @@ impl<'a> Person<'a> {
                 let url = provider.url(handle);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-                    ui.label(crate::emoji::text(connections::glyph(provider)).size(ui::TEXT_ICON));
+                    connections::icon(ui, provider, 20.0);
                     let text = format!("{} · {handle} ↗", connections::name(provider));
                     ui.hyperlink_to(ui::caption(text), url);
                 });
             }
-            if self.me() {
-                if ui.link(t!("connections.add")).clicked() {
-                    pick = Some(Pick::AddConnection);
-                }
+            if self.me() && ui.link(t!("connections.add")).clicked() {
+                pick = Some(Pick::AddConnection);
             }
         }
         ui.add_space(ui::SPACE_M);
@@ -303,20 +328,38 @@ impl<'a> Person<'a> {
     }
 }
 
-/// What a list shows under someone's name, like Discord: the game they play, and how
-/// many more things their card has than that. Nothing while they are offline, since a
-/// card left behind would claim they are still in it.
+/// What a list shows under someone's name, like Discord: what they are listening to,
+/// or the game they play and how many more things their card has. Nothing while they
+/// are offline, since a card left behind would claim they are still in it.
 pub(crate) fn activity_text(member: &Member) -> Option<String> {
+    if member.presence == Presence::Offline {
+        return None;
+    }
+    // What they are listening to says more than what game is open.
+    if let Some(music) = &member.activity.music {
+        let line = if music.artist.is_empty() {
+            &music.title
+        } else {
+            &music.artist
+        };
+        return Some(format!("♪ {line}"));
+    }
     let game = member.activity.playing.trim();
-    if game.is_empty() || member.presence == Presence::Offline {
+    if game.is_empty() {
         return None;
     }
     let links = member.activity.links.len();
     Some(if links == 0 {
-        format!("🎮 {game}")
+        game.to_owned()
     } else {
-        format!("🎮 {game} +{links}")
+        format!("{game} +{links}")
     })
+}
+
+/// `ms` as the length of a track, like `3:07`.
+fn clock_ms(ms: u32) -> String {
+    let seconds = ms / 1000;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 pub fn status_text(presence: Presence) -> &'static str {
@@ -999,12 +1042,12 @@ mod tests {
     fn the_list_line_names_the_game_and_the_rest_of_the_card() {
         let mut ann = member(ANN, "Ann");
         ann.activity.playing = "Fortnite".into();
-        assert_eq!(activity_text(&ann).as_deref(), Some("🎮 Fortnite"));
+        assert_eq!(activity_text(&ann).as_deref(), Some("Fortnite"));
         ann.activity.links.push(rusttalk_core::connections::Link {
             provider: "steam".into(),
             handle: "menno".into(),
         });
-        assert_eq!(activity_text(&ann).as_deref(), Some("🎮 Fortnite +1"));
+        assert_eq!(activity_text(&ann).as_deref(), Some("Fortnite +1"));
         // Nothing playing: the list keeps its usual status line.
         ann.activity.playing.clear();
         assert_eq!(activity_text(&ann), None);
@@ -1026,7 +1069,7 @@ mod tests {
         harness.run_steps(4);
         (harness.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Ann")).click();
         harness.run_steps(4);
-        let playing = format!("🎮 {}", t!("connections.card_playing", game = "Hades II"));
+        let playing = t!("connections.card_playing", game = "Hades II");
         assert!(shown(&harness, &playing));
         // The link row names the site and the handle, and opens that profile.
         assert!(shown(&harness, "Steam · menno ↗"));

@@ -379,6 +379,10 @@ servers, "Allow DMs from" (`allow_dms`, and `friends_only` for older apps), the 
 bio, the servers with a name of their own, the connections card's profile
 links and whether the card says what the person plays sync to the person's
 other devices; the chosen microphone, speakers and camera stay on this device.
+The Spotify Client ID syncs too; the Spotify refresh token does not: it lives in
+the OS keychain (or only in memory without one) beside this profile's other
+secrets, and signing out of RustTalk leaves it there until the person picks
+**Disconnect**.
 `voice.json` also lists the servers this device still has to send a name or
 bio change to. The default name and the bio are sealed for each server like
 other member names, so only members of servers the person is in see them;
@@ -581,6 +585,20 @@ are kept in `voice.json`. Both stay on this device and are never synced.
   in the app's data folder for up to a day (refreshed after an hour for Steam
   prices, twelve hours for the others), at most 200 of them. Signing out stops
   all of it and deletes `previews/`.
+- **Spotify now playing (opt-in, your own Spotify app):** Nothing happens until the
+  person pastes the Client ID of a Spotify app they made and picks **Connect** in
+  Settings → Games & Apps. The app opens `accounts.spotify.com/authorize` in the
+  browser, and Spotify sends the answer back to `http://127.0.0.1:8888/callback`,
+  where the client listens once, for at most five minutes. The client then keeps a
+  refresh token in the OS keychain (or only in memory without one) and asks
+  `api.spotify.com/v1/me/player/currently-playing` every ten seconds, refreshing its
+  access token at `accounts.spotify.com/api/token` when it ages out. The requests
+  carry the person's own Spotify token and no RustTalk identifiers; Spotify sees the
+  IP address, the timing, and what the account plays. **Disconnect** in the same place
+  deletes the token and stops the requests. Only the track (title, artist, position
+  and length) goes into the card, sealed like the bio and sent only to the servers
+  Activity Privacy allows; the RustTalk server and the other providers never see the
+  token.
 - **Pasted web pictures:** When the person pastes a picture copied from a web
   page and the browser put only a still copy of a moving picture (GIF or WebP)
   on the clipboard, the desktop client downloads the original over HTTPS from
