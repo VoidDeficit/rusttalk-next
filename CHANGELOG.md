@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
+- Put servers in folders: drop a server onto another, or use Move to folder in its menu. Click a folder to open or close it, and give it a name and colour in Folder settings. Folders are the same on all your devices.
 
 ## v0.13.0 - 2026-12-01
 

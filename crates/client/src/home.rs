@@ -315,6 +315,8 @@ const CHANNEL_TAB_HEIGHT: f32 = 350.0;
 
 enum Dialog {
     ServerName(usize, String),
+    /// A folder in the server rail: its ID, name and colour as edited.
+    Folder(String, String, String),
     MyName(usize, String),
     Category(usize, String),
     Channel {
@@ -2981,32 +2983,19 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         }
         ui.separator();
-        let mut buttons = Vec::with_capacity(home.servers.len());
-        for index in home.rail_order() {
-            let marks = home.server_marks(index);
-            let server = &home.servers[index];
-            let selected = home.view == View::Server(index);
-            // Its id follows the server, not the slot, so an open menu or a drag stays
-            // with it when a sync moves another server into this place.
-            let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
-                Some(icon) => rail_icon(ui, icon, selected),
-                None => rail_button(ui, &initials(server.name()), selected),
-            });
-            let button = rail_order::draggable(button.inner);
-            let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
-            if unavailable {
-                let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
-                ui::unavailable_badge(ui, at, ui::colors(ui).rail);
+        let mut rows = Vec::with_capacity(home.servers.len());
+        for entry in home.rail() {
+            match entry {
+                crate::rail::Entry::Server(index) => {
+                    let button = server_button(ui, home, index);
+                    rows.push((crate::rail::Row::Top(index), button));
+                }
+                crate::rail::Entry::Folder(folder, members) => {
+                    rail_order::folder(ui, home, &folder, &members, &mut rows);
+                }
             }
-            let button = rail_label(button, server.name(), unavailable);
-            rail_marks(ui, &button, selected, marks);
-            if button.clicked() {
-                home.view = View::Server(index);
-            }
-            ui::context_menu(&button, |m| server_menu(m, home, index));
-            buttons.push((index, button));
         }
-        rail_order::drag(ui, home, &buttons);
+        rail_order::drag(ui, home, &rows);
         let adding = matches!(home.view, View::Join | View::Find);
         let plus = rail_label(rail_button(ui, "+", adding), t!("home.add_server"), false);
         ui::menu(&plus, |m| {
@@ -3021,6 +3010,32 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         });
     });
+}
+
+/// A server's button in the rail, with its marks and menu.
+fn server_button(ui: &mut Ui, home: &mut Home, index: usize) -> Response {
+    let marks = home.server_marks(index);
+    let server = &home.servers[index];
+    let selected = home.view == View::Server(index);
+    // Its id follows the server, not the slot, so an open menu or a drag stays with it
+    // when a sync moves another server into this place.
+    let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
+        Some(icon) => rail_icon(ui, icon, selected),
+        None => rail_button(ui, &initials(server.name()), selected),
+    });
+    let button = rail_order::draggable(button.inner);
+    let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
+    if unavailable {
+        let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
+        ui::unavailable_badge(ui, at, ui::colors(ui).rail);
+    }
+    let button = rail_label(button, server.name(), unavailable);
+    rail_marks(ui, &button, selected, marks);
+    if button.clicked() {
+        home.view = View::Server(index);
+    }
+    ui::context_menu(&button, |m| server_menu(m, home, index));
+    button
 }
 
 /// The unread pill beside a rail button (unless it is open) and its mention count.
@@ -3723,13 +3738,7 @@ fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
         ));
     }
     m.separator();
-    let (up, down) = home.can_step(index);
-    if up && m.item("⬆", t!("home.move_server_up")).clicked() {
-        home.step_server(index, true);
-    }
-    if down && m.item("⬇", t!("home.move_server_down")).clicked() {
-        home.step_server(index, false);
-    }
+    rail_order::server_menu(m, home, index);
     m.separator();
     if m.danger("🚪", t!("home.leave_server")).clicked() {
         home.dialog = Some(Dialog::Leave(index, None));
@@ -7922,6 +7931,7 @@ fn sticker(ui: &mut Ui, dir: &Directory, id: Option<&Id>, name: &str) {
 fn dialog_title(home: &Home, dialog: &Dialog) -> String {
     match dialog {
         Dialog::ServerName(..) => t!("home.server_name").into(),
+        Dialog::Folder(..) => t!("rail.folder_settings").into(),
         Dialog::MyName(..) => t!("home.your_name_dialog").into(),
         Dialog::Category(..) => t!("home.create_category").into(),
         Dialog::Channel { .. } => t!("home.create_channel").into(),
@@ -7976,12 +7986,18 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
     let mut person_action = None;
     // A server's own name, or `None` for "Use my default name".
     let mut name_choice: Option<(usize, Option<String>)> = None;
+    let mut folder_edit = None;
     let default_name = home.voice.audio.settings().display_name;
     let ((), dismissed) = ui::dialog(ctx, "dialog", &title, |ui| match dialog {
         Dialog::ServerName(index, name) => {
             ui.label(t!("home.server_name_help"));
             if text_dialog(ui, name, t!("common.save"), &mut close) {
                 command = Some((*index, Command::SetServerName(name.trim().to_owned())));
+            }
+        }
+        Dialog::Folder(id, name, color) => {
+            if rail_order::folder_dialog(ui, name, color, &mut close) {
+                folder_edit = Some((id.clone(), name.clone(), color.clone()));
             }
         }
         Dialog::MyName(index, name) => {
@@ -8439,6 +8455,10 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
             });
         }
     });
+    if let Some((id, name, color)) = folder_edit {
+        home.edit_folder(&id, &name, &color);
+        close = true;
+    }
     if let Some((index, choice)) = name_choice {
         let address = home.servers[index].address.clone();
         let mut name = None;
