@@ -164,6 +164,98 @@ pub struct RateLimits {
     pub ceiling: Option<RateLimitPreset>,
 }
 
+/// Server statistics (`GET /v1/stats`): counts and sizes only, never content, names or
+/// addresses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerStats {
+    pub version: String,
+    pub started_at: i64,
+    pub uptime_secs: u64,
+    /// People with the app open now.
+    pub connected: u64,
+    pub peak: StatsPeak,
+    pub members: i64,
+    /// Sign-ins since start.
+    pub logins: u64,
+    /// Messages sent since start.
+    pub messages: u64,
+    pub traffic: StatsTraffic,
+    pub storage: StatsStorage,
+    /// Resident memory of the API, where the system tells it (Linux).
+    pub memory: Option<u64>,
+    /// Calls, as LiveKit tells them; `None` when it doesn't answer or the server predates it.
+    #[serde(default)]
+    pub voice: Option<StatsVoice>,
+}
+
+/// Server statistics over time (`GET /v1/stats/history?range=`), oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsHistory {
+    /// Seconds back from now: 300, 3600, 21600 or 86400.
+    pub range: i64,
+    /// Seconds each point covers.
+    pub step: i64,
+    /// Steps with no record, such as before the server started, are left out.
+    pub points: Vec<StatsPoint>,
+}
+
+/// One step: average traffic per second in it (API and LiveKit), and the most people.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsPoint {
+    /// The end of the step, Unix seconds.
+    pub at: i64,
+    /// `None` for a step with no earlier point to compare with.
+    pub received_per_sec: Option<u64>,
+    pub sent_per_sec: Option<u64>,
+    pub connected: u64,
+    /// `None` while LiveKit didn't answer.
+    pub voice: Option<u64>,
+}
+
+/// People in voice channels and their unmuted streams.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsVoice {
+    pub people: u64,
+    /// Voice channels with someone in them.
+    pub channels: u64,
+    /// Microphones on.
+    pub audio: u64,
+    pub camera: u64,
+    pub screen: u64,
+}
+
+/// Most people connected at once since start, and when.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsPeak {
+    pub count: u64,
+    pub at: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsTraffic {
+    /// The API's own connections: sign-in, chat, files and live updates.
+    pub control: StatsDirection,
+    /// Voice and video through LiveKit, since LiveKit started; `None` when it doesn't answer.
+    #[serde(default)]
+    pub media: Option<StatsDirection>,
+}
+
+/// Bytes since start and per second just now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsDirection {
+    pub received: u64,
+    pub sent: u64,
+    pub received_per_sec: u64,
+    pub sent_per_sec: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsStorage {
+    /// The database with its write-ahead log.
+    pub database: u64,
+    pub files: u64,
+}
+
 /// New member rules (`/v1/settings/new-member-rules`): for `secs` after joining, members
 /// with only the default role can't upload files, start DMs, mention everyone or roles, or
 /// create invites. 0 is off.

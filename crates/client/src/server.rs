@@ -42,6 +42,9 @@ pub struct Server {
     /// Stored files per message this server takes; four until it says more.
     pub max_files: usize,
     pub order_unavailable: bool,
+    /// This server's copy is too old to store a connections card: leave it alone,
+    /// and ask again only after a reconnect.
+    pub card_unavailable: bool,
     pub dir: Directory,
     pub chats: HashMap<Id, Chat>,
     /// The channel shown when this server is picked.
@@ -448,6 +451,8 @@ pub struct Perms {
     pub remove_recent_messages: bool,
     /// Read and act on reports of messages outside DMs.
     pub review_reports: bool,
+    /// See the server statistics.
+    pub stats: bool,
     /// This person's highest role rank; they can only manage people and roles below it.
     pub rank: i64,
     /// "View server as" is on: these are a preview, and nothing may be changed.

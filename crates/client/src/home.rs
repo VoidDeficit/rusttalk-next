@@ -53,6 +53,7 @@ use crate::{
         Body, Channel, ChannelKind, Chat, CustomEmoji, Directory, Id, Member, Msg, Picture, Server,
         Status, member_name,
     },
+    sounds::Cue,
     sticker_files::{self, Inline, Kind},
     ui::{self, Item, Look, Palette, error_text},
 };
@@ -610,7 +611,8 @@ impl Home {
         let settings = self.voice.audio.settings();
         let music = self.spotify.music();
         for server in &self.servers {
-            if server.status == Status::Online && server.dir.activities {
+            if server.status == Status::Online && server.dir.activities && !server.card_unavailable
+            {
                 let card =
                     (self.connections).card_for(&settings, server.address.as_str(), music.clone());
                 server.send(Command::SetActivity(card));
@@ -983,7 +985,7 @@ impl Home {
                 server.send(Command::SetBio(bio));
             }
             // The game changes while a server may be offline, so it is told again here.
-            if server.dir.activities && mine.activity != card {
+            if server.dir.activities && !server.card_unavailable && mine.activity != card {
                 server.send(Command::SetActivity(card));
             }
         }
@@ -1349,6 +1351,26 @@ impl Home {
             .position(|server| &server.address == address)
     }
 
+    /// A moderator muting or unmuting this person during a connected call.
+    fn server_mute_sound(&mut self) {
+        let connected = (self.voice.call.as_ref())
+            .is_some_and(|call| call.state == crate::server::CallState::Connected);
+        if !connected {
+            return;
+        }
+        let muted = user_bar::server_muted(self);
+        if let Some(before) = self.voice.server_muted.replace(muted)
+            && before != muted
+        {
+            let cue = if muted {
+                Cue::ServerMuted
+            } else {
+                Cue::ServerUnmuted
+            };
+            self.voice.audio.play_cue(cue);
+        }
+    }
+
     fn apply(&mut self, ctx: &egui::Context, update: Update, now: f64) {
         // While a server is previewed, what replaces its directory lands on the real one,
         // and the preview is made again from it.
@@ -1363,6 +1385,7 @@ impl Home {
             _ => None,
         };
         self.apply_update(ctx, update, now);
+        self.server_mute_sound();
         if let Some((address, roles)) = lifted
             && let Some(index) = self.index(&address)
             && !matches!(self.servers[index].status, Status::Stopped(_))
@@ -1521,6 +1544,7 @@ impl Home {
                 if status == Status::Online {
                     self.next_backfill = now;
                     server.order_unavailable = false;
+                    server.card_unavailable = false;
                     // Opens that failed while offline.
                     for (channel, chat) in &server.chats {
                         if chat.loading
@@ -1563,6 +1587,12 @@ impl Home {
             Update::ChannelOrderUnavailable(address) => {
                 if let Some(index) = self.index(&address) {
                     self.servers[index].order_unavailable = true;
+                }
+            }
+            Update::CardUnavailable(address) => {
+                // Its copy of the app is too old for the card: stop asking, quietly.
+                if let Some(index) = self.index(&address) {
+                    self.servers[index].card_unavailable = true;
                 }
             }
             Update::Directory(address, dir) => {
@@ -1885,11 +1915,17 @@ impl Home {
                         let was_reconnecting = call.state == crate::server::CallState::Reconnecting;
                         call.state = state;
                         if state == crate::server::CallState::Reconnecting {
+                            if !was_reconnecting {
+                                self.voice.audio.play_cue(Cue::Reconnecting);
+                            }
                             self.voice.sounds.reconnecting();
                             if let Some(watching) = &mut self.voice.watching {
                                 watching.grace_until = None;
                             }
-                        } else if was_reconnecting
+                        } else if was_reconnecting && state == crate::server::CallState::Connected {
+                            self.voice.audio.play_cue(Cue::Reconnected);
+                        }
+                        if was_reconnecting
                             && state == crate::server::CallState::Connected
                             && let Some(watching) = &mut self.voice.watching
                         {
@@ -1899,7 +1935,11 @@ impl Home {
                             );
                         }
                     }
-                    None => self.voice.end_call(),
+                    None => {
+                        // Not this person's own leave: that already let the call go.
+                        self.voice.sounds.dropped();
+                        self.voice.end_call();
+                    }
                 }
             }
             Update::VideoReplaced(address, channel, old, new) => {
@@ -1918,6 +1958,9 @@ impl Home {
                     && call.channel == channel
                 {
                     call.can_talk = can_talk;
+                    if !can_talk {
+                        self.voice.sounds.listen_only();
+                    }
                 }
             }
             Update::VoiceMoved(address, from, to) => {
@@ -1930,6 +1973,11 @@ impl Home {
                     .is_none_or(|call| call.server == address && call.channel == from)
                     && self.servers[index].is_voice(&to)
                 {
+                    if self.voice.call.is_none() {
+                        // The server already ended the old call: not a disconnect, a move.
+                        self.voice.audio.drop_cues();
+                        self.voice.sounds.moved();
+                    }
                     call::join(self, index, to);
                     let name = (self.servers[index].channel(&to)).map_or("", |c| c.name.as_str());
                     self.toast = Some((t!("voice.moved", channel = name), now + 6.0));
@@ -2006,7 +2054,9 @@ impl Home {
                             && call.state == crate::server::CallState::Connected
                     })
                 {
-                    for cue in self.voice.sounds.update(snapshot) {
+                    let friends = &self.friends;
+                    let friend = |id: &Id| friends.relation(id) == Relation::Friend;
+                    for cue in self.voice.sounds.update(snapshot, friend) {
                         self.voice.audio.play_cue(cue);
                     }
                 }
@@ -4657,6 +4707,7 @@ pub(crate) fn new_server(
         compatibility: Compatibility::default(),
         max_files: rusttalk_core::messages::LEGACY_MAX_ATTACHMENTS,
         order_unavailable: false,
+        card_unavailable: false,
         dir: Directory::default(),
         chats: HashMap::new(),
         open: None,
@@ -8610,6 +8661,7 @@ mod tests {
     mod reports;
     mod sensitive;
     mod server_emoji;
+    mod server_stats;
     mod settings_close;
     mod slow_mode;
     mod sticker_picker;

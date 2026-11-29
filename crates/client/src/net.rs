@@ -442,6 +442,8 @@ pub enum Update {
     /// Stored files per message the server takes.
     MaxFiles(Url, usize),
     ChannelOrderUnavailable(Url),
+    /// The server took no connections card: its app is older than the card.
+    CardUnavailable(Url),
     Directory(Url, Box<Directory>),
     /// How a change to the events went.
     Calendar(Url, Result<(), String>),
@@ -2708,7 +2710,7 @@ async fn on_event(
             }
             retry_messages(ctx, url, client, state).await?;
             set_display_name(ctx, client, state).await;
-            set_card(ctx, client, state).await;
+            set_card(ctx, url, client, state).await;
             publish_selected_avatar(ctx, client, state).await;
             repair_default_avatar(ctx, client, state).await;
         }
@@ -3114,7 +3116,7 @@ async fn on_command(
         // Sent once this server's space key arrived, or again after a reconnect.
         Command::SetActivity(card) => {
             state.card = Some(card);
-            set_card(ctx, client, state).await;
+            set_card(ctx, url, client, state).await;
         }
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
@@ -3777,7 +3779,7 @@ async fn set_display_name(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut Sta
 }
 
 /// Set a connections card chosen before the space key arrived, once it has.
-async fn set_card(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut State) {
+async fn set_card(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &mut State) {
     let Some(card) = state.card.clone() else {
         return;
     };
@@ -3796,11 +3798,23 @@ async fn set_card(ctx: &Ctx, client: &mut KeyClient<'_>, state: &mut State) {
                 state.card = None;
                 return;
             }
-            tracing::warn!(error = %format_args!("{error:#}"), "setting connections card failed");
+            // A server whose app is older than the card takes none: say so once and
+            // keep the person out of it, since a card is a nicety, not a request.
+            tracing::info!(error = %format_args!("{error:#}"), "server took no connections card");
             state.card = None;
-            ctx.send(Update::Failed(t!("net.card_failed").into()));
+            if answered(&error) {
+                ctx.send(Update::CardUnavailable(url.clone()));
+            }
         }
     }
+}
+
+/// Whether `error` came from a reply the server sent, rather than from a connection
+/// that never got through: a server that answers has seen the request.
+fn answered(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(|error| error.status().is_some())
 }
 
 fn now() -> i64 {
