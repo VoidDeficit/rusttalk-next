@@ -2265,3 +2265,7 @@ admin.stats_history_empty = Nog niet genoeg gegevens. Elke 10 seconden komt er e
 admin.stats_history_help = Wordt 24 uur in het geheugen bewaard en begint opnieuw als de server herstart.
 perm.view_server_stats = Serverstatistieken bekijken
 perm.view_server_stats_help = Zien hoeveel verkeer, opslag en geheugen de server gebruikt. Alleen aantallen en groottes, geen inhoud.
+
+# crates/client/src/home.rs server rail order (#737), machine translated
+home.move_server_up = Omhoog verplaatsen
+home.move_server_down = Omlaag verplaatsen

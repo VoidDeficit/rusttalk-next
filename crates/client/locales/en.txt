@@ -2269,3 +2269,7 @@ admin.stats_history_empty = Not enough data yet. A point is added every 10 secon
 admin.stats_history_help = Kept in memory for 24 hours and starts over when the server restarts.
 perm.view_server_stats = View server statistics
 perm.view_server_stats_help = See how much traffic, storage and memory the server uses. Only counts and sizes, no content.
+
+# crates/client/src/home.rs server rail order (#737)
+home.move_server_up = Move up
+home.move_server_down = Move down

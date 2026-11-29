@@ -2265,3 +2265,7 @@ admin.stats_history_empty = まだデータが足りません。10 秒ごとに 
 admin.stats_history_help = メモリに 24 時間保持され、サーバーの再起動でリセットされます。
 perm.view_server_stats = サーバー統計を表示
 perm.view_server_stats_help = サーバーが使う通信量、ストレージ、メモリを確認できます。件数とサイズだけで、内容は含みません。
+
+# crates/client/src/home.rs server rail order (#737), machine translated
+home.move_server_up = 上へ移動
+home.move_server_down = 下へ移動

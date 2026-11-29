@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Drag servers in the left bar to put them in any order, or use Move up and Move down in a server's menu. The order is the same on all your devices.
 - Server settings > Statistics shows owners and admins who is connected, sign-ins, messages, traffic, storage, uptime and memory, refreshed every 2 seconds. Only counts and sizes, no content.
 - Server statistics also show who is in voice, audio and video streams, and traffic split into voice and video and the rest.
 - Server statistics have history charts of traffic and people for the last 5 minutes, hour, 6 hours or 24 hours.
