@@ -3,7 +3,11 @@
 use eframe::egui::{self, Align, Label, Layout, ScrollArea, Ui, Vec2};
 use rusttalk_core::client::MAX_POKE_CHARS;
 
-use super::{Dialog, Home, View, empty, face, pane_title, time};
+use super::{
+    Dialog, Home, View, empty, face, pane_title,
+    person::{self, Person},
+    time,
+};
 use crate::{
     friends::Sort,
     net::{Command, Draft},
@@ -218,6 +222,7 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
     }
     let none = Directory::default();
     let mut todo = None;
+    let mut picked = None;
     ui.add_space(ui::SPACE_S);
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         for poke in home.pokes.list() {
@@ -240,7 +245,7 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
                 if back.inner {
                     todo = Some((poke.person, true));
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let row = ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     face(ui, dir, &poke.person, &name, 34.0, false);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -256,6 +261,14 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
                         ui.add(Label::new(ui::caption(caption)).truncate());
                     });
                 });
+                // Their card on a click, their menu on a right click, as in member lists.
+                if let Some(index) = home.dm_server(&poke.person) {
+                    let row = row.response.interact(egui::Sense::click());
+                    let target = Person::of(home, &home.servers[index], poke.person);
+                    if let Some(pick) = person::interact(ui, &row, &target, false) {
+                        picked = Some((index, poke.person, pick));
+                    }
+                }
             });
             ui.separator();
         }
@@ -264,6 +277,9 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
         Some((person, true)) => home.dialog = Some(Dialog::Poke(person, String::new())),
         Some((person, false)) => home.open_dm(person, now),
         None => {}
+    }
+    if let Some((index, who, pick)) = picked {
+        person::apply(home, index, who, pick, now);
     }
 }
 
