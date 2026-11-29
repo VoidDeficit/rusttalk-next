@@ -3865,6 +3865,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     let server = &home.servers[index];
     let dir = &server.dir;
     let grouped = MemberGroups::cached(ui.ctx(), dir);
+    let show_you = home.voice.audio.settings().show_you;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(ui::SPACE_XS);
@@ -3899,7 +3900,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
             for member in list[first..last].iter().map(|&at| &dir.members[at]) {
                 let name = member.display_name();
                 let me = member.person == dir.me;
-                let label = if me {
+                let label = if me && show_you {
                     t!("home.name_you", name = name)
                 } else {
                     name.clone()
