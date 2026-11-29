@@ -61,6 +61,18 @@ pub async fn open(dir: &Path) -> Result<SqlitePool> {
         .bind(&preview[..])
         .execute(&mut *tx)
         .await?;
+    // The experimental connections card was 58 before server statistics took that number;
+    // its SQL now sits at 59, so move the record rather than run it twice.
+    let activity = migrations
+        .iter()
+        .find(|m| m.version == 59)
+        .expect("connections card migration");
+    query(
+        "UPDATE _sqlx_migrations SET version = 59 WHERE version = 58 AND success AND checksum = ?",
+    )
+    .bind(activity.checksum.as_ref())
+    .execute(&mut *tx)
+    .await?;
     migrations.run(&mut *tx).await?;
     query("DROP TABLE IF EXISTS temp.upgrading_to_calendar")
         .execute(&mut *tx)
