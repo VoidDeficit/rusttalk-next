@@ -1,10 +1,12 @@
 //! The Friends view on the DM home, and doing friend things (#71).
 
-use eframe::egui::{Align, Label, Layout, ScrollArea, Ui, Vec2};
+use eframe::egui::{
+    Align, Frame, Label, Layout, Margin, Panel, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2, pos2,
+};
 use rusttalk_core::{client::FriendSignal, presence::Presence};
 
 use super::{
-    Home, View, empty, face, pane_title,
+    Home, Status, View, empty, face,
     person::{self, Person},
 };
 use crate::{
@@ -25,6 +27,8 @@ pub enum Tab {
 
 const ROW: f32 = 52.0;
 const BUTTON: Vec2 = Vec2::splat(ui::ICON_BUTTON);
+/// The "Active now" column beside the list on wide windows.
+const ACTIVE_WIDTH: f32 = 260.0;
 
 impl Home {
     /// Shared servers where a friend message can go now: online, or reconnecting and
@@ -259,11 +263,8 @@ impl Home {
     }
 }
 
-/// The Friends page: tabs, and a row per person with what can be done.
-pub fn view(ui: &mut Ui, home: &mut Home) {
-    let now = ui.input(|input| input.time);
-    pane_title(ui, "friends-title", t!("friends.title"), None, None);
-    super::toast_line(ui, &mut home.toast);
+/// The top of the page: its name, then the tabs as pills beside it, like a header.
+fn header(ui: &mut Ui, home: &mut Home) {
     let incoming = (home.friends.contacts())
         .filter(|(_, c)| c.relation == Relation::Incoming)
         .count();
@@ -272,20 +273,146 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
     } else {
         t!("friends.tab_pending").into()
     };
+    Panel::top("friends-title")
+        .frame(Frame::new().inner_margin(Margin {
+            left: 4,
+            right: 4,
+            top: 2,
+            bottom: 10,
+        }))
+        .show_separator_line(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                super::header_back(ui);
+                ui.add(Label::new(ui::title(format!("👥 {}", t!("friends.title")))));
+                ui.add_space(ui::SPACE_S);
+                ui.separator();
+                ui.add_space(ui::SPACE_S);
+                ui::pill_tabs(
+                    ui,
+                    &mut home.friends_tab,
+                    &[
+                        (Tab::Online, t!("status.online")),
+                        (Tab::All, t!("friends.tab_all")),
+                        (Tab::Pending, &pending),
+                        (Tab::Blocked, t!("friends.tab_blocked")),
+                    ],
+                );
+            });
+        });
+}
+
+/// The Friends page: tabs, and a row per person with what can be done. Wide
+/// windows show who is talking now beside it.
+pub fn view(ui: &mut Ui, home: &mut Home) {
+    let now = ui.input(|input| input.time);
+    header(ui, home);
+    super::toast_line(ui, &mut home.toast);
+    if home.layout.phone || ui.available_width() < 2.6 * ACTIVE_WIDTH {
+        list(ui, home, now);
+        return;
+    }
+    let area = ui.available_rect_before_wrap();
+    let side = Rect::from_min_max(pos2(area.right() - ACTIVE_WIDTH, area.top()), area.max);
+    let rest = Rect::from_min_max(area.min, pos2(side.left() - ui::SPACE_L, area.bottom()));
+    let mut side_ui = ui.new_child(UiBuilder::new().max_rect(side));
+    active_now(&mut side_ui, home);
+    let mut list_ui = ui.new_child(UiBuilder::new().max_rect(rest));
+    list(&mut list_ui, home, now);
+    ui.allocate_rect(area, Sense::hover());
+}
+
+/// Friends talking now, one card per voice channel: who is in it, whether someone
+/// streams, and a button to join.
+fn active_now(ui: &mut Ui, home: &mut Home) {
     ui.add_space(ui::SPACE_S);
-    ui::segmented(
-        ui,
-        &mut home.friends_tab,
-        &[
-            (Tab::Online, t!("status.online"), ""),
-            (Tab::All, t!("friends.tab_all"), ""),
-            (Tab::Pending, &pending, ""),
-            (Tab::Blocked, t!("friends.tab_blocked"), ""),
-        ],
+    ui.label(ui::title(t!("friends.active_now")));
+    ui.add_space(ui::SPACE_S);
+    let mut join = None;
+    let mut picked = None;
+    let mut any = false;
+    ScrollArea::vertical().id_salt("active now").show(ui, |ui| {
+        for (index, server) in home.servers.iter().enumerate() {
+            let mut rooms: Vec<_> = (server.voice.iter())
+                .filter(|(_, peers)| {
+                    (peers.iter()).any(|p| home.friends.relation(&p.person) == Relation::Friend)
+                })
+                .collect();
+            rooms.sort_by_key(|(channel, _)| **channel);
+            for (channel, peers) in rooms {
+                any = true;
+                ui::card(ui, |ui| {
+                    if peers.iter().any(|peer| !peer.screens.is_empty()) {
+                        ui.horizontal(|ui| {
+                            let c = ui::colors(ui);
+                            ui.label(ui::caption(t!("friends.streaming")).color(c.danger));
+                            ui::badge(ui, t!("call.live_badge"), c.danger);
+                        });
+                    }
+                    let name = (server.chat_title(channel)).map_or_else(String::new, |t| t.0);
+                    ui.add(Label::new(ui::bold(format!("🔊 {name}"))).truncate());
+                    ui.add(Label::new(ui::caption(server.name())).truncate());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::splat(ui::SPACE_XS);
+                        for peer in peers {
+                            let them = server.member_name(&peer.person);
+                            let face = face(ui, &server.dir, &peer.person, &them, 24.0, false)
+                                .interact(eframe::egui::Sense::click())
+                                .on_hover_text(&them)
+                                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+                            if peer.unknown {
+                                continue;
+                            }
+                            // Their card on a click, their menu on a right click.
+                            let target = Person::of(home, server, peer.person);
+                            if let Some(pick) = person::interact(ui, &face, &target, false) {
+                                picked = Some((index, peer.person, pick));
+                            }
+                        }
+                    });
+                    if !home.voice.in_call(server, channel) {
+                        ui.add_space(ui::SPACE_XS);
+                        let label = format!("📞 {}", t!("call.join_voice"));
+                        if ui::primary(ui, &label).clicked() {
+                            join = Some((index, *channel));
+                        }
+                    }
+                });
+                ui.add_space(ui::SPACE_S);
+            }
+        }
+        if !any {
+            ui.weak(t!("friends.active_empty"));
+        }
+    });
+    if let Some((index, channel)) = join {
+        crate::call::join(home, index, channel);
+    }
+    if let Some((index, who, pick)) = picked {
+        let now = ui.input(|input| input.time);
+        person::apply(home, index, who, pick, now);
+    }
+}
+
+/// The search and the people of the open tab.
+fn list(ui: &mut Ui, home: &mut Home, now: f64) {
+    ui.add_space(ui::SPACE_S);
+    let search = ui.add(
+        ui::field(&mut home.friends_search)
+            .hint_text(t!("friends.search"))
+            .desired_width(f32::INFINITY),
     );
+    search.widget_info(|| {
+        eframe::egui::WidgetInfo::labeled(
+            eframe::egui::accesskit::Role::SearchInput,
+            true,
+            t!("friends.search"),
+        )
+    });
     ui.add_space(ui::SPACE_S);
     let tab = home.friends_tab;
-    let people: Vec<(Id, Relation, String)> = (home.friends.contacts())
+    let query = home.friends_search.trim().to_lowercase();
+    let mut people: Vec<(Id, Relation, String)> = (home.friends.contacts())
         .filter(|(person, contact)| match tab {
             Tab::Online => {
                 contact.relation == Relation::Friend && home.presence(person) != Presence::Offline
@@ -309,6 +436,19 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
             (*person, contact.relation, name)
         })
         .collect();
+    people.retain(|(_, _, name)| name.to_lowercase().contains(&query));
+    if !people.is_empty() {
+        let tab_name = match tab {
+            Tab::Online => t!("status.online"),
+            Tab::All => t!("friends.tab_all"),
+            Tab::Pending => t!("friends.tab_pending"),
+            Tab::Blocked => t!("friends.tab_blocked"),
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(ui::SPACE_XS);
+            ui::caption_label(ui, &format!("{tab_name} — {}", people.len()));
+        });
+    }
     if people.is_empty() {
         let hint = match tab {
             Tab::Online => t!("friends.empty_online"),

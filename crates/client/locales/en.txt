@@ -1502,6 +1502,11 @@ home.no_shared_server = No shared server
 # Friends (#71): crates/client/src/home/friends.rs and home.rs
 friends.title = Friends
 friends.tab_all = All
+friends.search = Search friends
+friends.active_now = Active now
+friends.active_empty = When a friend talks in a voice channel, it shows up here.
+friends.streaming = Streaming
+switcher.button = Quick switcher
 friends.tab_pending = Pending
 friends.tab_pending_count = Pending ({number})
 friends.tab_blocked = Blocked

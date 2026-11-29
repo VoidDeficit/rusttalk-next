@@ -270,6 +270,57 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Short tabs side by side as pills, the open one filled, as wide as their words
+/// (not across the row), for a header. Returns whether the open tab changed.
+pub fn pill_tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_XS;
+        for (choice, label) in choices {
+            let on = *value == *choice;
+            let c = colors(ui);
+            let font = FontId::new(TEXT_BODY, bold_family());
+            let text = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), c.strong);
+            let size = Vec2::new(text.size().x + 2.0 * SPACE_M, CONTROL_HEIGHT - 4.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            if response.clicked() && !on {
+                *value = *choice;
+                changed = true;
+            }
+            let hover = ui.ctx().animate_bool_with_time(
+                response.id.with("hover"),
+                response.hovered(),
+                HOVER_SECONDS,
+            );
+            let fill = if on {
+                c.selected
+            } else {
+                Color32::TRANSPARENT.lerp_to_gamma(c.hover, hover)
+            };
+            let color = if on {
+                c.strong
+            } else {
+                c.muted.lerp_to_gamma(c.strong, hover)
+            };
+            let painter = ui.painter();
+            painter.rect_filled(rect, RADIUS_ROW, fill);
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                *label,
+                font,
+                color,
+            );
+            focus_ring(ui, &response, RADIUS_ROW);
+            response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, *label));
+            response.on_hover_cursor(CursorIcon::PointingHand);
+        }
+    });
+    changed
+}
+
 /// Text tabs with the open one underlined in the accent, over a line across the width.
 /// Returns whether the open tab changed.
 pub fn tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) -> bool {

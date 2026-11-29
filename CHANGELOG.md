@@ -25,6 +25,7 @@ Unreleased under the new version and date.
 - Set a custom status with an emoji and a short text from the status menu. It can clear itself after 30 minutes, 1 or 4 hours or at midnight, and shows on your profile card, in the member list and in the bottom bar.
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 - A click on someone's tile in a call focuses it and another click lets go; Profile in their right-click menu opens their card, in full screen too.
+- The Friends page has its tabs beside its title, a search and a count, and an Active now column with the voice channels friends are in; a Quick switcher button sits above the DM list.
 - The quick switcher is a plain search box with one-line results, finds servers too, and narrows with @ (people), # (text channels), ! (voice channels) and * (servers); Settings are found by typing.
 - A voice channel's header floats over the call with the call's own buttons and shows while the pointer is on it; the show or hide chat button sits at the call's bottom left.
 - Put servers in folders: drop a server onto another, or use Move to folder in its menu. Click a folder to open or close it, and give it a name and colour in Folder settings. Folders are the same on all your devices.

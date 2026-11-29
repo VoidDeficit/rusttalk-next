@@ -1207,3 +1207,37 @@ fn two_enters_on_the_chat_button_toggle_the_chat() {
     );
     assert_eq!(home(&h).layout.members_shown(), members);
 }
+
+/// The Friends page lists friends with a search, and on a wide window shows the
+/// voice channels friends are talking in, with a button to join.
+#[test]
+fn friends_page_shows_who_is_active_now() {
+    use crate::friends::Act;
+    use rusttalk_core::client::FriendSignal;
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
+        {
+            let home = &mut h.state_mut().as_mut().unwrap().0;
+            home.friends.act(ANN, Act::Add, "Ann", 1);
+            home.friends
+                .receive(ANN, ([1; 32], 2, FriendSignal::Accept), "Ann", 3);
+            home.view = View::Direct(None);
+            // Someone else's room: the button joins it.
+            home.voice.call = None;
+        }
+        h.run_steps(4);
+        capture(&mut h, size, dark, "friends-active-now");
+        assert!(h.query_by_label(t!("friends.active_now")).is_some());
+        assert!(
+            h.query_by_label(&format!("📞 {}", t!("call.join_voice")))
+                .is_some()
+        );
+        assert!(
+            h.query_by_role_and_label(egui::Role::Button, t!("switcher.button"))
+                .is_some()
+        );
+        capture(&mut h, size, dark, "friends-active-now");
+    }
+}
