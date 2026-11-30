@@ -577,11 +577,17 @@ pub(super) async fn post(
     if pacing.tries > 0 {
         ctx.send(Update::SlowDown(url.clone(), channel, false));
     }
-    // The other person re-keyed the DM just now: take the new key and send once more,
-    // whatever this was (text, sticker, file or friend message).
+    // The other person re-keyed the DM just now: wait for the new key (they wrap it
+    // for us after a short random pause) and send once more, whatever this was
+    // (text, sticker, file or friend message).
     if let Some(peer) = peer
         && posted.as_ref().is_err_and(conflict)
     {
+        let scope = rusttalk_core::keys::Scope {
+            kind: rusttalk_core::keys::Kind::Channel,
+            id: channel,
+        };
+        super::dm_key(client, scope).await;
         posted = match client.sync().await {
             // The new key must be the pair's alone, as for the first try.
             Ok(()) if !client.dm_private(&channel, &peer) => {

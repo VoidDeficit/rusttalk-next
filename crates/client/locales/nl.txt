@@ -1498,7 +1498,6 @@ home.no_shared_server = Geen gedeelde server
 # Friends (#71): crates/client/src/home/friends.rs and home.rs
 friends.title = Vrienden
 friends.tab_all = Alle
-friends.not_sent = Dat is niet gelukt. Probeer het zo nog eens.
 friends.tab_pending = In afwachting
 friends.tab_pending_count = In afwachting ({number})
 friends.tab_blocked = Geblokkeerd

@@ -1498,7 +1498,6 @@ home.no_shared_server = Kein gemeinsamer Server
 # Friends (#71): crates/client/src/home/friends.rs and home.rs
 friends.title = Freunde
 friends.tab_all = Alle
-friends.not_sent = Das hat nicht geklappt. Versuch es gleich noch einmal.
 friends.tab_pending = Ausstehend
 friends.tab_pending_count = Ausstehend ({number})
 friends.tab_blocked = Blockiert
