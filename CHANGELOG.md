@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+## v0.13.0 - 2026-12-01
+
 - What's new and Updates in Settings no longer show their title twice.
 - A setting under Appearance leaves out (you) after your own name in member lists.
 - In full screen a right click on the call buttons opens their own menu (mic and sound pick their device there too), and the buttons stay 3 seconds before hiding.
