@@ -145,3 +145,19 @@ fn who_can_dm_setting_sorts_the_request() {
         }
     }
 }
+
+/// A DM in the list has the person's menu on a right click, as in a member list.
+#[test]
+fn a_dm_row_opens_the_persons_menu_on_a_right_click() {
+    let size = Vec2::new(1100., 700.);
+    let mut h = request(true, size);
+    h.get_by_label(t!("friends.accept")).click();
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("common.details")).is_none());
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Ann")
+        .find(|node| node.rect().right() <= layout::CHANNELS_WIDTH)
+        .expect("Ann's DM in the list")
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("common.details")).is_some());
+}

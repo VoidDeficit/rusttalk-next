@@ -715,6 +715,14 @@ impl Home {
         picks.iter().find(online).or(picks.first()).copied()
     }
 
+    /// The server a person menu acts on: one you share with them, online first.
+    /// Not `dm_server`, which may pick a server they left that still holds a copy.
+    fn menu_server(&self, peer: &Id) -> Option<usize> {
+        let shared = self.shared(peer);
+        let online = |index: &&usize| self.servers[**index].status == Status::Online;
+        shared.iter().find(online).or(shared.first()).copied()
+    }
+
     fn peer_name(&self, peer: &Id) -> String {
         match self.dm_server(peer) {
             Some(index) => self.servers[index].member_name(peer),
@@ -3288,6 +3296,20 @@ fn dm_row(ui: &mut Ui, home: &mut Home, peer: &Id, request: bool) {
     if row.clicked() {
         home.view = View::Direct(Some(*peer));
         home.layout.list = false;
+    }
+    // A right click: their menu, as in a member list, from a server you share.
+    let Some(index) = home.menu_server(peer) else {
+        return;
+    };
+    let target = person::Person {
+        moderate: false,
+        ..person::Person::of(home, &home.servers[index], *peer)
+    };
+    // Keyed by person and server, so an open menu can't move to whoever takes this row.
+    let id = person::popup_id(&row, &target);
+    if let Some(Some(pick)) = ui::context_menu_with_id(&row, id, |m| target.menu(m)) {
+        let now = ui.input(|input| input.time);
+        person::apply(home, index, *peer, pick, now);
     }
 }
 
@@ -6339,7 +6361,7 @@ fn pane_title_with(
 /// anywhere else, and a profile button doing the same.
 fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)> {
     let name = home.peer_name(&peer);
-    let index = (home.dm_server(&peer)).filter(|i| home.servers[*i].member(&peer).is_some());
+    let index = home.menu_server(&peer);
     let mut pick = None;
     Panel::top("chat-title")
         .frame(Frame::new().inner_margin(Margin {
@@ -6357,7 +6379,11 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                     return;
                 };
                 let server = &home.servers[index];
-                let target = person::Person::of(home, server, peer);
+                // The server is picked behind the scenes: no Kick or Ban here.
+                let target = person::Person {
+                    moderate: false,
+                    ..person::Person::of(home, server, peer)
+                };
                 let row = ui.scope_builder(UiBuilder::new().sense(Sense::CLICK), |ui| {
                     face(ui, &server.dir, &peer, &name, 24.0, true);
                     ui.label(ui::title(&name));
