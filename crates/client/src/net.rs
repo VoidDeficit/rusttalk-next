@@ -2515,8 +2515,9 @@ async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) 
 
 /// The newest message from someone else in every channel and DM, so what came in
 /// while away shows as unread. In a DM my own newest message counts too, for the order.
-// shortcut: one request per channel on each (re)connect; the newest record may be an
-// edit, which then also counts as new.
+// shortcut: one request per channel on each (re)connect; in a channel the newest record
+// may be an edit, which then also counts as new. In a DM a hidden newest record (an
+// edit, poke, ...) skips the DM until its messages load.
 async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
     let Some(dir) = &state.last else {
         return;
@@ -2552,7 +2553,13 @@ async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State)
                     && (record.backfilled
                         || !(mine || record.person == peer)
                         || !(client.open_message(&channel, record).await).is_ok_and(|body| {
-                            body.key_link.is_none() && !body.poke && body.voice_request.is_none()
+                            // As `Msg::moves_dm`: only a message shown in the chat.
+                            body.key_link.is_none()
+                                && body.edit_of.is_none()
+                                && !body.poke
+                                && body.voice_request.is_none()
+                                && (body.poll.as_ref())
+                                    .is_none_or(|part| matches!(part, PollPart::Open(_)))
                         }))
                 {
                     continue;

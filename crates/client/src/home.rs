@@ -1079,8 +1079,8 @@ impl Home {
         let me = *self.identity.certificate.person_id();
         if let Some(peer) = self.dm_peer(index, &channel) {
             self.wrote_to(peer, &msg);
-            // My own messages, from any device, move the DM up too.
-            if msg.person == me && msg.edit_of.is_none() {
+            // Shown messages move the DM up, mine from any device too.
+            if msg.moves_dm() {
                 let address = self.servers[index].address.clone();
                 self.notify.touched(&address, channel, msg.at);
             }
@@ -1738,11 +1738,10 @@ impl Home {
             }
             Update::Latest(address, found) => {
                 for (channel, at, mine) in found {
-                    if mine {
-                        self.notify.touched(&address, channel, at);
-                    } else {
+                    if !mine {
                         self.notify.arrived(&address, channel, at, false);
                     }
+                    self.notify.touched(&address, channel, at);
                 }
             }
             Update::Deleted(address, channel, id) => {
@@ -3234,11 +3233,12 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     }
 }
 
-/// Keep last frame's order while a button is held: rows are clicked on release by
-/// position, so a message arriving mid-click would otherwise open another DM.
+/// Keep last frame's order while a button is held and on the frame it is let go,
+/// when the click lands: rows are clicked by position, so a message arriving
+/// mid-click would otherwise open another DM.
 fn hold_order(ui: &Ui, salt: &str, peers: &mut [Id]) {
-    let id = egui::Id::new(salt);
-    if ui.input(|i| i.pointer.any_down()) {
+    let id = UiId::unique(salt);
+    if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         if let Some(previous) = ui.data(|d| d.get_temp::<Vec<Id>>(id)) {
             keep_order(&previous, peers);
         }

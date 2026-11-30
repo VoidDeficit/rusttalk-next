@@ -191,7 +191,7 @@ impl Home {
         (shown, requests)
     }
 
-    /// When the DM last had a message, from either of us, on any server.
+    /// When the DM last had a shown message, from either of us, on any server.
     fn dm_activity(&self, peer: &Id) -> i64 {
         let seen = (self.replicas(peer).into_iter())
             .filter_map(|(index, channel)| {
@@ -200,7 +200,9 @@ impl Home {
             })
             .map(|activity| activity.any);
         let loaded = (self.threads.get(peer).into_iter())
-            .flat_map(|thread| thread.chat.messages.iter().map(|msg| msg.at));
+            .flat_map(|thread| thread.chat.messages.iter())
+            .filter(|msg| msg.moves_dm())
+            .map(|msg| msg.at);
         seen.chain(loaded).max().unwrap_or(0)
     }
 
