@@ -105,8 +105,10 @@ pub fn layout(servers: &[&str], order: &[String], folders: &[Folder]) -> Vec<Ent
 }
 
 /// The settings for this rail: the order and the folders. A folder keeps servers this
-/// device doesn't have, so a device that hasn't synced every server yet loses none.
-pub fn save(entries: &[Entry], servers: &[&str]) -> (Vec<String>, Vec<Folder>) {
+/// device doesn't have, so a device that hasn't synced every server yet loses none. For
+/// the same reason the `saved` folders with none of this device's servers, which it
+/// doesn't show, stay as they are.
+pub fn save(entries: &[Entry], servers: &[&str], saved: &[Folder]) -> (Vec<String>, Vec<Folder>) {
     let (mut order, mut folders) = (Vec::new(), Vec::new());
     for entry in entries {
         match entry {
@@ -127,6 +129,12 @@ pub fn save(entries: &[Entry], servers: &[&str]) -> (Vec<String>, Vec<Folder>) {
             }
         }
     }
+    let unseen = (saved.iter().take(MAX_FOLDERS)).filter(|folder| {
+        let known = |address: &String| servers.contains(&address.as_str());
+        !folder.servers.iter().take(MAX_SAVED).any(known)
+    });
+    let room = MAX_FOLDERS.saturating_sub(folders.len());
+    folders.extend(unseen.take(room).cloned());
     (order, folders)
 }
 
@@ -379,7 +387,7 @@ mod tests {
         let mut kept = folder("f", &[1, 4]);
         kept.servers.push("https://elsewhere/".into());
         let rail = layout(&SERVERS, &order, &[kept]);
-        let (order, folders) = save(&rail, &SERVERS);
+        let (order, folders) = save(&rail, &SERVERS, &[]);
         assert_eq!(
             order,
             [
@@ -429,8 +437,27 @@ mod tests {
         let rail = apply(&rail, &Item::Server(3), &Place::Before(None));
         let rail = apply(&rail, &Item::Server(2), &Place::Before(None));
         assert_eq!(shape(&rail), "b g[ae] f[] d c");
-        let (_, folders) = save(&rail, &SERVERS);
+        let (_, folders) = save(&rail, &SERVERS, &[folder("f", &[1, 2])]);
         assert_eq!(folders.len(), 1);
+    }
+
+    #[test]
+    fn folders_of_servers_this_device_lacks_survive_a_save() {
+        let elsewhere = Folder {
+            id: "w".into(),
+            servers: vec!["https://x/".into(), "https://y/".into()],
+            ..Folder::default()
+        };
+        let saved = [folder("f", &[1, 2]), elsewhere.clone()];
+        let rail = layout(&SERVERS, &[], &saved);
+        assert_eq!(shape(&rail), "a f[bc] d e");
+        let rail = apply(&rail, &Item::Server(4), &Place::Before(None));
+        let (_, folders) = save(&rail, &SERVERS, &saved);
+        assert_eq!(folders, [saved[0].clone(), elsewhere.clone()]);
+        // Removing a folder of known servers still removes it.
+        let rail = ungroup(&rail, "f");
+        let (_, folders) = save(&rail, &SERVERS, &saved);
+        assert_eq!(folders, [elsewhere]);
     }
 
     #[test]

@@ -35,8 +35,8 @@ impl Home {
 
     /// Show the rail like this here and on the other devices.
     pub(super) fn save_rail(&mut self, entries: &[Entry]) {
-        let (order, folders) = rail::save(entries, &self.addresses());
         let mut settings = self.voice.audio.settings();
+        let (order, folders) = rail::save(entries, &self.addresses(), &settings.server_folders);
         if settings.server_order == order && settings.server_folders == folders {
             return;
         }
