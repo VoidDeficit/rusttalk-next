@@ -624,3 +624,19 @@ fn the_whole_call_goes_full_screen() {
         }
     }
 }
+
+/// The member list says "(you)" after your own name unless that setting is off.
+#[test]
+fn you_after_your_name_can_be_left_out() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    let you = t!("home.name_you", name = "Me");
+    assert!(h.query_all_by_label(&you).next().is_some());
+    let audio = h.state().as_ref().unwrap().0.voice.audio.clone();
+    let mut settings = audio.settings();
+    settings.show_you = false;
+    audio.set_settings(settings);
+    h.run_steps(3);
+    assert!(h.query_all_by_label(&you).next().is_none());
+}

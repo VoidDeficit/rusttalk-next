@@ -107,6 +107,8 @@ pub struct Settings {
     /// Suggest fixes during a call when the microphone is noisy or too loud;
     /// "Don't ask again" turns it off. This device only.
     pub mic_hint: bool,
+    /// "(you)" after this person's own name in member lists.
+    pub show_you: bool,
     /// Camera name; `None` uses the first camera.
     pub camera: Option<String>,
     pub camera_height: u32,
@@ -229,6 +231,7 @@ impl Default for Settings {
             ai_noise: false,
             noise_strength: 24,
             mic_hint: true,
+            show_you: true,
             camera: None,
             camera_height: 720,
             camera_fps: 30,
