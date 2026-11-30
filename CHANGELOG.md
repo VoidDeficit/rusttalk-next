@@ -14,6 +14,7 @@ Unreleased under the new version and date.
 - What's new and Updates in Settings no longer show their title twice.
 - A setting under Appearance leaves out (you) after your own name in member lists.
 - In full screen a right click on the call buttons opens their own menu (mic and sound pick their device there too), and the buttons stay 3 seconds before hiding.
+- With the chat under a call on a wide window, the member list sits under the call beside the chat, so the call gets the whole width.
 - Server settings > Statistics shows owners and admins who is connected, sign-ins, messages, traffic, storage, uptime and memory, refreshed every 2 seconds. Only counts and sizes, no content.
 - Server statistics also show who is in voice, audio and video streams, and traffic split into voice and video and the rest.
 - Server statistics have history charts of traffic and people for the last 5 minutes, hour, 6 hours or 24 hours.

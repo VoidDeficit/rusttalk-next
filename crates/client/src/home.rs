@@ -962,6 +962,26 @@ impl Home {
         }
     }
 
+    /// On a wide window, a voice channel showing its call above its chat lists its
+    /// members under the call, beside the chat, so the call gets the full width.
+    fn members_under_call(&self) -> bool {
+        let View::Server(index) = self.view else {
+            return false;
+        };
+        let server = &self.servers[index];
+        let Some(channel) = server.open.filter(|channel| server.is_voice(channel)) else {
+            return false;
+        };
+        let occupied = self.voice.in_call(server, &channel)
+            || (server.voice.get(&channel)).is_some_and(|peers| !peers.is_empty());
+        let split = self.layout.call_split();
+        !self.layout.phone
+            && occupied
+            && !split.side_by_side
+            && !split.chat_hidden
+            && !split.stage_hidden
+    }
+
     /// The server whose member list can show beside what is open.
     fn member_server(&self) -> Option<usize> {
         match self.view {
@@ -2523,7 +2543,7 @@ pub fn show(
             .show(ui, |ui| back = back_button(ui).clicked());
     }
     let mut members = None;
-    if let Some(index) = member_server {
+    if let Some(index) = member_server.filter(|_| !home.members_under_call()) {
         // Toggled from the channel header; the panel only slides.
         let mut shown = home.layout.members_shown();
         members = Panel::right("members")
@@ -2537,6 +2557,8 @@ pub fn show(
             .show_collapsible(ui, &mut shown, |ui| member_list(ui, home, index))
             .map(|panel| panel.response.rect);
     }
+    // The member list's edge when it sits under the call (`voice_pane`).
+    let mut members_dragging = false;
     if covered {
         CentralPanel::default()
             .frame(Frame::new().fill(colors.main))
@@ -2561,7 +2583,7 @@ pub fn show(
                     crate::admin::lockdown_banner(ui, home, index);
                     match home.servers[index].open {
                         Some(channel) if home.servers[index].is_voice(&channel) => {
-                            voice_pane(ui, home, index, channel)
+                            members_dragging = voice_pane(ui, home, index, channel)
                         }
                         Some(channel) => chat_pane(ui, home, index, channel),
                         None if home.servers[index].events_open
@@ -2631,7 +2653,7 @@ pub fn show(
             layout::MEMBERS_RANGE,
         );
     }
-    if !dragging && !home.layout.split_dragging {
+    if !dragging && !members_dragging && !home.layout.split_dragging {
         home.layout.save(&home.voice.audio);
     }
     call::phone_self_view(ui.ctx(), home);
@@ -4705,7 +4727,8 @@ fn time(at: i64) -> String {
 }
 
 /// A voice channel shares its chat pane with the stage only while someone is in voice.
-fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
+/// Returns whether the member list's edge under the call is being dragged.
+fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
     let server = &home.servers[index];
     let joined = home.voice.in_call(server, &channel);
     let occupied = joined
@@ -4767,13 +4790,40 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
         let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
         call::stage(&mut ui, home, index, channel);
     }
-    if let Some(rect) = chat {
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
-        chat_pane(&mut ui, home, index, channel);
+    let mut members_dragging = false;
+    if let Some(mut rect) = chat {
+        // The member list under the call, beside the chat (`members_under_call`).
+        let list = (home.members_under_call() && home.layout.members_shown()).then(|| {
+            let width = home.layout.members.min(rect.width() * 0.4);
+            let list = Rect::from_min_max(egui::pos2(rect.right() - width, rect.top()), rect.max);
+            rect.max.x = list.left() - ui::SPACE_S;
+            list
+        });
+        let mut chat_ui = ui.new_child(UiBuilder::new().id_salt("call chat").max_rect(rect));
+        chat_pane(&mut chat_ui, home, index, channel);
+        // After the chat, so nothing of it lies over the list and takes its clicks.
+        if let Some(list) = list {
+            ui.painter()
+                .rect_filled(list, ui::RADIUS, ui::colors(ui).side);
+            let builder = UiBuilder::new().id_salt("members under call");
+            let mut list_ui = ui.new_child(builder.max_rect(list.shrink(ui::SPACE_XS)));
+            member_list(&mut list_ui, home, index);
+            // Resizable like the list beside the chat; after it, so it wins the pointer.
+            members_dragging = layout::resize_edge(
+                ui,
+                t!("home.resize_members"),
+                list,
+                false,
+                &mut home.layout.members,
+                layout::MEMBERS_WIDTH,
+                layout::MEMBERS_RANGE,
+            );
+        }
     }
     home.layout.split_dragging = divider
         .is_some_and(|divider| layout::split_divider(ui, divider, area, &mut home.layout.split));
     ui.allocate_rect(area, Sense::hover());
+    members_dragging
 }
 
 /// The call view covering the window, with the call's buttons floating over its
