@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::server::{Call, CallState, Peer, Stats};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 type Screen = (Home, crate::update::Updater, crate::keystore::Keystore);
 
@@ -853,4 +856,69 @@ fn a_big_call_caps_the_voice_panel_pictures() {
         !h.query_all_by_role_and_label(egui::Role::Button, unknown)
             .any(|node| in_panel(node.rect()))
     );
+}
+
+/// The share dialog: windows and screens in tabs of pictures, the stream's settings
+/// behind the gear, and Share starts the picked one with them.
+#[test]
+fn share_dialog_picks_from_pictures() {
+    use crate::call::{Sharing, share_picker};
+    use crate::screen::{Kind, Target};
+    // Made-up entries, so the test runs everywhere and never shows this computer's windows.
+    let targets: Vec<_> = [
+        ("Screen 1", Kind::Monitor),
+        ("Screen 2", Kind::Monitor),
+        ("Notes", Kind::Window),
+        ("Browser", Kind::Window),
+        ("Paint", Kind::Window),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Target::for_tests(name, kind))
+    .collect();
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        for size in [Vec2::new(390.0, 844.0), Vec2::new(1100.0, 700.0)] {
+            let mut h = in_call(dark, size, data.path());
+            share_picker::open_with(
+                &mut h.state_mut().as_mut().unwrap().0.voice,
+                targets.clone(),
+            );
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::RadioButton, "Notes")
+                .click();
+            h.run_steps(2);
+            capture(&mut h, size, dark, "share-picker");
+            h.get_by_label(t!("call.stream_settings")).click();
+            h.run_steps(3);
+            capture(&mut h, size, dark, "share-picker-gear");
+            h.get_by_label(t!("call.mode_gaming")).click();
+            h.run_steps(3);
+            h.get_by_label(&format!("🖥  {}", t!("call.screens")))
+                .click();
+            h.run_steps(2);
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Screen 2")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Browser")
+                    .is_none()
+            );
+            // Notes is picked but not on this tab, so Share waits for a screen.
+            assert!(
+                h.get_by_label(t!("call.share"))
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            h.get_by_label(&format!("🗗  {}", t!("call.windows")))
+                .click();
+            h.run_steps(2);
+            h.get_by_label(t!("call.share")).click();
+            h.run_steps(3);
+            let voice = &home(&h).voice;
+            assert!(voice.sharing == Sharing::Starting, "sharing started");
+            let s = voice.audio.settings();
+            assert_eq!((s.screen_height, s.screen_fps), (Some(1440), 60));
+        }
+    }
 }

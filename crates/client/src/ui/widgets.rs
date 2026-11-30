@@ -1144,7 +1144,18 @@ pub fn dialog<R>(
     title: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    touch_dialog(ctx, id, title, super::TOUCH, add)
+    touch_dialog(ctx, id, title, super::TOUCH, DIALOG_WIDTH, add)
+}
+
+/// `dialog` up to `width` wide, for a grid of pictures. Narrower windows get less.
+pub fn dialog_wide<R>(
+    ctx: &Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    touch_dialog(ctx, id, title, super::TOUCH, width, add)
 }
 
 /// `dialog`, as on a touch screen or not.
@@ -1153,6 +1164,7 @@ fn touch_dialog<R>(
     id: &str,
     title: &str,
     touch: bool,
+    width: f32,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
     let id = Id::unique(("dialog", id));
@@ -1171,7 +1183,7 @@ fn touch_dialog<R>(
     let margin = 2.0 * (SPACE_L + f32::from(DIALOG_PADDING));
     let room = ctx.content_rect().size() - Vec2::splat(margin);
     let modal = Modal::new(id).frame(dialog_frame(ctx)).show(ctx, |ui| {
-        ui.set_width(DIALOG_WIDTH.min(room.x));
+        ui.set_width(width.min(room.x));
         // The area offers last frame's size; offer the whole window instead, so the
         // body below can grow when its content does (a tab switch, say).
         ui.set_max_height(room.y.max(SPACE_XL * 4.0));
@@ -1666,7 +1678,7 @@ mod tests {
     /// A dialog taller than a short window: many lines, then its button.
     fn tall(size: Vec2, dark: bool, touch: bool) -> Harness<'static, bool> {
         harness(size, dark, false, move |ctx, saved| {
-            touch_dialog(ctx, "tall", "Tall", touch, |ui| {
+            touch_dialog(ctx, "tall", "Tall", touch, DIALOG_WIDTH, |ui| {
                 for line in 0..30 {
                     ui.label(format!("Line {line}"));
                 }
@@ -1678,7 +1690,7 @@ mod tests {
     /// A small confirmation, like Sign out.
     fn short(size: Vec2, dark: bool, touch: bool) -> Harness<'static, ()> {
         harness(size, dark, (), move |ctx, ()| {
-            touch_dialog(ctx, "short", "Sign out?", touch, |ui| {
+            touch_dialog(ctx, "short", "Sign out?", touch, DIALOG_WIDTH, |ui| {
                 ui.label("You'll need your recovery words to sign in again.");
                 footer(ui, |ui| {
                     danger(ui, "Sign out");
