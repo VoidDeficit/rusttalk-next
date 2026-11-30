@@ -3013,7 +3013,7 @@ fn bottom_panel(ui: &mut Ui, home: &mut Home, updates: &mut crate::update::Updat
             .show(ui, |ui| updates.button(ui));
     }
     call::call_bar(ui, home, short);
-    user_bar::show(ui, home, updates.available());
+    user_bar::show(ui, home, updates.available(), short);
 }
 
 fn sidebar(ui: &mut Ui, home: &mut Home) {

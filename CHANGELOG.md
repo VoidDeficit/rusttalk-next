@@ -11,7 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
-- Your picture at the bottom left no longer lights up while you talk; the voice panel's pictures show who is talking.
+- Your picture at the bottom left no longer lights up while you talk; the voice panel's pictures show who is talking. On a phone held sideways, where the panel has no room for pictures, it still does.
 - Server settings > Statistics shows owners and admins who is connected, sign-ins, messages, traffic, storage, uptime and memory, refreshed every 2 seconds. Only counts and sizes, no content.
 - Server statistics also show who is in voice, audio and video streams, and traffic split into voice and video and the rest.
 - Server statistics have history charts of traffic and people for the last 5 minutes, hour, 6 hours or 24 hours.

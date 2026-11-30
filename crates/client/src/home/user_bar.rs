@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use rusttalk_core::presence::{Presence, Status as Choice};
 
-use super::{Directory, Home, Tab, View, face, presence_color};
+use super::{Directory, Home, Tab, View, face_speaking, presence_color};
 use crate::{
     call::call_server,
     net::Command,
@@ -57,7 +57,7 @@ fn deafen_tip(deafened: bool) -> &'static str {
     }
 }
 
-pub(super) fn show(ui: &mut Ui, home: &mut Home, update_available: bool) {
+pub(super) fn show(ui: &mut Ui, home: &mut Home, update_available: bool, short: bool) {
     let status = home.status.unwrap_or(Choice::Online);
     let mut picked = None;
     ui::right_row(ui, BAR_HEIGHT, |ui| {
@@ -79,7 +79,7 @@ pub(super) fn show(ui: &mut Ui, home: &mut Home, update_available: bool) {
             sound_buttons(ui, home);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let me = identity(ui, home, home.shown_status());
+            let me = identity(ui, home, home.shown_status(), short);
             ui::menu_wide(&me, |m| picked = status_picker(m, status));
         });
     });
@@ -89,7 +89,9 @@ pub(super) fn show(ui: &mut Ui, home: &mut Home, update_available: bool) {
 }
 
 /// Picture with the status dot, name on the open server and the status under it.
-fn identity(ui: &mut Ui, home: &Home, status: Choice) -> eframe::egui::Response {
+/// In a `short` sidebar the voice panel has no pictures, so the picture here lights up
+/// while you talk.
+fn identity(ui: &mut Ui, home: &Home, status: Choice, short: bool) -> eframe::egui::Response {
     let me = home.identity.certificate.person_id();
     let open = match home.view {
         View::Server(index) => home.servers.get(index),
@@ -113,8 +115,9 @@ fn identity(ui: &mut Ui, home: &Home, status: Choice) -> eframe::egui::Response 
         &t!("status.button", name = name, status = label),
         |ui| {
             ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-            // No speaking outline here: the voice panel's pictures show who talks.
-            let avatar = face(ui, dir, me, &name, AVATAR_SIZE, false);
+            // Elsewhere the voice panel's pictures show who talks.
+            let speaking = short && home.voice.local_speaking(&home.servers);
+            let avatar = face_speaking(ui, dir, me, &name, AVATAR_SIZE, false, speaking);
             ui::presence_dot(ui, avatar.rect, 5.0, color, c.side, status == Choice::Dnd);
             let width = ui.available_width().max(0.0);
             let [name, status] = [ui::bold(&name), ui::caption(label)].map(|text| {

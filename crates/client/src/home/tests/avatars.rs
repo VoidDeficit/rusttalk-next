@@ -389,11 +389,13 @@ fn canonical_local_speaking_state_covers_voice_modes_and_call_transitions() {
 }
 
 #[test]
-fn bottom_left_avatar_stays_plain_while_speaking_in_both_themes() {
+fn bottom_left_avatar_lights_up_only_in_a_short_sidebar_in_both_themes() {
     let sizes = [
         Vec2::new(390.0, 844.0),
         Vec2::new(820.0, 1180.0),
         Vec2::new(1100.0, 700.0),
+        // A phone held sideways: the voice panel is short and has no pictures.
+        Vec2::new(844.0, 390.0),
     ];
     for (dark, size) in [true, false]
         .into_iter()
@@ -447,12 +449,15 @@ fn bottom_left_avatar_stays_plain_while_speaking_in_both_themes() {
             "silent bottom-left avatar must not paint a speaking outline (dark={dark})"
         );
 
-        // Talking lights up the voice panel's picture, not this one.
+        // Talking lights up the voice panel's picture, not this one, unless the
+        // panel is too short for pictures.
         home_mut(&mut h).voice.audio.set_talked_for_test(true);
         h.run_steps(2);
-        assert!(
-            find_speaking_ring(&h, success).is_none(),
-            "the bottom-left avatar never paints a speaking outline (dark={dark})"
+        let short = size.y < 480.0;
+        assert_eq!(
+            find_speaking_ring(&h, success).is_some(),
+            short,
+            "the bottom-left avatar's speaking outline at {size:?} (dark={dark})"
         );
 
         // Hit target stays identical across speaking transitions.
