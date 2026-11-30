@@ -149,6 +149,7 @@ fn quick_switcher_opens_people_channels_and_servers() {
         h.run_steps(3);
         let camp = (h.state().servers.iter()).position(|s| s.name() == "Camp");
         assert!(h.state().view == View::Server(camp.unwrap()));
+        assert!(h.state().layout.list);
 
         // Settings aren't listed in an empty box, but typing finds them.
         open(&mut h);

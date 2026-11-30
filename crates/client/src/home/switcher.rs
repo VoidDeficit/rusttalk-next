@@ -606,7 +606,8 @@ fn go(home: &mut Home, target: &Target, now: f64) {
         Target::Server(address) => {
             if let Some(index) = home.index(address) {
                 home.view = View::Server(index);
-                home.layout.list = false;
+                // On a phone: its channel list, as tapping the server does.
+                home.layout.list = true;
             }
         }
         Target::Setting(tab, _) => home.settings = Some(*tab),
