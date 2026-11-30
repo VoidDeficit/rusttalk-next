@@ -640,11 +640,18 @@ fn message_author_name_and_picture_open_the_same_profile() {
             let mut h = demo_window(size, dark);
             home_mut(&mut h).layout.list = false;
             h.run_steps(4);
+            // The chat only: the voice panel in the sidebar has small pictures too.
+            let home = home_mut(&mut h);
+            let sidebar = if home.layout.phone {
+                0.0
+            } else {
+                RAIL_WIDTH + home.layout.channels
+            };
             let authors = |h: &Harness<'static, Option<Screen>>| {
                 let mut hits = h
                     .query_all_by_role_and_label(egui::Role::Button, "Ann")
                     .map(|n| n.rect())
-                    .filter(|rect| rect.width() <= MESSAGE_AVATAR + 1.0)
+                    .filter(|rect| rect.width() <= MESSAGE_AVATAR + 1.0 && rect.left() >= sidebar)
                     .collect::<Vec<_>>();
                 hits.sort_by(|a, b| a.left().total_cmp(&b.left()));
                 hits
