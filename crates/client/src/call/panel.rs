@@ -420,8 +420,12 @@ fn people(
     ui.add_space(SPACE_XS);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(SPACE_XS);
-        for peer in peers.iter().take(MAX_PEOPLE) {
-            let name = server.member_name(&peer.person);
+        // Yours first, so the cap never hides it behind the count.
+        let me = server.dir.me;
+        let mine = peers.iter().filter(|peer| peer.person == me);
+        let others = peers.iter().filter(|peer| peer.person != me);
+        for peer in mine.chain(others).take(MAX_PEOPLE) {
+            let name = peer.name(server);
             let speaking = voice.speaking(server, channel, &peer.person);
             let face = crate::home::face_speaking(
                 ui,
@@ -431,15 +435,26 @@ fn people(
                 PERSON_SIZE,
                 false,
                 speaking,
-            );
-            let face = (face.interact(Sense::click()))
-                .on_hover_text(&name)
-                .on_hover_cursor(CursorIcon::PointingHand);
-            face.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            )
+            .on_hover_text(&name);
+            // Unidentified devices share one placeholder id: nothing to show or pick.
             if peer.unknown {
+                face.widget_info(|| WidgetInfo::labeled(Role::Image, true, &name));
                 continue;
             }
-            let target = Person::with(friends, voice, server, peer.person);
+            let face = face
+                .interact(Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            face.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            // Everyone here is in your call: skip `Person::with`'s voice room search.
+            let target = Person {
+                server,
+                person: peer.person,
+                relation: friends.relation(&peer.person),
+                can_ask: false,
+                audio: Some(&voice.audio),
+                video: None,
+            };
             if let Some(pick) = person::interact(ui, &face, &target, false) {
                 picked = Some((peer.person, pick));
             }

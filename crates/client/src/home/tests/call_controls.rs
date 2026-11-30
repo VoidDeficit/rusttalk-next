@@ -671,10 +671,30 @@ fn a_big_call_caps_the_voice_panel_pictures() {
             extra.unknown = true;
             peers.push(extra);
         }
+        // You joined last: your picture still comes first, never behind the count.
+        let me = peers.remove(0);
+        peers.push(me);
     }
     h.run_steps(3);
     assert!(
         h.query_by_label("+4").is_some(),
         "20 people: 16 pictures and +4"
+    );
+    let sidebar = RAIL_WIDTH + home(&h).layout.channels;
+    let in_panel = |rect: egui::Rect| rect.right() <= sidebar && rect.width() < 30.0;
+    assert!(
+        h.query_all_by_role_and_label(egui::Role::Button, "Me")
+            .any(|node| in_panel(node.rect())),
+        "your own picture is shown"
+    );
+    // Unidentified devices are labelled as such and can't be clicked.
+    let unknown = t!("server.unknown_device");
+    assert!(
+        h.query_all_by_role_and_label(egui::Role::Image, unknown)
+            .any(|node| in_panel(node.rect()))
+    );
+    assert!(
+        !h.query_all_by_role_and_label(egui::Role::Button, unknown)
+            .any(|node| in_panel(node.rect()))
     );
 }
