@@ -22,6 +22,21 @@ pub(super) fn arrange(servers: &[&Url], saved: &[String]) -> Vec<usize> {
     order
 }
 
+/// The order to save once this device shows its servers as `shown`. Servers this device
+/// doesn't know (joined on another one) keep their saved places; the slots of the known
+/// ones take `shown` in turn, and known servers not saved yet go last.
+pub(super) fn merged(saved: &[String], shown: &[String]) -> Vec<String> {
+    let mut next = shown.iter();
+    let mut order: Vec<String> = (saved.iter().take(MAX_SAVED))
+        .filter_map(|address| match shown.contains(address) {
+            true => next.next().cloned(),
+            false => Some(address.clone()),
+        })
+        .collect();
+    order.extend(next.cloned());
+    order
+}
+
 /// `order` with the server at `from` put in `slot`, counted without it.
 pub(super) fn moved(order: &[usize], from: usize, slot: usize) -> Vec<usize> {
     let mut order: Vec<usize> = order.iter().copied().filter(|i| *i != from).collect();
@@ -37,10 +52,11 @@ impl Home {
 
     /// Show the servers in this order here and on the other devices.
     pub(super) fn set_rail_order(&mut self, order: &[usize]) {
-        let saved: Vec<String> = (order.iter())
+        let shown: Vec<String> = (order.iter())
             .map(|index| self.servers[*index].address.to_string())
             .collect();
         let mut settings = self.voice.audio.settings();
+        let saved = merged(&settings.server_order, &shown);
         if settings.server_order == saved {
             return;
         }
@@ -106,13 +122,17 @@ pub(super) fn drag(ui: &Ui, home: &mut Home, buttons: &[(usize, Response)]) {
         .map(|(_, b)| b.rect)
         .collect();
     let pointer = ui.ctx().pointer_interact_pos();
+    // Let go outside the rail, as over the chat, nothing moves.
+    let inside = pointer.is_some_and(|at| ui.clip_rect().contains(at));
     let slot = pointer.map_or(0, |at| {
         others.iter().filter(|r| r.center().y < at.y).count()
     });
     if button.drag_stopped() {
         ui.data_mut(|data| data.remove::<Url>(drag_id()));
-        let order: Vec<usize> = buttons.iter().map(|(index, _)| *index).collect();
-        home.set_rail_order(&moved(&order, *dragged, slot));
+        if inside {
+            let order: Vec<usize> = buttons.iter().map(|(index, _)| *index).collect();
+            home.set_rail_order(&moved(&order, *dragged, slot));
+        }
         return;
     }
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -121,7 +141,7 @@ pub(super) fn drag(ui: &Ui, home: &mut Home, buttons: &[(usize, Response)]) {
         0 => others.first().map(|r| r.top() - 2.0),
         n => others.get(n - 1).map(|r| r.bottom() + 2.0),
     };
-    if let Some(y) = y {
+    if let Some(y) = y.filter(|_| inside) {
         ui.painter()
             .hline(button.rect.x_range(), y, Stroke::new(3.0, accent));
     }
@@ -172,5 +192,31 @@ mod tests {
         assert_eq!(moved(&[0, 1, 2, 3], 3, 0), [3, 0, 1, 2]);
         assert_eq!(moved(&[0, 1, 2, 3], 0, 2), [1, 2, 0, 3]);
         assert_eq!(moved(&[0, 1, 2, 3], 1, 9), [0, 2, 3, 1]);
+    }
+
+    /// One device knows A, X and B; another only A and B and moves B first. X keeps
+    /// its saved place instead of dropping out of the order.
+    #[test]
+    fn a_device_keeps_the_places_of_servers_it_doesnt_know() {
+        let (a, x, b) = (url("a"), url("x"), url("b"));
+        let saved = [a.to_string(), x.to_string(), b.to_string()];
+        // The second device.
+        let servers = [&a, &b];
+        let order = arrange(&servers, &saved);
+        assert_eq!(order, [0, 1]);
+        let shown: Vec<String> = (moved(&order, 1, 0).iter())
+            .map(|index| servers[*index].to_string())
+            .collect();
+        let saved = merged(&saved, &shown);
+        assert_eq!(saved, [b.to_string(), x.to_string(), a.to_string()]);
+        // The first device shows it with X still in its slot.
+        assert_eq!(arrange(&[&a, &x, &b], &saved), [2, 1, 0]);
+        // A server not saved yet goes last.
+        let c = url("c");
+        let shown = [c.to_string(), a.to_string(), b.to_string()];
+        assert_eq!(
+            merged(&saved, &shown),
+            [c.to_string(), x.to_string(), a.to_string(), b.to_string()]
+        );
     }
 }

@@ -128,3 +128,36 @@ fn a_server_moves_up_and_down_from_its_menu() {
     home.step_server(1, false);
     assert_eq!(home.rail_order(), [2, 0, 1]);
 }
+
+#[test]
+fn a_server_let_go_over_the_chat_stays_put() {
+    let home = three_servers();
+    let first = home.servers[0].name().to_owned();
+    let mut h = rail(home, true, Vec2::new(1100., 700.));
+    let from = h
+        .get_by_role_and_label(Role::Button, "Lake")
+        .rect()
+        .center();
+    let to = h.get_by_role_and_label(Role::Button, &first).rect().top();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.event(button(from, true));
+    h.run_steps(2);
+    // Up to the first server's height, but out over the chat.
+    for step in 1..=6 {
+        let t = step as f32 / 6.0;
+        let at = egui::pos2(from.x + 500.0 * t, from.y + (to + 4.0 - from.y) * t);
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+    }
+    h.event(button(egui::pos2(from.x + 500.0, to + 4.0), false));
+    h.run_steps(3);
+    let names = [first.as_str(), "Camp", "Lake"];
+    assert_eq!(shown(&h, &names), names);
+    assert!(h.state().voice.audio.snapshot().server_order.is_empty());
+}
