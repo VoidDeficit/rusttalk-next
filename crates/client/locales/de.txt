@@ -2283,6 +2283,7 @@ chat.today = Heute
 chat.yesterday = Gestern
 chat.day_date = {day}. {month} {year}
 chat.months = Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember
+
 # crates/client/src/home.rs server rail order (#737)
 home.move_server_up = Nach oben verschieben
 home.move_server_down = Nach unten verschieben

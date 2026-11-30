@@ -687,18 +687,13 @@ fn full_screen_right_clicks_reach_the_call_bar() {
     assert!(
         h.query_all_by_label(t!("call.input_mode")).next().is_some(),
         "voice settings"
+    );
 }
 
 /// With the chat under the call on a wide window, the member list moves under the
 /// call too, beside the chat, so the call spans the whole width.
 #[test]
 fn members_sit_under_the_call_beside_its_chat() {
-}
-
-/// The voice panel shows who is in the call; a right click on someone there opens
-/// their menu.
-#[test]
-fn the_voice_panel_shows_who_is_in_the_call() {
     let data = tempfile::tempdir().unwrap();
     for dark in [true, false] {
         let size = Vec2::new(1100.0, 700.0);
@@ -790,8 +785,17 @@ fn the_member_list_under_the_call_takes_clicks() {
     assert!(
         h.query_by_label(t!("common.details")).is_some(),
         "the menu opened"
+    );
 }
 
+/// The voice panel shows who is in the call; a right click on someone there opens
+/// their menu.
+#[test]
+fn the_voice_panel_shows_who_is_in_the_call() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
         let sidebar = RAIL_WIDTH + home(&h).layout.channels;
         let pictures = |h: &Harness<'_, Option<Screen>>, name: &str| {
             h.get_all_by_role_and_label(egui::Role::Button, name)

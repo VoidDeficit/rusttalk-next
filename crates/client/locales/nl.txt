@@ -2283,6 +2283,7 @@ chat.today = Vandaag
 chat.yesterday = Gisteren
 chat.day_date = {day} {month} {year}
 chat.months = januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december
+
 # crates/client/src/home.rs server rail order (#737), machine translated
 home.move_server_up = Omhoog verplaatsen
 home.move_server_down = Omlaag verplaatsen
