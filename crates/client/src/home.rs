@@ -3865,7 +3865,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     let server = &home.servers[index];
     let dir = &server.dir;
     let grouped = MemberGroups::cached(ui.ctx(), dir);
-    let show_you = home.voice.audio.settings().show_you;
+    let show_you = home.voice.audio.snapshot().show_you;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(ui::SPACE_XS);
