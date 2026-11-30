@@ -1501,7 +1501,6 @@ friends.tab_all = Alle
 friends.search = Vrienden zoeken
 friends.active_now = Nu actief
 friends.active_empty = Als een vriend praat in een spraakkanaal, zie je dat hier.
-friends.streaming = Streamt
 switcher.button = Snel wisselen
 friends.tab_pending = In afwachting
 friends.tab_pending_count = In afwachting ({number})

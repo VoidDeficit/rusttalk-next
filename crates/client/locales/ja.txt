@@ -1501,7 +1501,6 @@ friends.tab_all = すべて
 friends.search = フレンドを検索
 friends.active_now = アクティブ
 friends.active_empty = フレンドがボイスチャンネルで話すとここに表示されます。
-friends.streaming = 配信中
 switcher.button = クイックスイッチャー
 friends.tab_pending = 保留中
 friends.tab_pending_count = 保留中 ({number})

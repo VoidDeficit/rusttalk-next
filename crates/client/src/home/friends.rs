@@ -322,8 +322,7 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
     ui.allocate_rect(area, Sense::hover());
 }
 
-/// Friends talking now, one card per voice channel: who is in it, whether someone
-/// streams, and a button to join.
+/// Friends talking now, one card per voice channel: who is in it and a button to join.
 fn active_now(ui: &mut Ui, home: &mut Home) {
     ui.add_space(ui::SPACE_S);
     ui.label(ui::title(t!("friends.active_now")));
@@ -332,24 +331,22 @@ fn active_now(ui: &mut Ui, home: &mut Home) {
     let mut picked = None;
     let mut any = false;
     ScrollArea::vertical().id_salt("active now").show(ui, |ui| {
-        for (index, server) in home.servers.iter().enumerate() {
+        // `voice` outlives a dropped connection; only rooms that can be joined now.
+        let online =
+            (home.servers.iter().enumerate()).filter(|(_, server)| server.status == Status::Online);
+        for (index, server) in online {
             let mut rooms: Vec<_> = (server.voice.iter())
                 .filter(|(_, peers)| {
                     (peers.iter()).any(|p| home.friends.relation(&p.person) == Relation::Friend)
                 })
+                .filter_map(|(channel, peers)| {
+                    Some((channel, peers, server.chat_title(channel)?.0))
+                })
                 .collect();
-            rooms.sort_by_key(|(channel, _)| **channel);
-            for (channel, peers) in rooms {
+            rooms.sort_by_key(|(channel, ..)| **channel);
+            for (channel, peers, name) in rooms {
                 any = true;
                 ui::card(ui, |ui| {
-                    if peers.iter().any(|peer| !peer.screens.is_empty()) {
-                        ui.horizontal(|ui| {
-                            let c = ui::colors(ui);
-                            ui.label(ui::caption(t!("friends.streaming")).color(c.danger));
-                            ui::badge(ui, t!("call.live_badge"), c.danger);
-                        });
-                    }
-                    let name = (server.chat_title(channel)).map_or_else(String::new, |t| t.0);
                     ui.add(Label::new(ui::bold(format!("🔊 {name}"))).truncate());
                     ui.add(Label::new(ui::caption(server.name())).truncate());
                     ui.horizontal_wrapped(|ui| {
@@ -451,6 +448,7 @@ fn list(ui: &mut Ui, home: &mut Home, now: f64) {
     }
     if people.is_empty() {
         let hint = match tab {
+            _ if !query.is_empty() => t!("settings.nothing_found"),
             Tab::Online => t!("friends.empty_online"),
             Tab::All => t!("friends.empty_all"),
             Tab::Pending => t!("friends.empty_pending"),

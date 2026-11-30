@@ -1239,5 +1239,20 @@ fn friends_page_shows_who_is_active_now() {
                 .is_some()
         );
         capture(&mut h, size, dark, "friends-active-now");
+        // A server that went offline keeps its last voice list; nothing to join there.
+        h.state_mut().as_mut().unwrap().0.servers[0].status = Status::Offline;
+        h.run_steps(4);
+        assert!(h.query_by_label(t!("friends.active_empty")).is_some());
+        assert!(
+            h.query_by_label(&format!("📞 {}", t!("call.join_voice")))
+                .is_none()
+        );
+        // A search that finds nobody says so, not "no friends yet".
+        let home = &mut h.state_mut().as_mut().unwrap().0;
+        home.friends_tab = crate::home::friends::Tab::All;
+        home.friends_search = "zzz".into();
+        h.run_steps(4);
+        assert!(h.query_by_label(t!("settings.nothing_found")).is_some());
+        assert!(h.query_by_label(t!("friends.empty_all")).is_none());
     }
 }
