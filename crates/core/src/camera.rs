@@ -428,6 +428,7 @@ pub(crate) fn share_as_screen(
                 Ok(camera)
             };
             let mut camera = None;
+            let mut last = None;
             for index in device.indexes {
                 match open(index) {
                     Ok(opened) => {
@@ -435,12 +436,15 @@ pub(crate) fn share_as_screen(
                         break;
                     }
                     Err(error) => {
-                        tracing::debug!(error = %format_args!("{error:#}"), "device node unusable")
+                        tracing::debug!(error = %format_args!("{error:#}"), "device node unusable");
+                        last = Some(error);
                     }
                 }
             }
             let Some(mut camera) = camera else {
-                tracing::warn!("could not open the device to share");
+                // Say why: often the device is busy, such as the camera already on in this call.
+                let error = last.map(|e| format!("{e:#}")).unwrap_or_default();
+                tracing::warn!(%error, "could not open the device to share");
                 return;
             };
             let mut failures = 0;

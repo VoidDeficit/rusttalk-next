@@ -116,6 +116,12 @@ impl ScreenSource {
 /// Cameras and capture cards to share like a screen. Never part of `list_sources`,
 /// so the "share the window I'm using" shortcut can't pick one. Blocks briefly.
 pub fn list_devices() -> Result<Vec<ScreenSource>> {
+    // Asking for camera access here would hold the picker on macOS's prompt for up
+    // to two minutes; devices show up once the camera is allowed.
+    #[cfg(target_os = "macos")]
+    if !nokhwa::nokhwa_check() {
+        return Ok(Vec::new());
+    }
     Ok((crate::camera::list_cameras()?.into_iter())
         .map(ScreenSource::device)
         .collect())
