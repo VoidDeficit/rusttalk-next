@@ -640,3 +640,49 @@ fn you_after_your_name_can_be_left_out() {
     h.run_steps(3);
     assert!(h.query_all_by_label(&you).next().is_none());
 }
+
+/// Full screen: a right click on the floating call bar is the buttons', not the
+/// picture's behind it, and the mic there picks its device as in the sidebar.
+#[test]
+fn full_screen_right_clicks_reach_the_call_bar() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.voice.stage.whole = true;
+    h.run_steps(3);
+    // The bar shows while the pointer moves.
+    h.hover_at(egui::pos2(size.x / 2.0, size.y / 2.0));
+    h.run_steps(2);
+    // The bar's mic: the lowest "Mute" (tiles have one for each person too).
+    let lowest = |h: &Harness<'_, Option<Screen>>| {
+        h.get_all_by_label(t!("call.mute"))
+            .max_by(|a, b| a.rect().bottom().total_cmp(&b.rect().bottom()))
+            .unwrap()
+            .rect()
+            .center()
+    };
+    let mic = lowest(&h);
+    h.hover_at(mic);
+    h.run_steps(2);
+    h.get_all_by_label(t!("call.mute"))
+        .find(|node| node.rect().center() == mic)
+        .unwrap()
+        .click_secondary();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label(t!("call.voice_settings")).is_some(),
+        "device menu"
+    );
+    assert!(
+        h.query_by_label(t!("common.details")).is_none(),
+        "not the picture's menu"
+    );
+    // Voice settings from there leaves full screen, so they show at once.
+    h.get_by_label(t!("call.voice_settings")).click();
+    h.run_steps(3);
+    assert!(!h.state().as_ref().unwrap().0.voice.stage.whole);
+    assert!(
+        h.query_all_by_label(t!("call.input_mode")).next().is_some(),
+        "voice settings"
+    );
+}

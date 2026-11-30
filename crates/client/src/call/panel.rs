@@ -404,8 +404,10 @@ pub fn phone_controls(ui: &mut Ui, home: &mut Home) {
     let size = even(ui, 3 + extras.count(), ui::TOUCH_TARGET);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_XS;
-        user_bar::mic_button(ui, home, size);
-        user_bar::deafen_button(ui, home, size);
+        let mic = user_bar::mic_button(ui, home, size);
+        device_choices(&mic, home, true);
+        let sound = user_bar::deafen_button(ui, home, size);
+        device_choices(&sound, home, false);
         share_buttons(ui, &mut home.voice, &can, &extras, size, &mut picked);
         picked.leave = leave_button(ui, size).clicked();
     });

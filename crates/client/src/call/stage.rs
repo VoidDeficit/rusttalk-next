@@ -92,7 +92,7 @@ pub struct Stage {
 }
 
 /// Seconds the full-screen controls stay after the pointer last moved.
-const IDLE: f64 = 2.5;
+const IDLE: f64 = 3.0;
 
 /// When full screen shows its controls, like a video player: on entering, when the
 /// pointer moves and while they are in use; gone after `IDLE` quiet seconds. A tap
@@ -1969,6 +1969,7 @@ fn panel_width(count: usize) -> f32 {
 /// A raised panel at `rect` for the full-screen controls, with `add` laid out in it
 /// left to right.
 fn panel<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui::shield_menus(ui.ctx(), rect);
     let c = ui::colors(ui);
     ui.painter().rect_filled(rect, ui::RADIUS, c.side);
     ui.painter().rect_stroke(
