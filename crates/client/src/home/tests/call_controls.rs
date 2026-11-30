@@ -651,6 +651,38 @@ fn members_sit_under_the_call_beside_its_chat() {
     }
 }
 
+/// The member list under the call keeps its handle: dragging its left edge widens it.
+#[test]
+fn the_member_list_under_the_call_resizes() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+    h.run_steps(4);
+    let before = home(&h).layout.members;
+    let edge = h
+        .get_by_role_and_label(egui::Role::Splitter, t!("home.resize_members"))
+        .rect()
+        .center();
+    assert!(
+        edge.y > size.y / 3.0,
+        "on the list under the call: {edge:?}"
+    );
+    let to = edge - Vec2::new(40.0, 0.0);
+    h.hover_at(edge);
+    h.step();
+    h.drag_at(edge);
+    h.step();
+    for step in 1..=4 {
+        h.hover_at(edge + (to - edge) * step as f32 / 4.0);
+        h.step();
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    let after = home(&h).layout.members;
+    assert!(after > before + 20.0, "{before} -> {after}");
+}
+
 /// The member list under the call: a click on someone shows their card, a right
 /// click their menu, as beside the chat.
 #[test]
