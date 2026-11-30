@@ -23,14 +23,16 @@ fn text(id: u8, at: i64, text: &str) -> Msg {
     }
 }
 
-/// Local time on the day `days` before today.
+/// Local time on the day `days` before today. A time a clock change skips (midnight
+/// on the DST day in some zones, like America/Santiago) moves an hour on, so it
+/// stays on that day and the test runs in every zone.
 fn at(days: i64, hour: u32, minute: u32) -> i64 {
     let day = Local::now().date_naive() - Duration::days(days);
-    let time = NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
-    Local
-        .from_local_datetime(&day.and_time(time))
-        .earliest()
-        .unwrap()
+    let time = day.and_time(NaiveTime::from_hms_opt(hour, minute, 0).unwrap());
+    [time, time + Duration::hours(1)]
+        .iter()
+        .find_map(|time| Local.from_local_datetime(time).earliest())
+        .expect("a valid local time")
         .timestamp()
 }
 
