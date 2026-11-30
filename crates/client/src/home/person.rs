@@ -46,6 +46,9 @@ pub struct Person<'a> {
     pub audio: Option<&'a Audio>,
     /// Their camera is on, and whether you show it; call tiles only.
     pub video: Option<bool>,
+    /// Moderation items: false where the server isn't the one on screen, so Kick or Ban
+    /// can't hit a server you didn't pick.
+    pub moderate: bool,
 }
 
 impl<'a> Person<'a> {
@@ -71,6 +74,7 @@ impl<'a> Person<'a> {
             can_ask: !listening && super::voice_requests::calling(voice, server),
             audio: listening.then_some(&voice.audio),
             video: None,
+            moderate: true,
         }
     }
 
@@ -115,7 +119,7 @@ impl<'a> Person<'a> {
                 }
             }
         }
-        if !other || !self.outranked() {
+        if !other || !self.moderate || !self.outranked() {
             return pick;
         }
         let perms = self.server.dir.perms;
@@ -414,6 +418,7 @@ mod tests {
                         can_ask: false,
                         audio: case.in_call.then_some(&home.voice.audio),
                         video: None,
+                        moderate: true,
                     };
                     let (_, row) = ui.allocate_exact_size(Vec2::new(200.0, 30.0), Sense::click());
                     row.widget_info(|| {

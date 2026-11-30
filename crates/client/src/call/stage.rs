@@ -1084,6 +1084,7 @@ fn tile(
             can_ask: state.can_ask,
             audio: others.then_some(audio),
             video: (others && entry.peer.camera.is_some()).then_some(entry.video),
+            moderate: true,
         };
         // In the strip a click focuses the tile, so only the menu is there.
         let picked = if !entry.peer.screens.is_empty() || reveal || (state.spotlight && !state.big)
@@ -1110,6 +1111,7 @@ fn tile(
             can_ask: false,
             audio: (!entry.me).then_some(audio),
             video: (!entry.me && entry.peer.camera.is_some()).then_some(entry.camera_visible),
+            moderate: true,
         });
         let menu = ui::context_menu(&response, |m| {
             screen_menu(
@@ -2272,6 +2274,7 @@ pub fn full_view(ui: &mut Ui, home: &mut Home) {
             can_ask: false,
             audio: (!entry.me).then_some(&audio),
             video: (!entry.me && entry.peer.camera.is_some()).then_some(entry.camera_visible),
+            moderate: true,
         })
     };
     // Right-click or a long press on the picture: the screen's menu, as on its tile.

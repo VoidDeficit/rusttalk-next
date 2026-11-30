@@ -262,9 +262,14 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
                     });
                 });
                 // Their card on a click, their menu on a right click, as in member lists.
-                if let Some(index) = home.dm_server(&poke.person) {
+                let shared = (home.dm_server(&poke.person))
+                    .filter(|i| home.servers[*i].member(&poke.person).is_some());
+                if let Some(index) = shared {
                     let row = row.response.interact(egui::Sense::click());
-                    let target = Person::of(home, &home.servers[index], poke.person);
+                    let target = Person {
+                        moderate: false,
+                        ..Person::of(home, &home.servers[index], poke.person)
+                    };
                     if let Some(pick) = person::interact(ui, &row, &target, false) {
                         picked = Some((index, poke.person, pick));
                     }

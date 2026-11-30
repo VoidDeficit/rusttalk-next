@@ -3262,10 +3262,14 @@ fn dm_row(ui: &mut Ui, home: &mut Home, peer: &Id, request: bool) {
         home.layout.list = false;
     }
     // A right click: their menu, as in a member list, from a server you share.
-    let Some(index) = home.dm_server(peer) else {
+    let Some(index) = (home.dm_server(peer)).filter(|i| home.servers[*i].member(peer).is_some())
+    else {
         return;
     };
-    let target = person::Person::of(home, &home.servers[index], *peer);
+    let target = person::Person {
+        moderate: false,
+        ..person::Person::of(home, &home.servers[index], *peer)
+    };
     if let Some(Some(pick)) = ui::context_menu(&row, |m| target.menu(m)) {
         let now = ui.input(|input| input.time);
         person::apply(home, index, *peer, pick, now);
