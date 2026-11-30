@@ -182,6 +182,8 @@ pub struct Settings {
     pub bio: String,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
+    /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
+    pub server_order: Vec<String>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
     /// The SIP account for phone calls into a voice room; its password is in the
@@ -271,6 +273,7 @@ impl Default for Settings {
             display_name: String::new(),
             bio: String::new(),
             name_overrides: Vec::new(),
+            server_order: Vec::new(),
             profile_pending: Default::default(),
             phone: Default::default(),
             phone_contacts: Vec::new(),

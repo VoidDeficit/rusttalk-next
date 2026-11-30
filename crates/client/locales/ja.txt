@@ -2273,3 +2273,6 @@ chat.today = 今日
 chat.yesterday = 昨日
 chat.day_date = {year}年{month}{day}日
 chat.months = 1月|2月|3月|4月|5月|6月|7月|8月|9月|10月|11月|12月
+# crates/client/src/home.rs server rail order (#737), machine translated
+home.move_server_up = 上へ移動
+home.move_server_down = 下へ移動

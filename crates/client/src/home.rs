@@ -122,6 +122,7 @@ pub(crate) mod nsfw;
 pub mod person;
 mod pokes;
 pub mod polls;
+mod rail_order;
 pub(crate) mod report;
 pub(crate) mod rows;
 pub(crate) mod slow_mode;
@@ -2962,14 +2963,18 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         }
         ui.separator();
-        for index in 0..home.servers.len() {
+        let mut buttons = Vec::with_capacity(home.servers.len());
+        for index in home.rail_order() {
             let marks = home.server_marks(index);
             let server = &home.servers[index];
             let selected = home.view == View::Server(index);
-            let button = match &server.dir.icon {
+            // Its id follows the server, not the slot, so an open menu or a drag stays
+            // with it when a sync moves another server into this place.
+            let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
                 Some(icon) => rail_icon(ui, icon, selected),
                 None => rail_button(ui, &initials(server.name()), selected),
-            };
+            });
+            let button = rail_order::draggable(button.inner);
             let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
             if unavailable {
                 let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
@@ -2981,7 +2986,9 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
                 home.view = View::Server(index);
             }
             ui::context_menu(&button, |m| server_menu(m, home, index));
+            buttons.push((index, button));
         }
+        rail_order::drag(ui, home, &buttons);
         let adding = matches!(home.view, View::Join | View::Find);
         let plus = rail_label(rail_button(ui, "+", adding), t!("home.add_server"), false);
         ui::menu(&plus, |m| {
@@ -3669,6 +3676,14 @@ fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
             index,
             mine.and_then(|m| m.name.clone()).unwrap_or_default(),
         ));
+    }
+    m.separator();
+    let (up, down) = home.can_step(index);
+    if up && m.item("⬆", t!("home.move_server_up")).clicked() {
+        home.step_server(index, true);
+    }
+    if down && m.item("⬇", t!("home.move_server_down")).clicked() {
+        home.step_server(index, false);
     }
     m.separator();
     if m.danger("🚪", t!("home.leave_server")).clicked() {
@@ -8751,6 +8766,7 @@ mod tests {
     mod outbox;
     mod presence;
     mod rail;
+    mod rail_order;
     mod rate_limits;
     mod reactions;
     mod reply_jump;
