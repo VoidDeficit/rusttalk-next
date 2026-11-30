@@ -4703,20 +4703,7 @@ fn day_name(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
     if today.pred_opt() == Some(day) {
         return t!("chat.yesterday").into();
     }
-    let month = match day.month() {
-        1 => t!("time.month_1"),
-        2 => t!("time.month_2"),
-        3 => t!("time.month_3"),
-        4 => t!("time.month_4"),
-        5 => t!("time.month_5"),
-        6 => t!("time.month_6"),
-        7 => t!("time.month_7"),
-        8 => t!("time.month_8"),
-        9 => t!("time.month_9"),
-        10 => t!("time.month_10"),
-        11 => t!("time.month_11"),
-        _ => t!("time.month_12"),
-    };
+    let month = events::listed(t!("chat.months"), day.month0() as usize);
     t!(
         "chat.day_date",
         day = day.day(),
@@ -5757,6 +5744,8 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     // whether each starts a group and a new day, then their heights as far as known.
     let mut shown: Vec<(usize, bool, bool)> = Vec::new();
     let mut last: Option<&Msg> = None;
+    // `last`'s local day, so each message is converted once.
+    let mut last_day = None;
     // A blocked person's message is one line of its own until shown.
     let hidden = |revealed: &HashSet<(Id, Id)>, msg: &Msg| {
         msg.person != me
@@ -5774,8 +5763,9 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             continue;
         }
         // The channel's first message gets one too, under "the start of #channel".
+        let day = local_day(msg.at);
         let new_day = match last {
-            Some(prev) => local_day(prev.at) != local_day(msg.at),
+            Some(_) => last_day != day,
             None => chat.at_start,
         };
         let start = new_day
@@ -5790,10 +5780,11 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             });
         shown.push((at, start, new_day));
         last = Some(msg);
+        last_day = day;
     }
     let mut after = last.map(|msg| (msg.person, matches!(msg.body, Body::Notice { .. })));
     // Messages being sent are from today: they get its line once after an older day.
-    let mut today_line = last.is_some_and(|msg| local_day(msg.at) != local_day(now_secs()));
+    let mut today_line = last.is_some() && last_day != local_day(now_secs());
     let keys: Vec<rows::Key> = (shown.iter())
         .map(|&(at, start, _)| (chat.messages[at].person, chat.messages[at].id, start))
         .collect();
