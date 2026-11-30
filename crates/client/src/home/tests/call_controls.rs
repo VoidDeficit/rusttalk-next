@@ -661,4 +661,12 @@ fn full_screen_right_clicks_reach_the_call_bar() {
         h.query_by_label(t!("common.details")).is_none(),
         "not the picture's menu"
     );
+    // Voice settings from there leaves full screen, so they show at once.
+    h.get_by_label(t!("call.voice_settings")).click();
+    h.run_steps(3);
+    assert!(!h.state().as_ref().unwrap().0.voice.stage.whole);
+    assert!(
+        h.query_all_by_label(t!("call.input_mode")).next().is_some(),
+        "voice settings"
+    );
 }

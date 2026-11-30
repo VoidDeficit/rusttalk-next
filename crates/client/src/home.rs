@@ -2462,6 +2462,12 @@ pub fn show(
         call::phone::windows(ui.ctx(), home);
         call::terminal::dialog(ui.ctx(), home);
         call::frame(ui.ctx(), home);
+        // Settings only show outside full screen, like "Voice settings" in the mic menu.
+        if home.settings.is_some() {
+            home.voice.stage.full = None;
+            home.voice.stage.whole = false;
+            ui.ctx().request_repaint();
+        }
         return None;
     }
     // Not in unit tests: route tests change the process-wide route state in parallel, and
