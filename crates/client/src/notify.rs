@@ -315,6 +315,8 @@ pub fn rule_menu(m: &mut crate::ui::Menu, rule: &Rule, channel: bool, now: i64) 
 pub struct Activity {
     /// The newest message from someone else, unix seconds.
     pub latest: i64,
+    /// The newest message from anyone, mine too, unix seconds.
+    pub any: i64,
     pub mentions: u32,
 }
 
@@ -658,9 +660,16 @@ impl Notify {
         let read = self.read_until(server, &channel);
         let activity = self.activity.entry((server.clone(), channel)).or_default();
         activity.latest = activity.latest.max(at);
+        activity.any = activity.any.max(at);
         if mention && at > read {
             activity.mentions += 1;
         }
+    }
+
+    /// Record a message of mine: it orders the chat but never makes it unread.
+    pub fn touched(&mut self, server: &Url, channel: Id, at: i64) {
+        let activity = self.activity.entry((server.clone(), channel)).or_default();
+        activity.any = activity.any.max(at);
     }
 
     /// The channel is on screen: everything in it is read.

@@ -1079,6 +1079,11 @@ impl Home {
         let me = *self.identity.certificate.person_id();
         if let Some(peer) = self.dm_peer(index, &channel) {
             self.wrote_to(peer, &msg);
+            // My own messages, from any device, move the DM up too.
+            if msg.person == me && msg.edit_of.is_none() {
+                let address = self.servers[index].address.clone();
+                self.notify.touched(&address, channel, msg.at);
+            }
         }
         if msg.person == me
             || msg.edit_of.is_some()
@@ -1732,8 +1737,12 @@ impl Home {
                 }
             }
             Update::Latest(address, found) => {
-                for (channel, at) in found {
-                    self.notify.arrived(&address, channel, at, false);
+                for (channel, at, mine) in found {
+                    if mine {
+                        self.notify.touched(&address, channel, at);
+                    } else {
+                        self.notify.arrived(&address, channel, at, false);
+                    }
                 }
             }
             Update::Deleted(address, channel, id) => {
@@ -3201,7 +3210,9 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     }
     pokes::nav_row(ui, home);
     ui.add_space(ui::SPACE_XS);
-    let (shown, requests) = home.dm_split();
+    let (mut shown, mut requests) = home.dm_split();
+    hold_order(ui, "dm-order", &mut shown);
+    hold_order(ui, "dm-request-order", &mut requests);
     ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         for peer in &shown {
@@ -3221,6 +3232,29 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     if shown.is_empty() && requests.is_empty() {
         ui.weak(t!("home.no_chats"));
     }
+}
+
+/// Keep last frame's order while a button is held: rows are clicked on release by
+/// position, so a message arriving mid-click would otherwise open another DM.
+fn hold_order(ui: &Ui, salt: &str, peers: &mut [Id]) {
+    let id = egui::Id::new(salt);
+    if ui.input(|i| i.pointer.any_down()) {
+        if let Some(previous) = ui.data(|d| d.get_temp::<Vec<Id>>(id)) {
+            keep_order(&previous, peers);
+        }
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, peers.to_vec()));
+    }
+}
+
+/// Sort `peers` like `previous`; new ones go last, in their own order.
+fn keep_order(previous: &[Id], peers: &mut [Id]) {
+    peers.sort_by_key(|peer| {
+        previous
+            .iter()
+            .position(|p| p == peer)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// A DM in the list: picture, name and the servers it goes over. A message request

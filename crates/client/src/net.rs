@@ -458,8 +458,9 @@ pub enum Update {
     PageFailed(Url, Id, bool),
     /// A new message in any readable channel or DM, for unread marks and notifications.
     Arrived(Url, Id, Msg),
-    /// The newest message time from someone else per channel, after (re)connecting.
-    Latest(Url, Vec<(Id, i64)>),
+    /// The newest message time per channel after (re)connecting, and whether it is mine
+    /// (only in a DM, where it orders the list).
+    Latest(Url, Vec<(Id, i64, bool)>),
     /// This person left the server; remove it here too.
     Left(Url),
     /// A member came online, went away or offline.
@@ -2513,7 +2514,7 @@ async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) 
 }
 
 /// The newest message from someone else in every channel and DM, so what came in
-/// while away shows as unread.
+/// while away shows as unread. In a DM my own newest message counts too, for the order.
 // shortcut: one request per channel on each (re)connect; the newest record may be an
 // edit, which then also counts as new.
 async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
@@ -2540,19 +2541,23 @@ async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State)
     for (channel, peer, page) in pages {
         match page {
             Ok(records) => {
-                let Some(record) = records.first().filter(|record| record.person != me) else {
+                let Some(record) = records.first() else {
                     continue;
                 };
+                let mine = record.person == me;
+                if mine && peer.is_none() {
+                    continue;
+                }
                 if let Some(peer) = peer
                     && (record.backfilled
-                        || record.person != peer
+                        || !(mine || record.person == peer)
                         || !(client.open_message(&channel, record).await).is_ok_and(|body| {
                             body.key_link.is_none() && !body.poke && body.voice_request.is_none()
                         }))
                 {
                     continue;
                 }
-                found.push((channel, record.at));
+                found.push((channel, record.at, mine));
             }
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");

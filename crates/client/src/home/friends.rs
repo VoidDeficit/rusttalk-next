@@ -191,17 +191,17 @@ impl Home {
         (shown, requests)
     }
 
-    /// When the DM last had a message: theirs on any server, or a loaded one of either.
+    /// When the DM last had a message, from either of us, on any server.
     fn dm_activity(&self, peer: &Id) -> i64 {
-        let theirs = (self.replicas(peer).into_iter())
+        let seen = (self.replicas(peer).into_iter())
             .filter_map(|(index, channel)| {
                 let server = &self.servers[index].address;
                 self.notify.activity.get(&(server.clone(), channel))
             })
-            .map(|activity| activity.latest);
+            .map(|activity| activity.any);
         let loaded = (self.threads.get(peer).into_iter())
             .flat_map(|thread| thread.chat.messages.iter().map(|msg| msg.at));
-        theirs.chain(loaded).max().unwrap_or(0)
+        seen.chain(loaded).max().unwrap_or(0)
     }
 
     /// The server time of their newest message loaded in the DM.

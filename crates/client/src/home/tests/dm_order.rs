@@ -49,3 +49,31 @@ fn the_dm_with_the_newest_message_comes_first() {
     home.notify.arrived(&server, [32; 32], 400, false);
     assert_eq!(shown(&home), [CAT, ANN, BEN]);
 }
+
+#[test]
+fn a_held_click_keeps_the_order_it_started_with() {
+    let mut peers = [CAT, ANN, BEN, ME];
+    keep_order(&[ANN, BEN, CAT], &mut peers);
+    assert_eq!(peers, [ANN, BEN, CAT, ME]);
+}
+
+#[test]
+fn my_newest_message_at_startup_ranks_the_dm() {
+    let (mut fixture, _sent) = files_harness(true);
+    let mut home = fixture.state_mut().take().unwrap();
+    for (index, peer) in [ANN, BEN].into_iter().enumerate() {
+        home.servers[0].dir.dms.push(crate::server::Dm {
+            channel: [30 + index as u8; 32],
+            peer,
+        });
+        home.friends.accept(peer, "friend", 0);
+    }
+    let server = home.servers[0].address.clone();
+    let ctx = egui::Context::default();
+    // Ben wrote at 100; my unanswered message to Ann at 200 was the newest in hers.
+    let found = vec![([31; 32], 100, false), ([30; 32], 200, true)];
+    home.apply(&ctx, Update::Latest(server.clone(), found), 0.0);
+    assert_eq!(home.dm_split().0, [ANN, BEN]);
+    // Mine never counts as unread.
+    assert_eq!(home.notify.activity[&(server, [30; 32])].latest, 0);
+}
