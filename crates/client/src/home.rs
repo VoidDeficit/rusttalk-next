@@ -6322,7 +6322,11 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                     return;
                 };
                 let server = &home.servers[index];
-                let target = person::Person::of(home, server, peer);
+                // The server is picked behind the scenes: no Kick or Ban here.
+                let target = person::Person {
+                    moderate: false,
+                    ..person::Person::of(home, server, peer)
+                };
                 let row = ui.scope_builder(UiBuilder::new().sense(Sense::CLICK), |ui| {
                     face(ui, &server.dir, &peer, &name, 24.0, true);
                     ui.label(ui::title(&name));
