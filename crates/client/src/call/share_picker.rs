@@ -120,17 +120,49 @@ pub(super) fn list(ctx: &egui::Context, voice: &mut Voice) {
         thumbs.pictures.clear();
         thumbs.listing
     };
-    let thumbs = picker.thumbs.clone();
-    let repaint = ctx.clone();
-    fill(ctx, &voice.targets, "screens", move || {
-        let found = screen::targets()?;
-        // Tests must never capture the real screen; other systems have no pictures yet.
-        if cfg!(all(windows, not(test))) {
-            let sources = found.clone();
-            thread::spawn(move || make_thumbs(&sources, &thumbs, listing, &repaint));
+    *audio::lock(&voice.targets) = Listing::Loading;
+    let (targets, thumbs, ctx) = (voice.targets.clone(), picker.thumbs.clone(), ctx.clone());
+    thread::spawn(move || {
+        let found = screen::targets();
+        if let Err(error) = &found {
+            tracing::warn!(error = %format_args!("{error:#}"), "listing screens failed");
         }
-        Ok(found)
+        let sources = found.as_ref().ok().cloned();
+        let found = found.map_or(Listing::Failed, Listing::Found);
+        let current = keep_if_current(&targets, &thumbs, listing, found);
+        // Tests must never capture the real screen; other systems have no pictures yet.
+        if let Some(sources) = sources.filter(|_| current && cfg!(all(windows, not(test)))) {
+            make_thumbs(&sources, &thumbs, listing, &ctx);
+        }
+        ctx.request_repaint();
     });
+}
+
+/// Store `found` unless the dialog was closed or opened again since `listing` began:
+/// pictures match entries by place, so an older listing would pair them with the wrong one.
+fn keep_if_current(
+    targets: &Mutex<Listing<Target>>,
+    thumbs: &Mutex<Thumbs>,
+    listing: u64,
+    found: Listing<Target>,
+) -> bool {
+    // Targets before pictures, the order the dialog takes them in.
+    let mut targets = audio::lock(targets);
+    let current = audio::lock(thumbs).listing == listing;
+    if current {
+        *targets = found;
+    }
+    current
+}
+
+/// Close the dialog and stop its pictures: on dismissal, on sharing and when the call ends.
+pub(super) fn close(voice: &mut Voice) {
+    voice.share_screen = None;
+    voice.changing_screen = false;
+    voice.picker.textures.clear();
+    let mut thumbs = audio::lock(&voice.picker.thumbs);
+    thumbs.listing += 1;
+    thumbs.pictures.clear();
 }
 
 /// One picture after another, so a slow window doesn't hold up the rest for long.
@@ -201,10 +233,7 @@ pub fn screen_dialog(ctx: &egui::Context, home: &mut Home) {
         }
     }
     if shared || dismissed {
-        home.voice.share_screen = None;
-        home.voice.changing_screen = false;
-        home.voice.picker.textures.clear();
-        audio::lock(&home.voice.picker.thumbs).listing += 1;
+        close(&mut home.voice);
     }
 }
 
@@ -536,5 +565,29 @@ mod tests {
         let before = options;
         Mode::Custom.apply(&mut options);
         assert_eq!(options, before);
+    }
+
+    #[test]
+    fn an_older_listing_finishing_last_is_ignored() {
+        let targets = Mutex::new(Listing::Loading);
+        let thumbs = Mutex::new(Thumbs::default());
+        // The dialog opened twice; the second listing finishes first.
+        audio::lock(&thumbs).listing = 2;
+        assert!(keep_if_current(
+            &targets,
+            &thumbs,
+            2,
+            Listing::Found(vec![Target::for_tests("new", Kind::Window)])
+        ));
+        assert!(!keep_if_current(
+            &targets,
+            &thumbs,
+            1,
+            Listing::Found(vec![Target::for_tests("old", Kind::Window)])
+        ));
+        match &*audio::lock(&targets) {
+            Listing::Found(found) => assert_eq!(found[0].name, "new"),
+            _ => panic!("the newer listing was replaced"),
+        }
     }
 }

@@ -336,8 +336,7 @@ impl Voice {
     pub fn clear_screens(&mut self) {
         self.live_files.retain(|file| file.chat);
         self.sharing = Sharing::Off;
-        self.share_screen = None;
-        self.changing_screen = false;
+        share_picker::close(self);
         self.shared_screen = None;
         self.watching = None;
         self.stop_preview();

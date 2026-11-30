@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::server::{Call, CallState, Peer, Stats};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 type Screen = (Home, crate::update::Updater, crate::keystore::Keystore);
 
