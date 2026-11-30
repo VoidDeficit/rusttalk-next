@@ -89,7 +89,6 @@ pub fn announce(seen: &str, current: &str, fresh: bool) -> bool {
 
 /// The timeline: a vertical line, a dot and the version and date per release, then its notes.
 pub fn page(ui: &mut Ui) {
-    ui::page_section(ui, t!("settings.whats_new"));
     ui.weak(t!("settings.whats_new_help"));
     ui.add_space(SPACE_L);
     let colors = ui::colors(ui);
