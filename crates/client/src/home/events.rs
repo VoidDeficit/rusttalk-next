@@ -380,7 +380,7 @@ pub fn pane(ui: &mut Ui, home: &mut Home, index: usize) {
 }
 
 /// `name` from a `|` separated list in the current language.
-fn listed(list: &'static str, at: usize) -> &'static str {
+pub(super) fn listed(list: &'static str, at: usize) -> &'static str {
     list.split('|').nth(at).unwrap_or_default()
 }
 

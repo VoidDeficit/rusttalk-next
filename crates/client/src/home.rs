@@ -4736,6 +4736,67 @@ fn notice(name: &str, action: &str) -> String {
     }
 }
 
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The calendar day a message was sent on, in local time.
+fn local_day(at: i64) -> Option<chrono::NaiveDate> {
+    DateTime::from_timestamp(at, 0).map(|at| at.with_timezone(&Local).date_naive())
+}
+
+/// "Today", "Yesterday" or the full date of `day`, as of `today`.
+fn day_name(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    if day == today {
+        return t!("chat.today").into();
+    }
+    if today.pred_opt() == Some(day) {
+        return t!("chat.yesterday").into();
+    }
+    let month = events::listed(t!("chat.months"), day.month0() as usize);
+    t!(
+        "chat.day_date",
+        day = day.day(),
+        month = month,
+        year = day.year()
+    )
+}
+
+/// A thin line with the day in the middle, above the first message of a new day.
+fn day_line(ui: &mut Ui, at: i64) {
+    let Some(day) = local_day(at) else {
+        return;
+    };
+    let text = day_name(day, Local::now().date_naive());
+    ui.add_space(ui::SPACE_M);
+    let c = ui::colors(ui);
+    let galley = ui.painter().layout_no_wrap(
+        text.clone(),
+        egui::FontId::proportional(ui::TEXT_CAPTION),
+        c.muted,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), galley.size().y),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    let gap = ui::SPACE_S;
+    let left = rect.center().x - galley.size().x / 2.0;
+    let stroke = egui::Stroke::new(1.0, c.border);
+    let y = rect.center().y;
+    ui.painter()
+        .hline(rect.left()..=(left - gap).max(rect.left()), y, stroke);
+    ui.painter().hline(
+        (left + galley.size().x + gap).min(rect.right())..=rect.right(),
+        y,
+        stroke,
+    );
+    ui.painter()
+        .galley(egui::pos2(left, rect.top()), galley, c.muted);
+    ui.add_space(ui::SPACE_XS);
+}
+
 fn time(at: i64) -> String {
     let Some(at) = DateTime::from_timestamp(at, 0) else {
         return String::new();
@@ -5758,10 +5819,12 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             (msg.replicas.first()).and_then(|url| servers.iter().position(|s| s.address == *url));
         copy.or(named)
     };
-    // Only the rows near the view are laid out (#461): first which messages show and
-    // whether each starts a group, then their heights as far as known.
-    let mut shown: Vec<(usize, bool)> = Vec::new();
+    // Only the rows near the view are laid out (#461): first which messages show,
+    // whether each starts a group and a new day, then their heights as far as known.
+    let mut shown: Vec<(usize, bool, bool)> = Vec::new();
     let mut last: Option<&Msg> = None;
+    // `last`'s local day, so each message is converted once.
+    let mut last_day = None;
     // A blocked person's message is one line of its own until shown.
     let hidden = |revealed: &HashSet<(Id, Id)>, msg: &Msg| {
         msg.person != me
@@ -5778,21 +5841,31 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         {
             continue;
         }
-        let start = !last.is_some_and(|prev| {
-            prev.person == msg.person
-                && prev.backfilled == msg.backfilled
-                && !matches!(prev.body, Body::Notice { .. } | Body::Friend(..))
-                && msg.at - prev.at < 300
-                && msg.reply_to.is_none()
-                && !hidden(&chat.revealed, prev)
-                && !hidden(&chat.revealed, msg)
-        });
-        shown.push((at, start));
+        // The channel's first message gets one too, under "the start of #channel".
+        let day = local_day(msg.at);
+        let new_day = match last {
+            Some(_) => last_day != day,
+            None => chat.at_start,
+        };
+        let start = new_day
+            || !last.is_some_and(|prev| {
+                prev.person == msg.person
+                    && prev.backfilled == msg.backfilled
+                    && !matches!(prev.body, Body::Notice { .. } | Body::Friend(..))
+                    && msg.at - prev.at < 300
+                    && msg.reply_to.is_none()
+                    && !hidden(&chat.revealed, prev)
+                    && !hidden(&chat.revealed, msg)
+            });
+        shown.push((at, start, new_day));
         last = Some(msg);
+        last_day = day;
     }
     let mut after = last.map(|msg| (msg.person, matches!(msg.body, Body::Notice { .. })));
+    // Messages being sent are from today: they get its line once after an older day.
+    let mut today_line = last.is_some() && last_day != local_day(now_secs());
     let keys: Vec<rows::Key> = (shown.iter())
-        .map(|&(at, start)| (chat.messages[at].person, chat.messages[at].id, start))
+        .map(|&(at, start, _)| (chat.messages[at].person, chat.messages[at].id, start))
         .collect();
     let mut rows = std::mem::take(&mut chat.rows);
     // The view stays in place as rows are measured or arrive (see `rows`).
@@ -5887,7 +5960,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         // Half a view above and below is laid out too, so rows are measured before
         // they scroll in.
         let near = viewport.expand2(Vec2::new(0.0, viewport.height() / 2.0));
-        for (i, &(row, start)) in shown.iter().enumerate() {
+        for (i, &(row, start, new_day)) in shown.iter().enumerate() {
             let top = y(ui);
             tops.push(top);
             if top + heights[i] < near.top() || top > near.bottom() {
@@ -5895,6 +5968,9 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 continue;
             }
             let msg = &chat.messages[row];
+            if new_day {
+                day_line(ui, msg.at);
+            }
             if hidden(&chat.revealed, msg) {
                 if blocked_line(ui) {
                     reveal = Some((msg.person, msg.id));
@@ -5965,6 +6041,10 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         }
         end = y(ui);
         for out in &chat.outbox {
+            if std::mem::take(&mut today_line) {
+                day_line(ui, now_secs());
+                after = None;
+            }
             let start = after != Some((out.person, false));
             after = Some((out.person, false));
             if let Some(retry) = outgoing(ui, chat, out, start, dir, key, online) {
@@ -8647,6 +8727,7 @@ mod tests {
     mod camera_pip;
     mod clock_format;
     mod composer_focus;
+    mod day_lines;
     mod diagram;
     mod dialogs;
     mod directory_reports;

@@ -2267,3 +2267,9 @@ admin.stats_history_empty = Noch zu wenig Daten. Alle 10 Sekunden kommt ein Punk
 admin.stats_history_help = Wird 24 Stunden im Arbeitsspeicher gehalten und beginnt nach einem Serverneustart von vorn.
 perm.view_server_stats = Serverstatistik ansehen
 perm.view_server_stats_help = Sehen, wie viel Datenverkehr, Speicher und Arbeitsspeicher der Server nutzt. Nur Anzahlen und Größen, keine Inhalte.
+
+# crates/client/src/home.rs: date lines between days (#718), machine translated
+chat.today = Heute
+chat.yesterday = Gestern
+chat.day_date = {day}. {month} {year}
+chat.months = Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember
