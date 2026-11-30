@@ -50,6 +50,15 @@ enum Tab {
     Screens,
 }
 
+impl Tab {
+    fn kind(self) -> Kind {
+        match self {
+            Self::Windows => Kind::Window,
+            Self::Screens => Kind::Monitor,
+        }
+    }
+}
+
 /// Pictures by their place in the listing. `listing` counts listings, so a worker
 /// still busy with an older one stops instead of filling in the wrong pictures.
 #[derive(Default)]
@@ -233,7 +242,12 @@ fn body(ui: &mut Ui, voice: &mut Voice, changing: bool, muted: bool) -> Option<T
         Listing::Found(found) => Some(found),
         _ => None,
     };
-    let target = found.and_then(|found| found.get(portal.or(*picked)?));
+    // A pick on the other tab isn't shown, so Share must not send it.
+    let tab = voice.picker.tab.kind();
+    let target = found.and_then(|found| match portal {
+        Some(at) => found.get(at),
+        None => found.get((*picked)?).filter(|t| t.kind == tab),
+    });
     let mut refresh = false;
     ui::footer(ui, |ui| {
         let label = if portal.is_some() {
@@ -350,10 +364,7 @@ fn grid(ui: &mut Ui, voice: &mut Voice, found: &[Target]) -> Option<Target> {
     }
     ui::segmented(ui, &mut picker.tab, &choices);
     ui.add_space(ui::SPACE_S);
-    let kind = match picker.tab {
-        Tab::Windows => Kind::Window,
-        Tab::Screens => Kind::Monitor,
-    };
+    let kind = picker.tab.kind();
     {
         let mut thumbs = audio::lock(&picker.thumbs);
         for (at, image) in thumbs.pictures.drain() {

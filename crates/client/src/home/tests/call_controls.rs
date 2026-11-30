@@ -630,28 +630,18 @@ fn the_whole_call_goes_full_screen() {
 #[test]
 fn share_dialog_picks_from_pictures() {
     use crate::call::{Sharing, share_picker};
-    use crate::screen::Kind;
-    let Ok(found) = crate::screen::targets() else {
-        return;
-    };
-    // Made-up names, so screenshots never show this computer's windows.
-    let named = |kind: Kind, names: &[&str]| -> Vec<_> {
-        let mut found: Vec<_> = found.iter().filter(|t| t.kind == kind).cloned().collect();
-        let source = found.pop();
-        names
-            .iter()
-            .filter_map(|name| {
-                let mut t = source.clone()?;
-                t.name = (*name).into();
-                Some(t)
-            })
-            .collect()
-    };
-    let mut targets = named(Kind::Monitor, &["Screen 1", "Screen 2"]);
-    targets.extend(named(Kind::Window, &["Notes", "Browser", "Paint"]));
-    if !targets.iter().any(|t| t.kind == Kind::Window) {
-        return;
-    }
+    use crate::screen::{Kind, Target};
+    // Made-up entries, so the test runs everywhere and never shows this computer's windows.
+    let targets: Vec<_> = [
+        ("Screen 1", Kind::Monitor),
+        ("Screen 2", Kind::Monitor),
+        ("Notes", Kind::Window),
+        ("Browser", Kind::Window),
+        ("Paint", Kind::Window),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Target::for_tests(name, kind))
+    .collect();
     let data = tempfile::tempdir().unwrap();
     for dark in [true, false] {
         for size in [Vec2::new(390.0, 844.0), Vec2::new(1100.0, 700.0)] {
@@ -680,6 +670,12 @@ fn share_dialog_picks_from_pictures() {
             assert!(
                 h.query_by_role_and_label(egui::Role::RadioButton, "Browser")
                     .is_none()
+            );
+            // Notes is picked but not on this tab, so Share waits for a screen.
+            assert!(
+                h.get_by_label(t!("call.share"))
+                    .accesskit_node()
+                    .is_disabled()
             );
             h.get_by_label(&format!("🗗  {}", t!("call.windows")))
                 .click();

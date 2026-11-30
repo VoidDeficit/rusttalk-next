@@ -85,6 +85,31 @@ pub struct ScreenSource {
     target: platform::Target,
 }
 
+impl ScreenSource {
+    /// A made-up entry for other crates' tests; capturing it fails.
+    #[doc(hidden)]
+    pub fn for_tests(name: &str, kind: ScreenSourceKind) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            #[cfg(windows)]
+            target: match kind {
+                ScreenSourceKind::Monitor => platform::Target::Monitor(
+                    windows_capture::monitor::Monitor::from_raw_hmonitor(std::ptr::null_mut()),
+                ),
+                _ => platform::Target::Window(windows_capture::window::Window::from_raw_hwnd(
+                    std::ptr::null_mut(),
+                )),
+            },
+            #[cfg(target_os = "macos")]
+            target: match kind {
+                ScreenSourceKind::Monitor => platform::Target::Display(0),
+                _ => platform::Target::Window(0),
+            },
+        }
+    }
+}
+
 /// Preserve aspect ratio and only scale down. None uses the captured resolution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScreenOptions {
