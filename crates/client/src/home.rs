@@ -2932,11 +2932,13 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             let marks = home.server_marks(index);
             let server = &home.servers[index];
             let selected = home.view == View::Server(index);
-            let button = match &server.dir.icon {
+            // Its id follows the server, not the slot, so an open menu or a drag stays
+            // with it when a sync moves another server into this place.
+            let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
                 Some(icon) => rail_icon(ui, icon, selected),
                 None => rail_button(ui, &initials(server.name()), selected),
-            };
-            let button = rail_order::draggable(button);
+            });
+            let button = rail_order::draggable(button.inner);
             let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
             if unavailable {
                 let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
