@@ -40,6 +40,9 @@ const FAIR_LOSS_PERCENT: f64 = 8.0;
 const SIGNAL_SIZE: Vec2 = Vec2::splat(ICON_BUTTON);
 /// The pictures of the people in the call, under its name.
 const PERSON_SIZE: f32 = 24.0;
+/// At most this many pictures (two rows on a normal sidebar), so a big call can't
+/// squeeze the channel list: the sidebar's bottom panel doesn't scroll.
+const MAX_PEOPLE: usize = 16;
 const CHART_HEIGHT: f32 = 64.0;
 const TRAFFIC_CHART_HEIGHT: f32 = 52.0;
 const STOP_SIZE: Vec2 = Vec2::splat(24.0);
@@ -417,7 +420,7 @@ fn people(
     ui.add_space(SPACE_XS);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(SPACE_XS);
-        for peer in peers {
+        for peer in peers.iter().take(MAX_PEOPLE) {
             let name = server.member_name(&peer.person);
             let speaking = voice.speaking(server, channel, &peer.person);
             let face = crate::home::face_speaking(
@@ -440,6 +443,9 @@ fn people(
             if let Some(pick) = person::interact(ui, &face, &target, false) {
                 picked = Some((peer.person, pick));
             }
+        }
+        if peers.len() > MAX_PEOPLE {
+            ui.label(ui::caption(format!("+{}", peers.len() - MAX_PEOPLE)));
         }
     });
     picked

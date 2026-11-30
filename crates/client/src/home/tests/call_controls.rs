@@ -651,3 +651,30 @@ fn the_voice_panel_shows_who_is_in_the_call() {
         assert!(h.query_by_label(t!("common.details")).is_some());
     }
 }
+
+/// A big call shows at most 16 pictures and a count of the rest, so it can't push
+/// the channel list out of the sidebar.
+#[test]
+fn a_big_call_caps_the_voice_panel_pictures() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    {
+        let peers = h.state_mut().as_mut().unwrap().0.servers[0]
+            .voice
+            .get_mut(&PROJECTS)
+            .unwrap();
+        let template = peers[0].clone();
+        for n in 2..20u8 {
+            let mut extra = template.clone();
+            extra.person = [n; 32];
+            extra.unknown = true;
+            peers.push(extra);
+        }
+    }
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("+4").is_some(),
+        "20 people: 16 pictures and +4"
+    );
+}
