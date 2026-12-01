@@ -317,6 +317,8 @@ pub struct Activity {
     pub latest: i64,
     /// The newest shown message from anyone, mine too, unix seconds: orders DMs.
     pub any: i64,
+    /// That message, so deleting it can bring the DM down again.
+    pub any_id: Option<Id>,
     pub mentions: u32,
 }
 
@@ -667,9 +669,21 @@ impl Notify {
 
     /// Record a shown message (see `Msg::moves_dm`): it orders DMs but never makes
     /// one unread.
-    pub fn touched(&mut self, server: &Url, channel: Id, at: i64) {
+    pub fn touched(&mut self, server: &Url, channel: Id, at: i64, id: Id) {
         let activity = self.activity.entry((server.clone(), channel)).or_default();
-        activity.any = activity.any.max(at);
+        if at >= activity.any {
+            (activity.any, activity.any_id) = (at, Some(id));
+        }
+    }
+
+    /// The message `id` is gone: if it was the newest shown one, `newest` (time and ID)
+    /// is now, or nothing until more is known.
+    pub fn untouched(&mut self, server: &Url, channel: Id, id: Id, newest: Option<(i64, Id)>) {
+        if let Some(activity) = self.activity.get_mut(&(server.clone(), channel))
+            && activity.any_id == Some(id)
+        {
+            (activity.any, activity.any_id) = newest.map_or((0, None), |(at, id)| (at, Some(id)));
+        }
     }
 
     /// The channel is on screen: everything in it is read.

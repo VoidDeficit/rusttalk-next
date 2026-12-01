@@ -206,6 +206,16 @@ impl Home {
         seen.chain(loaded).max().unwrap_or(0)
     }
 
+    /// A message left the DM: where it was the newest shown one, the next newest
+    /// still there orders the DM now.
+    pub(super) fn dm_message_gone(&mut self, peer: Id, id: Id) {
+        for (index, channel) in self.replicas(&peer) {
+            let server = self.servers[index].address.clone();
+            let newest = (self.threads.get(&peer)).and_then(|thread| thread.newest_shown(&server));
+            self.notify.untouched(&server, channel, id, newest);
+        }
+    }
+
     /// The server time of their newest message loaded in the DM.
     fn newest_from(&self, peer: &Id) -> Option<i64> {
         let thread = self.threads.get(peer)?;

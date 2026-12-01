@@ -825,6 +825,9 @@ impl Home {
         }
         if let Some(thread) = self.threads.get_mut(&peer) {
             thread.deleted(&me, &id);
+        }
+        self.dm_message_gone(peer, id);
+        if let Some(thread) = self.threads.get_mut(&peer) {
             let chat = &mut thread.chat;
             if chat.reply_to == Some((me, id)) {
                 chat.reply_to = None;
@@ -1082,7 +1085,7 @@ impl Home {
             // Shown messages move the DM up, mine from any device too.
             if msg.moves_dm() {
                 let address = self.servers[index].address.clone();
-                self.notify.touched(&address, channel, msg.at);
+                self.notify.touched(&address, channel, msg.at, msg.id);
             }
         }
         if msg.person == me
@@ -1737,11 +1740,11 @@ impl Home {
                 }
             }
             Update::Latest(address, found) => {
-                for (channel, at, mine) in found {
+                for (channel, at, id, mine) in found {
                     if !mine {
                         self.notify.arrived(&address, channel, at, false);
                     }
-                    self.notify.touched(&address, channel, at);
+                    self.notify.touched(&address, channel, at, id);
                 }
             }
             Update::Deleted(address, channel, id) => {
@@ -1754,11 +1757,14 @@ impl Home {
                 if dm.is_some() && self.dm_deleted.contains(&id) {
                     self.servers[index].send(Command::CheckGone(channel, id));
                 }
-                let chat = match dm {
-                    Some(peer) => self.threads.get_mut(&peer).map(|thread| {
+                if let Some(peer) = dm {
+                    if let Some(thread) = self.threads.get_mut(&peer) {
                         thread.remove(&address, &id);
-                        &mut thread.chat
-                    }),
+                    }
+                    self.dm_message_gone(peer, id);
+                }
+                let chat = match dm {
+                    Some(peer) => self.threads.get_mut(&peer).map(|thread| &mut thread.chat),
                     None => self.servers[index].chats.get_mut(&channel),
                 };
                 if let Some(chat) = chat {
@@ -2139,6 +2145,10 @@ impl Home {
                     if !self.dm_deleted.contains(id) {
                         for thread in self.threads.values_mut() {
                             thread.deleted(&me, id);
+                        }
+                        let peers: Vec<Id> = self.threads.keys().copied().collect();
+                        for peer in peers {
+                            self.dm_message_gone(peer, *id);
                         }
                     }
                 }
@@ -3214,8 +3224,9 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     hold_order(ui, "dm-request-order", &mut requests);
     ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        // Keyed by the person: a row that goes away mid-click doesn't hand the click on.
         for peer in &shown {
-            dm_row(ui, home, peer, false);
+            ui.push_id(peer, |ui| dm_row(ui, home, peer, false));
         }
         if !requests.is_empty() {
             CollapsingHeader::new(t!("friends.message_requests", number = requests.len()))
@@ -3223,7 +3234,7 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
                 .default_open(false)
                 .show(ui, |ui| {
                     for peer in &requests {
-                        dm_row(ui, home, peer, true);
+                        ui.push_id(peer, |ui| dm_row(ui, home, peer, true));
                     }
                 });
         }
