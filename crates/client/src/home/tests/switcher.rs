@@ -160,6 +160,26 @@ fn quick_switcher_opens_people_channels_and_servers() {
         h.run_steps(3);
         assert!(h.state().settings == Some(Tab::Appearance));
         h.state_mut().settings = None;
+        // Not even when picked before.
+        open(&mut h);
+        assert!(h.query_by_label(t!("settings.language")).is_none());
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+
+        // # finds text channels; a page with the same name is left out.
+        let channels = t!("switcher.channels").to_uppercase();
+        open(&mut h);
+        search(&mut h, "#gen");
+        assert!(h.query_by_label(&channels).is_some());
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        h.state_mut().servers[1].dir.categories[0].channels[0].page = true;
+        open(&mut h);
+        search(&mut h, "#gen");
+        assert!(h.query_by_label(&channels).is_none());
+        h.state_mut().servers[1].dir.categories[0].channels[0].page = false;
+        h.key_press(Key::Escape);
+        h.run_steps(3);
 
         // Escape closes; so does Ctrl+K again.
         open(&mut h);

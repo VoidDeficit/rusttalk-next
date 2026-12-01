@@ -5,12 +5,19 @@
 //! Each kind of result is one `Kind`: a new kind is a variant, its `entries` and,
 //! in `picture`, how its rows look.
 
-use std::collections::{HashSet, VecDeque};
+use std::{
+    collections::{HashSet, VecDeque},
+    rc::Rc,
+};
 
 use eframe::egui::{self, Align2, FontId, Key, Label, Modifiers, Rect, Ui, Vec2, accesskit::Role};
 
 use super::{Home, Tab, View, avatar, channel_icon, face, paint_hovered};
-use crate::{friends::Relation, server::Id, ui};
+use crate::{
+    friends::Relation,
+    server::{ChannelKind, Id},
+    ui,
+};
 
 /// Recent picks kept, shown while the box is empty.
 const RECENT: usize = 5;
@@ -20,6 +27,9 @@ const ROW: f32 = 36.0;
 /// How wide the switcher grows on a roomy window.
 const WIDTH: f32 = 560.0;
 const PICTURE: f32 = 24.0;
+/// Seconds the results are kept while the box and the member lists stay the same,
+/// so a changed name, channel or DM still shows up soon.
+const REFRESH: f64 = 1.0;
 
 #[derive(Default)]
 pub struct Switcher {
@@ -31,6 +41,17 @@ pub struct Switcher {
     selected: usize,
     /// Newest first; this session only.
     recent: VecDeque<Target>,
+    /// The results last shown, with what they were made from.
+    cache: Option<Cache>,
+}
+
+struct Cache {
+    query: String,
+    recent: VecDeque<Target>,
+    /// Each server's member list generation: people and their names come from these.
+    members: Vec<u64>,
+    at: f64,
+    groups: Rc<[Group]>,
 }
 
 impl Switcher {
@@ -41,6 +62,31 @@ impl Switcher {
             recent: std::mem::take(&mut self.recent),
             ..Self::default()
         };
+    }
+
+    /// The results for what is typed: kept from an earlier frame while nothing they
+    /// are made from changed, since a big server makes them slow to build.
+    fn results(&mut self, home: &Home, now: f64) -> Rc<[Group]> {
+        let members: Vec<u64> = (home.servers.iter())
+            .map(|server| server.dir.members.generation())
+            .collect();
+        if let Some(cache) = &self.cache
+            && cache.query == self.query
+            && cache.recent == self.recent
+            && cache.members == members
+            && now - cache.at < REFRESH
+        {
+            return cache.groups.clone();
+        }
+        let groups: Rc<[Group]> = results(home, &self.query, &self.recent).into();
+        self.cache = Some(Cache {
+            query: self.query.clone(),
+            recent: self.recent.clone(),
+            members,
+            at: now,
+            groups: groups.clone(),
+        });
+        groups
     }
 }
 
@@ -77,11 +123,19 @@ impl Kind {
         }
     }
 
-    /// Everything of this kind, in the order to show it before any typing.
-    fn entries(self, home: &Home) -> Vec<Entry> {
+    /// Everything of this kind, in the order to show it before any typing; only the
+    /// channels of `only`'s kind. With a `limit`, people stop once there are that many
+    /// and the `recent` ones are found.
+    fn entries(
+        self,
+        home: &Home,
+        only: Option<Only>,
+        limit: Option<usize>,
+        recent: &VecDeque<Target>,
+    ) -> Vec<Entry> {
         match self {
-            Self::People => people(home),
-            Self::Channels => channels(home),
+            Self::People => people(home, limit, recent),
+            Self::Channels => channels(home, only),
             Self::Servers => servers(home),
             Self::Settings => settings(),
         }
@@ -105,41 +159,58 @@ struct Group {
 }
 
 /// People with a DM first, then the members of every server, once each; never
-/// this person, nor anyone they blocked.
-fn people(home: &Home) -> Vec<Entry> {
+/// this person, nor anyone they blocked. With a `limit`, only that many and the
+/// `recent` ones: names are looked up per person, which adds up on big servers.
+fn people(home: &Home, limit: Option<usize>, recent: &VecDeque<Target>) -> Vec<Entry> {
     let me = *home.identity.certificate.person_id();
     let (dms, requests) = home.dm_split();
     let mut seen: HashSet<Id> = home.servers.iter().map(|s| s.dir.me).collect();
     seen.insert(me);
-    let mut people: Vec<Id> = (dms.into_iter().chain(requests))
-        .filter(|person| seen.insert(*person))
+    let members = (home.servers.iter())
+        .flat_map(|server| server.dir.members.iter())
+        .filter(|member| home.friends.relation(&member.person) != Relation::Blocked)
+        .map(|member| member.person);
+    let limit = limit.unwrap_or(usize::MAX);
+    let mut missing: Vec<Id> = (recent.iter())
+        .filter_map(|target| match target {
+            Target::Person(person) if limit != usize::MAX => Some(*person),
+            _ => None,
+        })
         .collect();
-    for server in &home.servers {
-        for member in server.dir.members.iter() {
-            if home.friends.relation(&member.person) != Relation::Blocked
-                && seen.insert(member.person)
-            {
-                people.push(member.person);
-            }
+    let mut entries = Vec::new();
+    for person in (dms.into_iter().chain(requests).chain(members)).filter(|p| seen.insert(*p)) {
+        let found = missing.iter().position(|p| *p == person);
+        if let Some(at) = found {
+            missing.swap_remove(at);
+        }
+        if entries.len() < limit || found.is_some() {
+            entries.push(Entry {
+                label: home.peer_name(&person),
+                detail: home.shared_names(&person),
+                target: Target::Person(person),
+                icon: "",
+            });
+        }
+        if entries.len() >= limit && missing.is_empty() {
+            break;
         }
     }
-    (people.into_iter())
-        .map(|person| Entry {
-            label: home.peer_name(&person),
-            detail: home.shared_names(&person),
-            target: Target::Person(person),
-            icon: "",
-        })
-        .collect()
+    entries
 }
 
 /// Every channel of every server, as its channel list shows them: the server only
-/// sends the channels this person may read.
-fn channels(home: &Home) -> Vec<Entry> {
+/// sends the channels this person may read. `#` keeps the text channels, `!` the
+/// voice ones.
+fn channels(home: &Home, only: Option<Only>) -> Vec<Entry> {
+    let kind = match only {
+        Some(Only::Text) => Some(ChannelKind::Text),
+        Some(Only::Voice) => Some(ChannelKind::Voice),
+        _ => None,
+    };
     let mut entries = Vec::new();
     for server in &home.servers {
         let channels = server.dir.categories.iter().flat_map(|c| &c.channels);
-        for channel in channels {
+        for channel in channels.filter(|c| kind.is_none_or(|kind| ChannelKind::of(c) == kind)) {
             entries.push(Entry {
                 target: Target::Channel(server.address.clone(), channel.id),
                 label: channel.name.clone(),
@@ -274,16 +345,19 @@ fn score(query: &str, text: &str) -> Option<u32> {
 
 /// What to show for `query`: with an empty box the recent picks, then the start of
 /// each kind; else the matches of each kind, the kind with the best match first.
+/// Settings are found, not listed: only once something is typed, even when recent.
 fn rank(kinds: Vec<(Kind, Vec<Entry>)>, query: &str, recent: &VecDeque<Target>) -> Vec<Group> {
     if query.trim().is_empty() {
-        let all: Vec<&Entry> = kinds.iter().flat_map(|(_, entries)| entries).collect();
+        let all: Vec<&Entry> = (kinds.iter())
+            .filter(|(kind, _)| *kind != Kind::Settings)
+            .flat_map(|(_, entries)| entries)
+            .collect();
         let recent: Vec<Entry> = (recent.iter())
             .filter_map(|target| all.iter().find(|entry| entry.target == *target))
             .map(|entry| (*entry).clone())
             .collect();
         let mut groups = Vec::new();
         for (kind, entries) in &kinds {
-            // Settings are found, not listed: only once something is typed.
             if *kind == Kind::Settings {
                 continue;
             }
@@ -368,12 +442,8 @@ fn narrow(query: &str) -> (Option<Only>, &str) {
 
 fn results(home: &Home, query: &str, recent: &VecDeque<Target>) -> Vec<Group> {
     let (only, query) = narrow(query);
-    let voice = |entry: &Entry| match &entry.target {
-        Target::Channel(address, channel) => (home.servers.iter())
-            .find(|server| server.address == *address)
-            .is_some_and(|server| server.is_voice(channel)),
-        _ => false,
-    };
+    // An empty box shows only the start of each kind, past the recent picks.
+    let limit = query.trim().is_empty().then_some(PER_KIND + RECENT);
     let kinds = (Kind::ALL.into_iter())
         .filter(|kind| match only {
             None => true,
@@ -381,13 +451,7 @@ fn results(home: &Home, query: &str, recent: &VecDeque<Target>) -> Vec<Group> {
             Some(Only::Text | Only::Voice) => *kind == Kind::Channels,
             Some(Only::Servers) => *kind == Kind::Servers,
         })
-        .map(|kind| {
-            let mut entries = kind.entries(home);
-            if let Some(only @ (Only::Text | Only::Voice)) = only {
-                entries.retain(|entry| voice(entry) == (only == Only::Voice));
-            }
-            (kind, entries)
-        })
+        .map(|kind| (kind, kind.entries(home, only, limit, recent)))
         .collect();
     rank(kinds, query, recent)
 }
@@ -477,7 +541,7 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
         if field.changed() {
             switcher.selected = 0;
         }
-        let groups = results(home, &switcher.query, &switcher.recent);
+        let groups = switcher.results(home, now);
         let count: usize = groups.iter().map(|group| group.entries.len()).sum();
         if count > 0 {
             switcher.selected = (switcher.selected + count * up + down - up) % count;
@@ -499,7 +563,7 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
             .max_height(room)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for group in &groups {
+                for group in groups.iter() {
                     ui.add_space(ui::SPACE_XS);
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
