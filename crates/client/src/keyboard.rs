@@ -1,5 +1,5 @@
 //! The text the on-screen keyboard edits, kept in step with the focused egui
-//! field: shared by Android (`android`) and iOS (`ios`).
+//! field, for Android (`android`) and iOS (`ios::text_view`).
 //!
 //! The keyboard edits a text buffer of its own. The buffer holds a stretch of the
 //! focused egui field around its cursor (nothing for secrets), so the keyboard can
@@ -25,6 +25,57 @@ const MAX_SEED: usize = 1000;
 pub struct Buffer {
     pub text: Zeroizing<String>,
     pub selection: (usize, usize),
+}
+
+impl Buffer {
+    /// From UTF-16, with the selection in UTF-16 units as Java and UIKit count them
+    /// (past the end is the end). Every copy of the text is wiped when dropped.
+    pub fn from_utf16(units: &[u16], selection: (usize, usize)) -> Self {
+        // Room for the longest result, so the string never moves and leaves a copy.
+        let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
+        let mut starts = Vec::with_capacity(units.len());
+        let mut unit = 0;
+        for c in char::decode_utf16(units.iter().copied()) {
+            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+            starts.push(unit);
+            unit += c.len_utf16();
+            text.push(c);
+        }
+        let at = |offset: usize| starts.partition_point(|&s| s < offset);
+        let (a, b) = (at(selection.0), at(selection.1));
+        Self {
+            text,
+            selection: (a.min(b), a.max(b)),
+        }
+    }
+
+    /// To UTF-16, with the selection in UTF-16 units.
+    pub fn to_utf16(&self) -> (Zeroizing<Vec<u16>>, (usize, usize)) {
+        // Never more units than UTF-8 bytes, so the vector never moves either.
+        let mut units = Zeroizing::new(Vec::with_capacity(self.text.len()));
+        let mut selection = (None, None);
+        for (index, c) in self.text.chars().enumerate() {
+            if index == self.selection.0 {
+                selection.0 = Some(units.len());
+            }
+            if index == self.selection.1 {
+                selection.1 = Some(units.len());
+            }
+            let mut pair = [0; 2];
+            units.extend_from_slice(c.encode_utf16(&mut pair));
+        }
+        let end = units.len();
+        (
+            units,
+            (selection.0.unwrap_or(end), selection.1.unwrap_or(end)),
+        )
+    }
+}
+
+/// Whether the keyboard typed just a newline: its Return key, which is Enter for
+/// egui. A newline inside longer text (a paste) stays text.
+pub fn is_return(units: &[u16]) -> bool {
+    units == [u16::from(b'\n')]
 }
 
 /// The field's text around its cursor, which the buffer starts with.
@@ -98,14 +149,14 @@ pub fn share_field(
 }
 
 /// Whether `field` shared itself.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn has_shared(ctx: &Context, field: Id) -> bool {
     ctx.data(|data| data.get_temp::<SharedField>(shared_id()))
         .is_some_and(|shared| shared.field == field)
 }
 
 /// Forget what the last field shared, unless it is `keep` (the newly focused one).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn forget_shared(ctx: &Context, keep: Option<Id>) {
     if !keep.is_some_and(|field| has_shared(ctx, field)) {
         ctx.data_mut(|data| data.remove::<SharedField>(shared_id()));
@@ -569,5 +620,99 @@ pub mod tests {
         assert!(
             matches!(&events[..], [Event::Text(a), Event::Paste(b)] if a.is_empty() && b.is_empty())
         );
+    }
+
+    #[test]
+    fn utf16_with_emoji_and_surrogates() {
+        // "a😀b": a=0, 😀=1..3 (a surrogate pair), b=3; UIKit counts in units.
+        let units: Vec<u16> = "a😀b".encode_utf16().collect();
+        let buffer = Buffer::from_utf16(&units, (3, 1));
+        assert_eq!(&*buffer.text, "a😀b");
+        assert_eq!(buffer.selection, (1, 2));
+        let (back, selection) = buffer.to_utf16();
+        assert_eq!(&back[..], &units[..]);
+        assert_eq!(selection, (1, 3));
+        // Past the end is the end; inside a pair is after it.
+        assert_eq!(Buffer::from_utf16(&units, (9, 9)).selection, (3, 3));
+        assert_eq!(Buffer::from_utf16(&units, (2, 2)).selection, (2, 2));
+        // A lone surrogate becomes U+FFFD, one character.
+        let lone = Buffer::from_utf16(&[0xd83d, u16::from(b'x')], (2, 2));
+        assert_eq!(&*lone.text, "\u{fffd}x");
+        assert_eq!(lone.selection, (2, 2));
+        assert_eq!(Buffer::default().to_utf16().1, (0, 0));
+    }
+
+    #[test]
+    fn kana_composed_into_kanji() {
+        // Japanese input: marked text grows, then the candidate replaces it.
+        let mut field = Field::new("", false, (0, 0));
+        field.keyboard("か", (1, 1));
+        field.keyboard("かん", (2, 2));
+        field.keyboard("かんじ", (3, 3));
+        field.keyboard("漢字", (2, 2));
+        assert_eq!(field.text, "漢字");
+        assert_eq!(field.cursor(), (2, 2));
+    }
+
+    #[test]
+    fn kana_composed_into_kanji_mid_text() {
+        let mut field = Field::new("今日はです", false, (3, 3));
+        field.keyboard("今日はかです", (4, 4));
+        field.keyboard("今日はかんです", (5, 5));
+        field.keyboard("今日はかんじです", (6, 6));
+        field.keyboard("今日は漢字です", (5, 5));
+        assert_eq!(field.text, "今日は漢字です");
+        assert_eq!(field.cursor(), (5, 5));
+    }
+
+    #[test]
+    fn autocorrect_mid_text() {
+        // A space after "lonly" in the middle: the keyboard corrects the word as
+        // well. The diff only sees "e" and the space; the cursor follows next frame.
+        let mut field = Field::new("I am lonly here", false, (10, 10));
+        field.keyboard("I am lonely  here", (12, 12));
+        assert_eq!(field.text, "I am lonely  here");
+        field.keyboard("I am lonely  here", (12, 12));
+        assert_eq!(field.cursor(), (12, 12));
+        // Undoing the correction puts the typed word back.
+        field.keyboard("I am lonly  here", (11, 11));
+        assert_eq!(field.text, "I am lonly  here");
+    }
+
+    #[test]
+    fn a_dictated_sentence_lands_at_the_cursor() {
+        let mut field = Field::new("ab", false, (1, 1));
+        let sentence = "this is a long dictated sentence, with punctuation. ".repeat(20);
+        let typed = format!("a{sentence}b");
+        let at = 1 + sentence.chars().count();
+        field.keyboard(&typed, (at, at));
+        assert_eq!(field.text, typed);
+        assert_eq!(field.cursor(), (at, at));
+    }
+
+    #[test]
+    fn the_buffer_restarts_after_send() {
+        let mut field = Field::new("", false, (0, 0));
+        field.keyboard("hi", (2, 2));
+        // Return sent the message: the app emptied the field.
+        field.text.clear();
+        set_cursor(&field.ctx, Id::unique(FIELD), (0, 0));
+        field.frame(Vec::new());
+        assert!(field.keyboard("hi", (2, 2)).restart);
+        assert_eq!(field.text, "");
+        let seed = Seed::around(&field.text, field.cursor());
+        field.bridge.start(field.cursor(), seed);
+        assert!(field.bridge.buffer().text.is_empty());
+        field.keyboard("N", (1, 1));
+        assert_eq!(field.text, "N");
+    }
+
+    #[test]
+    fn only_a_lone_newline_is_return() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+        assert!(is_return(&units("\n")));
+        for text in ["", "a", "\n\n", "a\n", "\r\n", " "] {
+            assert!(!is_return(&units(text)), "{text:?}");
+        }
     }
 }

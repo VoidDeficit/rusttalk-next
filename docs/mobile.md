@@ -65,10 +65,17 @@ The unsigned IPA, signed and installed with xtool, starts on a real iPhone.
   and the focused field is scrolled to the middle of what is left (the button
   under it shows too). Frames keep coming every 100 ms while a field has focus
   and for a moment after the keyboard moved; the log notes each change (`iOS
-  keyboard`, in points). winit sends Return as the text "\n", which egui-winit
-  drops, so the app replaces winit's view's `insertText:` once with one that
-  notes a Return and then calls winit's: Return reaches egui as Enter, which
-  ends a one-line field (closing the keyboard) and is a new line in a text box.
+  keyboard`, in points). winit's view only takes plain keys (`UIKeyInput`), so
+  it had no suggestions or autocorrect, and kana, pinyin and hangul keyboards
+  typed nothing. While a field has focus, a hidden 1-point `UITextView`
+  (`src/ios/text_view.rs`) is the first responder instead (winit's view passes
+  `becomeFirstResponder` and `resignFirstResponder` on to it), so UIKit does
+  composing, autocorrect, predictions, dictation and paste. It holds the field's
+  text around the cursor and syncs through the same bridge as Android
+  (`src/keyboard.rs`); recovery words get no suggestions and passwords are
+  secure entry, and it sits on egui's cursor so the candidate window shows there.
+  Return reaches egui as Enter (the view's delegate turns a typed "\n" into it),
+  which ends a one-line field (closing the keyboard) and is a new line in a text box.
   Tapping outside the field ends the focus and closes the keyboard. Phones never
   give a field focus by themselves (desktops focus a screen's first field), as
   that would open the keyboard again right after a tap closed it.

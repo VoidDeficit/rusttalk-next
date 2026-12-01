@@ -186,9 +186,8 @@ pub fn input(ctx: &Context, raw_input: &mut RawInput) {
 /// Tapping a text field asks egui for focus (again, when it has it), which also
 /// interrupts the keyboard's typing: egui-winit then turns the keyboard off and on
 /// (winit hides and shows Android's, and resigns and becomes first responder on
-/// iOS), so it closes and opens again. Phones gain nothing from it: iOS has no
-/// composing in winit, and on Android `keyboard::Bridge` starts the keyboard's
-/// buffer over itself. egui forgets the request at the start of a pass, so such a
+/// iOS), so it closes and opens again. Phones gain nothing from it:
+/// `keyboard::Bridge` starts the keyboard's buffer over itself. egui forgets the request at the start of a pass, so such a
 /// frame runs another pass without input, which draws the same and keeps the
 /// keyboard up.
 fn keep_keyboard(response: &egui::Response) {

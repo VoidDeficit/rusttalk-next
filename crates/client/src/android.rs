@@ -53,55 +53,20 @@ fn whole_chars(bytes: &[u8]) -> &[u8] {
 
 impl Buffer {
     /// From Java's modified UTF-8, with the selection in UTF-16 units as Java
-    /// counts them. Every copy of the text is wiped when dropped.
+    /// counts them (-1 for none: the end). Every copy of the text is wiped.
     pub fn from_java(bytes: &[u8], selection: (i32, i32)) -> Self {
         let units = Zeroizing::new(utf16_units(bytes));
-        // Room for the longest result, so the string never moves and leaves a copy.
-        let mut text = Zeroizing::new(String::with_capacity(units.len() * 3));
-        let mut starts = Vec::with_capacity(units.len());
-        let mut unit = 0;
-        for c in char::decode_utf16(units.iter().copied()) {
-            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            starts.push(unit);
-            unit += c.len_utf16();
-            text.push(c);
-        }
-        // No selection (-1) means the end.
-        let at = |offset: i32| {
-            usize::try_from(offset).map_or(starts.len(), |o| starts.partition_point(|&s| s < o))
-        };
-        let (a, b) = (at(selection.0), at(selection.1));
-        Self {
-            text,
-            selection: (a.min(b), a.max(b)),
-        }
+        let unit = |offset: i32| usize::try_from(offset).unwrap_or(usize::MAX);
+        Self::from_utf16(&units, (unit(selection.0), unit(selection.1)))
     }
 
     /// To Java's modified UTF-8 ending in NUL, with the selection in UTF-16 units.
     pub fn to_java(&self) -> (Zeroizing<Vec<u8>>, (i32, i32)) {
-        // At most 6 bytes a character, so the vector never moves either.
-        let mut bytes = Zeroizing::new(Vec::with_capacity(self.text.len() * 2 + 1));
-        let (mut units, mut selection) = (0, (0, 0));
-        let mut count = 0;
-        for (index, c) in self.text.chars().enumerate() {
-            if index == self.selection.0 {
-                selection.0 = units;
-            }
-            if index == self.selection.1 {
-                selection.1 = units;
-            }
-            let mut pair = [0; 2];
-            for &unit in c.encode_utf16(&mut pair).iter() {
-                push_modified_utf8(&mut bytes, unit);
-            }
-            units += c.len_utf16();
-            count = index + 1;
-        }
-        if self.selection.0 >= count {
-            selection.0 = units;
-        }
-        if self.selection.1 >= count {
-            selection.1 = units;
+        let (units, selection) = self.to_utf16();
+        // At most 3 bytes a unit, so the vector never moves.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(units.len() * 3 + 1));
+        for &unit in units.iter() {
+            push_modified_utf8(&mut bytes, unit);
         }
         bytes.push(0);
         let as_i32 = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);

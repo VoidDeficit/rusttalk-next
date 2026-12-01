@@ -365,7 +365,7 @@ impl Widget for Field<'_> {
 pub fn share_with_keyboard(output: &egui::text_edit::TextEditOutput, secret: bool) {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::phone_clipboard::menu(output, secret);
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     if output.response.response.has_focus() {
         let response = &output.response.response;
         crate::keyboard::share_field(
@@ -376,7 +376,7 @@ pub fn share_with_keyboard(output: &egui::text_edit::TextEditOutput, secret: boo
             secret,
         );
     }
-    #[cfg(not(any(target_os = "android", test)))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", test)))]
     let _ = (output, secret);
 }
 
@@ -402,7 +402,7 @@ fn keep_private(ctx: &egui::Context) {
 }
 
 /// Whether the field was marked [`Field::private`].
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn is_private(ctx: &egui::Context, field: egui::Id) -> bool {
     ctx.data(|data| data.get_temp(private_id(field))) == Some(ctx.cumulative_pass_nr())
 }

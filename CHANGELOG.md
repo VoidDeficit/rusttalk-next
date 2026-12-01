@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- On iPhone and iPad the keyboard shows suggestions, autocorrects and checks spelling, and Japanese, Chinese and Korean keyboards type again.
+
 ## v0.13.0 - 2026-12-01
 
 - What's new and Updates in Settings no longer show their title twice.
