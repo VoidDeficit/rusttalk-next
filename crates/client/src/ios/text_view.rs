@@ -7,9 +7,15 @@
 //! does all of that. It holds the field's text around the cursor (nothing for
 //! secrets), and `keyboard::Bridge` turns its changes into the same changes in the
 //! field, as on Android. Everything runs on the main thread.
+//!
+//! Return and a Backspace with nothing before the view's caret are keys for egui,
+//! and a paste is egui's `Paste`: each waits in `PENDING` with the view's text as
+//! it was then, so egui gets what was typed before it, then it, and only on the
+//! next frame what was typed after it.
 
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    collections::VecDeque,
     ptr::NonNull,
 };
 
@@ -23,7 +29,7 @@ use objc2::{
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSRange, NSString};
 use objc2_ui_kit::{
-    UIColor, UIEdgeInsets, UIResponder, UIScrollView, UITextAutocapitalizationType,
+    UIColor, UIEdgeInsets, UIPasteboard, UIResponder, UIScrollView, UITextAutocapitalizationType,
     UITextAutocorrectionType, UITextInput as _, UITextInputTraits as _, UITextSmartDashesType,
     UITextSmartInsertDeleteType, UITextSmartQuotesType, UITextSpellCheckingType, UITextView,
     UIView,
@@ -31,8 +37,8 @@ use objc2_ui_kit::{
 use zeroize::Zeroizing;
 
 use crate::keyboard::{
-    Bridge, Buffer, Focus, Kind, Step, cursor, forget_shared, has_shared, is_return, set_cursor,
-    start, wipe_text,
+    Bridge, Buffer, Focus, Kind, Seed, Step, cursor, forget_shared, has_shared, is_return,
+    set_cursor, start_keeping, wipe_text,
 };
 
 /// Frames a newly focused field gets to share its text before the buffer starts
@@ -44,8 +50,10 @@ thread_local! {
     /// view holds weakly).
     static VIEW: OnceCell<(Retained<TextView>, Retained<Delegate>)> = const { OnceCell::new() };
     static STATE: RefCell<State> = RefCell::default();
-    /// Return presses not yet sent to egui as Enter.
-    static RETURNS: Cell<u32> = const { Cell::new(0) };
+    /// Keys and pastes egui hasn't had yet, each with the view's text just before.
+    static PENDING: RefCell<VecDeque<(Buffer, Action)>> = RefCell::default();
+    /// The focused field is a secret: the view keeps no undo history.
+    static SECRET: Cell<bool> = const { Cell::new(false) };
     /// For the view's changes to paint a frame.
     static CTX: OnceCell<Context> = const { OnceCell::new() };
 }
@@ -59,6 +67,13 @@ struct State {
     start: bool,
     on_focus: bool,
     waited: u8,
+    /// What the keyboard typed after a pending key, for the restarted field.
+    carried: Vec<Event>,
+}
+
+enum Action {
+    Key(Key),
+    Paste(Zeroizing<String>),
 }
 
 define_class!(
@@ -91,6 +106,41 @@ define_class!(
             // SAFETY: UITextView's own method, with the same arguments.
             unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] }
         }
+
+        /// Nothing before the caret here, but the field may have more (a secret
+        /// starts empty, and the view holds only some of a long text): egui
+        /// deletes it.
+        #[unsafe(method(deleteBackward))]
+        fn delete_backward(&self) {
+            if selection(self) == (0, 0) && self.markedTextRange().is_none() {
+                queue(self, Action::Key(Key::Backspace));
+                return;
+            }
+            // SAFETY: UITextView's own method.
+            unsafe { msg_send![super(self), deleteBackward] }
+        }
+
+        /// A paste is egui's `Paste` (the recovery words spread over their
+        /// fields), never typing: one pasted line break would be Return. Read here,
+        /// as part of the person's paste, so iOS doesn't ask first.
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            // SAFETY: the general pasteboard, on the main thread.
+            let text = unsafe { UIPasteboard::generalPasteboard().string() };
+            if let Some(text) = text.filter(|text| text.length() > 0) {
+                queue(self, Action::Paste(Zeroizing::new(text.to_string())));
+            }
+        }
+
+        /// No undo history for secrets: undo would bring erased words back.
+        #[unsafe(method_id(undoManager))]
+        fn undo_manager(&self) -> Option<Retained<AnyObject>> {
+            match SECRET.get() {
+                true => None,
+                // SAFETY: UIResponder's own method.
+                false => unsafe { msg_send![super(self), undoManager] },
+            }
+        }
     }
 );
 
@@ -114,10 +164,9 @@ define_class!(
     impl Delegate {
         /// Return is Enter for egui (send, or a new line), not text.
         #[unsafe(method(textView:shouldChangeTextInRange:replacementText:))]
-        fn should_change(&self, _view: &UITextView, _range: NSRange, text: &NSString) -> Bool {
+        fn should_change(&self, view: &UITextView, _range: NSRange, text: &NSString) -> Bool {
             if is_return(&units(text)) {
-                RETURNS.set(RETURNS.get() + 1);
-                repaint();
+                queue(view, Action::Key(Key::Enter));
                 return Bool::NO;
             }
             Bool::YES
@@ -134,6 +183,12 @@ define_class!(
         }
     }
 );
+
+fn queue(view: &UITextView, action: Action) {
+    let before = read(view);
+    PENDING.with_borrow_mut(|pending| pending.push_back((before, action)));
+    repaint();
+}
 
 fn repaint() {
     CTX.with(|ctx| {
@@ -258,15 +313,19 @@ fn units(text: &NSString) -> Zeroizing<Vec<u16>> {
     units
 }
 
-// `selectedRanges` replaces these from iOS 18 only; one range is all there is here.
+/// The view's selection in UTF-16 units.
+// `selectedRanges` replaces this from iOS 18 only; one range is all there is here.
 #[expect(deprecated)]
-fn read(view: &TextView) -> Buffer {
+fn selection(view: &UITextView) -> (usize, usize) {
     let range = view.selectedRange();
-    let selection = (range.location, range.location.saturating_add(range.length));
-    Buffer::from_utf16(&units(&view.text()), selection)
+    (range.location, range.location.saturating_add(range.length))
 }
 
-/// Start the view's text over, ending any composing.
+fn read(view: &UITextView) -> Buffer {
+    Buffer::from_utf16(&units(&view.text()), selection(view))
+}
+
+/// Start the view's text over, ending any composing, with no undo history.
 #[expect(deprecated)]
 fn write(view: &TextView, buffer: &Buffer) {
     let (units, (a, b)) = buffer.to_utf16();
@@ -281,10 +340,18 @@ fn write(view: &TextView, buffer: &Buffer) {
     };
     view.setText(Some(&text));
     view.setSelectedRange(NSRange::new(a, b - a));
+    // SAFETY: UIResponder's undo manager (the view's own, or none), main thread.
+    unsafe {
+        let undo: Option<Retained<AnyObject>> = msg_send![view, undoManager];
+        if let Some(undo) = undo {
+            let _: () = msg_send![&*undo, removeAllActions];
+        }
+    }
 }
 
 /// Suggestions, autocorrect and spell check for normal fields; none of them, and
-/// no learning, for recovery words and passwords.
+/// no learning, for recovery words and passwords. Both secrets are secure entry,
+/// so third-party keyboards never see them (iOS swaps in its own).
 fn set_traits(view: &TextView, kind: Kind) {
     let normal = kind == Kind::Normal;
     let (autocorrect, spelling, capitals, quotes, dashes, spacing) = match normal {
@@ -311,7 +378,8 @@ fn set_traits(view: &TextView, kind: Kind) {
     view.setSmartQuotesType(quotes);
     view.setSmartDashesType(dashes);
     view.setSmartInsertDeleteType(spacing);
-    view.setSecureTextEntry(kind == Kind::Password);
+    view.setSecureTextEntry(!normal);
+    SECRET.set(!normal);
     if view.isFirstResponder() {
         // The keyboard is up: it reads the new traits now.
         view.reloadInputViews();
@@ -319,28 +387,41 @@ fn set_traits(view: &TextView, kind: Kind) {
 }
 
 /// From `ios::input`, before egui sees the frame's input: what the keyboard typed
-/// since the last frame, then its Return presses.
+/// since the last frame. A pending key or paste goes after what was typed before
+/// it; what came after it waits for the next frame, after egui handled it.
 pub fn input(ctx: &Context, events: &mut Vec<Event>) {
     CTX.with(|cell| {
         cell.get_or_init(|| ctx.clone());
     });
-    if let Some(view) = view() {
-        STATE.with_borrow_mut(|state| sync(ctx, &view, state, events));
-    }
-    for _ in 0..RETURNS.replace(0) {
-        for pressed in [true, false] {
-            events.push(Event::Key {
-                key: Key::Enter,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
+    let Some(view) = view() else { return };
+    STATE.with_borrow_mut(|state| {
+        events.append(&mut state.carried);
+        match PENDING.with_borrow_mut(VecDeque::pop_front) {
+            Some((before, action)) => {
+                sync(ctx, state, &before, events);
+                match action {
+                    Action::Key(key) => {
+                        for pressed in [true, false] {
+                            events.push(Event::Key {
+                                key,
+                                physical_key: None,
+                                pressed,
+                                repeat: false,
+                                modifiers: Modifiers::NONE,
+                            });
+                        }
+                    }
+                    Action::Paste(text) => events.push(Event::Paste(text.to_string())),
+                }
+                ctx.request_repaint();
+            }
+            None => sync(ctx, state, &read(&view), events),
         }
-    }
+    });
 }
 
-fn sync(ctx: &Context, view: &TextView, state: &mut State, events: &mut Vec<Event>) {
+/// Turn the view's text into changes of the focused field.
+fn sync(ctx: &Context, state: &mut State, buffer: &Buffer, events: &mut Vec<Event>) {
     // Focus moves are handled at the frame end (`frame_end`).
     let focused = ctx.memory(|memory| memory.focused());
     let Some(field) = focused
@@ -352,32 +433,11 @@ fn sync(ctx: &Context, view: &TextView, state: &mut State, events: &mut Vec<Even
     let Some(cursor) = cursor(ctx, field) else {
         return;
     };
-    if state.start {
-        // A field shares itself from its first frame with focus.
-        if !has_shared(ctx, field) && state.waited < SHARE_WAIT {
-            state.waited += 1;
-            ctx.request_repaint();
-            return;
-        }
-        let at = start(ctx, &mut state.bridge, field, cursor, state.on_focus);
-        if at != cursor {
-            set_cursor(ctx, field, at);
-        }
-        state.start = false;
-        state.on_focus = false;
-        write(view, state.bridge.buffer());
-        return;
-    }
-    let change = state.bridge.update(cursor, &read(view), events);
+    let change = state.bridge.update(cursor, buffer, events);
     if let Some(range) = change.cursor {
         set_cursor(ctx, field, range);
     }
-    if change.restart {
-        // The cursor moved in the field (a tap, or sending emptied it).
-        state.bridge = Bridge::default();
-        state.start = true;
-        ctx.request_repaint();
-    }
+    // A restart (the cursor moved) happens at the frame end, keeping the edits.
 }
 
 /// From `ios::frame`, at the end of the frame: wipe the typed text egui got, set
@@ -410,6 +470,7 @@ pub fn frame_end(ctx: &Context, offset: eframe::egui::Vec2) {
                 Step::Wipe | Step::CountActions => {}
             }
         }
+        restart(ctx, &view, state, focused.filter(|_| ime.is_some()));
     });
     if let Some(ime) = ime {
         place(&view, ime.cursor_rect, offset, ctx.zoom_factor());
@@ -422,7 +483,58 @@ fn forget(ctx: &Context, view: &TextView, state: &mut State, focused: Option<Id>
     state.start = true;
     state.on_focus = true;
     state.waited = 0;
+    state.carried.clear();
+    PENDING.with_borrow_mut(VecDeque::clear);
     write(view, &Buffer::default());
+}
+
+/// At the frame end, before UIKit can type again: start the view over for the
+/// field with focus (`field`) if focus or its cursor moved this frame. Text typed
+/// that the field hasn't had yet (after a pending key) is kept.
+fn restart(ctx: &Context, view: &TextView, state: &mut State, field: Option<Id>) {
+    let Some(field) = field else { return };
+    let Some(cursor) = cursor(ctx, field) else {
+        return;
+    };
+    if !state.start && state.bridge.follows(cursor) {
+        return;
+    }
+    // A field shares itself from its first frame with focus. Until then the
+    // (empty) view stands for its cursor, so nothing typed meanwhile is lost.
+    if state.start && !has_shared(ctx, field) && state.waited < SHARE_WAIT {
+        state.waited += 1;
+        if !state.bridge.follows(cursor) {
+            state.bridge.start(cursor, Seed::default());
+            write(view, state.bridge.buffer());
+        }
+        ctx.request_repaint();
+        return;
+    }
+    let live = read(view);
+    let on_focus = std::mem::take(&mut state.on_focus);
+    let carried = &mut state.carried;
+    let at = start_keeping(
+        ctx,
+        &mut state.bridge,
+        field,
+        cursor,
+        on_focus,
+        &live,
+        carried,
+    );
+    state.start = false;
+    if at != cursor {
+        set_cursor(ctx, field, at);
+    }
+    let buffer = state.bridge.buffer();
+    write(view, buffer);
+    // Keys still waiting now follow the new text.
+    PENDING.with_borrow_mut(|pending| {
+        for (before, _) in pending.iter_mut() {
+            *before = buffer.clone();
+        }
+    });
+    ctx.request_repaint();
 }
 
 /// Put the view on egui's cursor (`offset`: where egui's screen starts, in egui

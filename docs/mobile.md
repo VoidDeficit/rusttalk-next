@@ -72,8 +72,12 @@ The unsigned IPA, signed and installed with xtool, starts on a real iPhone.
   `becomeFirstResponder` and `resignFirstResponder` on to it), so UIKit does
   composing, autocorrect, predictions, dictation and paste. It holds the field's
   text around the cursor and syncs through the same bridge as Android
-  (`src/keyboard.rs`); recovery words get no suggestions and passwords are
-  secure entry, and it sits on egui's cursor so the candidate window shows there.
+  (`src/keyboard.rs`), starting over at the end of each frame whose focus or
+  cursor moved. Recovery words and passwords get no suggestions, secure entry
+  (so third-party keyboards never see them) and no undo history. A paste
+  reaches egui as `Paste`, and Backspace with nothing before the view's caret
+  as Backspace; text typed after a Return waits until egui handled it. The view
+  sits on egui's cursor so the candidate window shows there.
   Return reaches egui as Enter (the view's delegate turns a typed "\n" into it),
   which ends a one-line field (closing the keyboard) and is a new line in a text box.
   Tapping outside the field ends the focus and closes the keyboard. Phones never
