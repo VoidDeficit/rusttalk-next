@@ -5826,7 +5826,19 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 (At::Dm(peer), Some(Command::Send(draft))) => {
                     send_dm(servers, &targets, chat, toast, now, (me, peer), draft);
                 }
-                (At::Channel(index, _), Some(command)) => servers[index].send(command),
+                (At::Channel(index, _), Some(command)) => {
+                    let id = match &command {
+                        Command::Send(draft) => Some(draft.id),
+                        _ => None,
+                    };
+                    // Refused (a role preview): what showed at once goes back.
+                    if !servers[index].sends(command)
+                        && let Some(id) = id
+                    {
+                        chat.unvote(me, &id);
+                        chat.unedit(&id);
+                    }
+                }
                 (At::Dm(_), Some(_)) | (_, None) => {}
             }
             attach
@@ -5870,6 +5882,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     };
     for (at, msg) in chat.messages.iter().enumerate() {
         if matches!(msg.body, Body::Friend(signal, _) if !friends::shown(signal))
+            || chat.deleting(&msg.id)
             || matches!(
                 msg.body,
                 Body::Poke(_) | Body::PollPart(_) | Body::VoiceRequest(_)
@@ -6203,8 +6216,13 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         Some(Pick::Poll(part)) => {
             if let Some(mut draft) = poll_draft(key, String::new(), part) {
                 chat.vote(me, &mut draft, now_secs());
+                let id = draft.id;
                 match at {
-                    At::Channel(index, _) => servers[index].send(Command::Send(draft)),
+                    At::Channel(index, _) => {
+                        if !servers[index].sends(Command::Send(draft)) {
+                            chat.unvote(me, &id);
+                        }
+                    }
                     At::Dm(peer) => send_dm(servers, &targets, chat, toast, now, (me, peer), draft),
                 }
             }
@@ -6321,19 +6339,22 @@ fn send_dm(
             .find(|msg| msg.id == original && msg.person == me)
             .map(|msg| &msg.replicas)
     });
-    let mut sent = false;
+    let mut sent = 0;
     for server in targets.iter().map(|index| &servers[*index]) {
         if server.status != Status::Online
             || holders.is_some_and(|holders| !holders.contains(&server.address))
         {
             continue;
         }
-        server.send(Command::Send(Draft {
+        let copy = Command::Send(Draft {
             peer: Some(peer),
             ..draft.clone()
-        }));
-        sent = true;
+        });
+        sent += usize::from(server.sends(copy));
     }
+    // What showed at once goes back only when every copy failed.
+    chat.sending_to(&draft.id, sent.max(1));
+    let sent = sent > 0;
     if !sent && draft.poll.is_some() {
         chat.unvote(me, &draft.id);
         *toast = Some((t!("home.waiting_try_again").into(), now + 6.0));
@@ -7305,6 +7326,22 @@ fn message(
 ) -> Option<Pick> {
     let names = |person: &Id| member_name(dir, person);
     let me = dir.me;
+    // My edit on its way shows in place of what the server has, dimmed below.
+    let sending = chat
+        .edit_sending(msg)
+        .filter(|_| matches!(msg.body, Body::Text(_)));
+    let pending;
+    let msg = match sending {
+        Some(text) => {
+            pending = Msg {
+                body: Body::Text(text.to_owned()),
+                ..msg.clone()
+            };
+            &pending
+        }
+        None => msg,
+    };
+    let sending = sending.is_some();
     if let Body::Notice {
         name,
         action,
@@ -7420,7 +7457,6 @@ fn message(
                                     && msg.files.is_empty()
                                     && msg.live.is_none();
                                 // An edit on its way is dimmed, as a message sending is.
-                                let sending = chat.edit_sending(msg);
                                 ui.scope(|ui| {
                                     if sending {
                                         ui.multiply_opacity(0.6);
@@ -8446,13 +8482,17 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
     if let Some((index, command)) = command {
         // Picking another server for a DM report looks its reviewers up, dialog open.
         let looking_up = matches!(command, Command::ReportRecipients { .. });
+        let deleted = match &command {
+            Command::Delete(channel, id, ..) => Some((*channel, *id)),
+            _ => None,
+        };
         // A deleted message goes at once; it comes back if the delete fails.
-        if let Command::Delete(channel, id, ..) = &command
-            && let Some(chat) = home.servers[index].chats.get_mut(channel)
+        if home.servers[index].sends(command)
+            && let Some((channel, id)) = deleted
+            && let Some(chat) = home.servers[index].chats.get_mut(&channel)
         {
-            chat.hide(id);
+            chat.hide(&id);
         }
-        home.servers[index].send(command);
         close |= !looking_up;
     }
     if let Some((peer, id)) = delete_dm {

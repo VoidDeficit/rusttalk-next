@@ -621,6 +621,7 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
     let mut older = can_page && !query.is_empty();
     let mut reply = (None, None);
     let mut posts = posts(&chat.messages);
+    posts.retain(|post| !chat.deleting(&post.msg.id));
     for post in posts
         .iter_mut()
         .filter(|post| matches!(post.msg.body, Body::Text(_)))
@@ -823,7 +824,7 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
                         let (replies, nested) = thread(&chat.messages, id);
                         let mut last: Option<&Msg> = None;
                         for msg in replies.iter() {
-                            if matches!(msg.body, Body::PollPart(_)) {
+                            if matches!(msg.body, Body::PollPart(_)) || chat.deleting(&msg.id) {
                                 continue;
                             }
                             let start = !last.is_some_and(|prev| {
@@ -1098,7 +1099,10 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
     }
     // A link gets its preview card, as in the chat; whatever follows waits behind it.
     for mut draft in outgoing {
-        chat.vote(me, &mut draft, super::now_secs());
+        // A role preview sends nothing, so nothing shows as sent.
+        if home.servers[index].view_as.is_none() {
+            chat.vote(me, &mut draft, super::now_secs());
+        }
         if let Some(draft) = queue_preview(ui, &home.voice, &mut home.sending, &to, draft) {
             dispatch(chat, &home.servers[index].commands, draft);
         }

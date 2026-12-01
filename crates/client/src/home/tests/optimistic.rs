@@ -222,16 +222,26 @@ fn an_edit_shows_at_once_and_goes_back_when_it_fails() {
     assert!(chat.messages[0].body == Body::Text("Sushi tonight?".into()));
 }
 
+/// The delete dialog for `TARGET`, on the fixture's home.
+fn delete_dialog(fixture: &mut Harness<'static, Option<Home>>) -> Harness<'static, Home> {
+    let mut home = fixture.state_mut().take().unwrap();
+    home.dialog = Some(Dialog::Delete(0, PROJECTS, TARGET));
+    Harness::builder()
+        .with_size(Vec2::new(1100., 700.))
+        .with_context_setup(ui::install)
+        .build_ui_state(|ui, home| dialogs(ui.ctx(), home), home)
+}
+
+fn shown(home: &Home) -> bool {
+    let chat = &home.servers[0].chats[&PROJECTS];
+    (chat.messages.iter()).any(|msg| msg.id == TARGET) && !chat.deleting(&TARGET)
+}
+
 #[test]
 fn a_deleted_message_goes_at_once_and_comes_back_when_the_delete_fails() {
     let (mut fixture, mut sent, _me) = harness(None);
-    let mut home = fixture.state_mut().take().unwrap();
-    let address = home.servers[0].address.clone();
-    home.dialog = Some(Dialog::Delete(0, PROJECTS, TARGET));
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1100., 700.))
-        .with_context_setup(ui::install)
-        .build_ui_state(|ui, home| dialogs(ui.ctx(), home), home);
+    let mut h = delete_dialog(&mut fixture);
+    let address = h.state().servers[0].address.clone();
     h.run_steps(3);
     h.get_by_label(t!("common.delete")).click_accesskit();
     h.run_steps(3);
@@ -239,36 +249,14 @@ fn a_deleted_message_goes_at_once_and_comes_back_when_the_delete_fails() {
         .filter(|command| matches!(command, Command::Delete(PROJECTS, TARGET, ..)))
         .count();
     assert_eq!(deletes, 1);
-    let shown = |home: &Home| {
-        (home.servers[0].chats[&PROJECTS].messages.iter()).any(|msg| msg.id == TARGET)
-    };
     assert!(!shown(h.state()), "hidden before the server answers");
 
-    // A page still holding it doesn't bring it back while the delete is on its way.
     let ctx = h.ctx.clone();
-    let page = Update::Messages {
-        server: address.clone(),
-        channel: PROJECTS,
-        items: vec![text(
-            TARGET,
-            h.state().servers[0].dir.me,
-            1_700_000_000,
-            "Pizza tonight?",
-        )],
-        older: false,
-        page: None,
-    };
-    h.state_mut().apply(&ctx, page, 1.);
-    assert!(!shown(h.state()));
-
-    h.state_mut().apply(
-        &ctx,
-        Update::NotDeleted(address.clone(), PROJECTS, TARGET),
-        2.,
-    );
+    let failed = Update::NotDeleted(address.clone(), PROJECTS, TARGET);
+    h.state_mut().apply(&ctx, failed, 2.);
     assert!(shown(h.state()), "back after the delete failed");
 
-    // Deleted for real this time.
+    // Deleted for real this time; a late failure doesn't bring it back.
     h.state_mut().servers[0]
         .chats
         .get_mut(&PROJECTS)
@@ -279,4 +267,179 @@ fn a_deleted_message_goes_at_once_and_comes_back_when_the_delete_fails() {
     h.state_mut()
         .apply(&ctx, Update::NotDeleted(address, PROJECTS, TARGET), 4.);
     assert!(!shown(h.state()));
+}
+
+/// A failed delete shows only what history holds by then: not a message whose sender's
+/// device was revoked meanwhile.
+#[test]
+fn a_failed_delete_does_not_bring_back_a_message_history_dropped() {
+    let (mut fixture, _sent, _me) = harness(Some(ANN));
+    let mut h = delete_dialog(&mut fixture);
+    let address = h.state().servers[0].address.clone();
+    h.run_steps(3);
+    h.get_by_label(t!("common.delete")).click_accesskit();
+    h.run_steps(3);
+    assert!(!shown(h.state()));
+    let ctx = h.ctx.clone();
+    let reset = Update::ResetHistory(address.clone(), vec![(PROJECTS, Vec::new())]);
+    h.state_mut().apply(&ctx, reset, 1.);
+    h.state_mut()
+        .apply(&ctx, Update::NotDeleted(address, PROJECTS, TARGET), 2.);
+    assert!(!shown(h.state()));
+    let chat = &h.state().servers[0].chats[&PROJECTS];
+    assert!(chat.messages.iter().all(|msg| msg.id != TARGET));
+}
+
+/// An edit, then a delete before either answered: both fail, and the message shows the
+/// server's text again, not the failed edit.
+#[test]
+fn an_edit_and_a_delete_that_both_fail_show_the_servers_text() {
+    let (mut fixture, _sent, me) = harness(None);
+    let chat = fixture.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    let chat = chat.unwrap();
+    let mut edit = poll_draft(
+        PROJECTS,
+        "Sushi tonight?".into(),
+        PollPart::End { poll: TARGET },
+    )
+    .unwrap();
+    (edit.poll, edit.edit_of) = (None, Some(TARGET));
+    chat.outgoing(me, &edit);
+    let mut h = delete_dialog(&mut fixture);
+    let address = h.state().servers[0].address.clone();
+    h.run_steps(3);
+    h.get_by_label(t!("common.delete")).click_accesskit();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .apply(&ctx, Update::Unsent(address.clone(), edit), 1.);
+    h.state_mut()
+        .apply(&ctx, Update::NotDeleted(address, PROJECTS, TARGET), 2.);
+    assert!(shown(h.state()));
+    let chat = &h.state().servers[0].chats[&PROJECTS];
+    assert!(chat.messages[0].body == Body::Text("Pizza tonight?".into()));
+    assert!(chat.edit_sending(&chat.messages[0]).is_none());
+}
+
+fn edit_draft(id: u8, text: &str) -> Draft {
+    let mut draft = poll_draft(PROJECTS, text.into(), PollPart::End { poll: TARGET }).unwrap();
+    (draft.id, draft.poll, draft.edit_of) = ([id; 32], None, Some(TARGET));
+    draft
+}
+
+fn edit_record(draft: &Draft, me: Id, at: i64) -> Msg {
+    Msg {
+        edit_of: Some(TARGET),
+        reply_to: Some(crate::server::revision_id(at as u64)),
+        ..text(draft.id, me, at, &draft.text)
+    }
+}
+
+/// Two edits on their way: the first one's answer doesn't show over the second.
+#[test]
+fn an_earlier_edits_answer_keeps_the_newer_edit_showing() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    let chat = chat.unwrap();
+    let (one, two) = (edit_draft(60, "one"), edit_draft(61, "two"));
+    chat.outgoing(me, &one);
+    chat.outgoing(me, &two);
+    chat.merge(vec![edit_record(&one, me, 1_700_000_010)], false);
+    assert_eq!(chat.edit_sending(&chat.messages[0]), Some("two"));
+    chat.merge(vec![edit_record(&two, me, 1_700_000_011)], false);
+    assert_eq!(chat.edit_sending(&chat.messages[0]), None);
+    assert!(chat.messages[0].body == Body::Text("two".into()));
+}
+
+/// A page replacing the history keeps a vote on its way counted, so a second click
+/// takes it back rather than adding it again.
+#[test]
+fn a_page_load_keeps_a_vote_on_its_way() {
+    let (mut h, _sent, me) = harness(Some(ANN));
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let part = reaction_vote(&TARGET, &key, 5, true);
+    let mut draft = poll_draft(PROJECTS, String::new(), part).unwrap();
+    let ctx = h.ctx.clone();
+    let address = address(&h);
+    let home = h.state_mut().as_mut().unwrap();
+    let chat = home.servers[0].chats.get_mut(&PROJECTS).unwrap();
+    chat.vote(me, &mut draft, 1_700_000_020);
+    let page = Update::Messages {
+        server: address,
+        channel: PROJECTS,
+        items: vec![text(TARGET, ANN, 1_700_000_000, "Pizza tonight?")],
+        older: false,
+        page: Some((true, None)),
+    };
+    home.apply(&ctx, page, 1.);
+    let chat = &home.servers[0].chats[&PROJECTS];
+    assert_eq!(chat.reactions(&TARGET, |_| true), [(key, vec![me])]);
+}
+
+/// A DM vote sent to two servers still counts while one of them is sending.
+#[test]
+fn a_dm_vote_goes_back_only_when_every_copy_failed() {
+    let (mut h, _sent, me) = harness(Some(ANN));
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let mut draft = poll_draft(
+        PROJECTS,
+        String::new(),
+        reaction_vote(&TARGET, &key, 5, true),
+    )
+    .unwrap();
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    let chat = chat.unwrap();
+    chat.vote(me, &mut draft, 1_700_000_020);
+    chat.sending_to(&draft.id, 2);
+    chat.unvote(me, &draft.id);
+    assert_eq!(chat.reactions(&TARGET, |_| true).len(), 1);
+    chat.unvote(me, &draft.id);
+    assert!(chat.reactions(&TARGET, |_| true).is_empty());
+}
+
+/// Previewing the server as a role sends nothing, so a click counts nothing.
+#[test]
+fn a_reaction_in_a_role_preview_counts_nothing() {
+    let (mut h, mut sent, _me) = harness(Some(ANN));
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let ann = Msg {
+        body: Body::PollPart(reaction_vote(&TARGET, &key, 1, true)),
+        ..text([1; 32], ANN, 1_700_000_001, "")
+    };
+    let server = &mut h.state_mut().as_mut().unwrap().servers[0];
+    server
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap()
+        .merge(vec![ann], false);
+    server.dir.default_role = "member".into();
+    server.dir.roles = vec![crate::server::Role {
+        id: "member".into(),
+        name: "Member".into(),
+        name_known: true,
+        rank: 0,
+        permissions: Vec::new(),
+        custom: false,
+        color: None,
+        separate: false,
+    }];
+    // Members may read the channel, so it stays in the preview.
+    for category in server.dir.categories.iter_mut() {
+        for channel in &mut category.channels {
+            channel.flags.push(("member".into(), 1));
+        }
+    }
+    crate::home::view_as::show_as(server, vec!["member".into()]);
+    h.run_steps(3);
+    h.get_by_label(&who("Ann")).click();
+    h.run_steps(2);
+    assert!(sent_drafts(&mut sent).is_empty());
+    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
+    assert_eq!(chat.reactions(&TARGET, |_| true), [(key, vec![ANN])]);
 }
