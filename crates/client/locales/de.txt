@@ -1227,6 +1227,7 @@ files.zip = Zip-Dateien
 files.show_in_folder = Im Ordner zeigen
 files.open_failed = {name} konnte nicht geöffnet werden.
 files.too_big = {name} ({size}) ist zu groß für gespeicherte Uploads. Das App-Limit beträgt {limit}.
+files.photo_details_failed = Die Fotodetails von {name} konnten nicht entfernt werden, deshalb wurde es nicht gesendet. Wähle „Behalten“ unter Einstellungen → Datenschutz → Fotodetails, um es unverändert zu senden.
 files.too_many = Du kannst bis zu {max} Dateien auf einmal senden.
 files.bytes.one = {count} Byte
 files.bytes.other = {count} Byte

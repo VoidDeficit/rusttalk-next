@@ -58,8 +58,8 @@ public class MainActivity extends GameActivity {
 
     private static final int MICROPHONE = 1;
     private static final int CAMERA = 2;
-    private static final int PHOTO = 3;
     private static final int NOTIFICATIONS = 3;
+    private static final int PHOTO = 4;
     private volatile boolean voiceReady;
     private volatile int permission;
     private boolean communicationMode;
@@ -466,7 +466,8 @@ public class MainActivity extends GameActivity {
             if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("No camera folder");
             photo = new File(folder, "photo.jpg");
             photoTaker.launch(photoUri(photo));
-        } catch (IOException | IllegalArgumentException | ActivityNotFoundException error) {
+        } catch (IOException | IllegalArgumentException | ActivityNotFoundException | SecurityException error) {
+            // SecurityException: the camera permission was taken back meanwhile.
             Log.e("RustTalk", "No camera app", error);
             pickDone();
         }

@@ -326,7 +326,8 @@ fn camera(mtm: MainThreadMarker) -> bool {
     }
 }
 
-/// A taken photo as JPEG, keeping its orientation in EXIF.
+/// A taken photo as JPEG, keeping its orientation in EXIF. Only the image is
+/// saved, so even with Keep (`photo_details`) it carries no location or camera.
 fn jpeg(image: &AnyObject) -> Option<Vec<u8>> {
     // SAFETY: `image` is a UIImage. The NSData is autoreleased in this pool, so its
     // bytes are copied before returning.

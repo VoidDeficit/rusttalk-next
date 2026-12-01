@@ -882,7 +882,7 @@ async fn read(path: PathBuf) -> Result<Vec<u8>> {
             return Err(StoredFileTooLarge(bytes.len() as u64, file_name(&path)).into());
         }
         // Before encryption: photo details come off here, unless they are kept.
-        Ok(crate::photo_details::prepare(bytes))
+        Ok(crate::photo_details::prepare(bytes, &file_name(&path))?)
     })
     .await?
 }
@@ -1094,6 +1094,9 @@ impl std::error::Error for StoredFileTooLarge {}
 fn upload_problem(error: &anyhow::Error) -> String {
     if let Some(StoredFileTooLarge(size, name)) = error.downcast_ref::<StoredFileTooLarge>() {
         return crate::files::too_big(name, *size);
+    }
+    if let Some(unremovable) = error.downcast_ref::<crate::photo_details::Unremovable>() {
+        return unremovable.to_string();
     }
     if error.downcast_ref::<MessageError>() == Some(&MessageError::ServerUpdateRequired) {
         return t!("net.rotation_update").into();
@@ -1632,6 +1635,10 @@ mod tests {
             )),
             "Too many uploads right now. Try again in a moment."
         );
+        // A photo whose details couldn't be removed names itself and the way out.
+        let photo = anyhow::Error::from(crate::photo_details::Unremovable("IMG_1.HEIC".into()));
+        assert!(upload_problem(&photo).contains("IMG_1.HEIC"));
+        assert!(upload_problem(&photo).contains("Keep"));
         // Still asked to slow down after waiting a few times, such as when sharing files.
         let limited = anyhow::Error::from(RateLimited(Duration::from_secs(1)));
         assert_eq!(

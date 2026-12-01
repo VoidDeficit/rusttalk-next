@@ -901,6 +901,15 @@ pub fn clear_opened() {
 /// `clear_opened` remove it later.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn keep_picked(from: &Path, name: &str) -> io::Result<PathBuf> {
+    keep_as(name, |path| fs::copy(from, path).map(drop))
+}
+
+/// Like `keep_picked`, for bytes made here (a photo without its details).
+pub fn keep_written(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    keep_as(name, |path| fs::write(path, bytes))
+}
+
+fn keep_as(name: &str, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
     let name = match name.replace(['/', '\\'], "_").trim() {
         "" | "." | ".." => "file".to_owned(),
         name => name.to_owned(),
@@ -909,7 +918,7 @@ pub fn keep_picked(from: &Path, name: &str) -> io::Result<PathBuf> {
     let folder = temp_folder(&id[..8]);
     fs::create_dir(&folder)?;
     let path = folder.join(name);
-    if let Err(error) = fs::copy(from, &path) {
+    if let Err(error) = write(&path) {
         let _ = fs::remove_dir_all(&folder);
         return Err(error);
     }

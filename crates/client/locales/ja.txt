@@ -1227,6 +1227,7 @@ files.zip = Zip ファイル
 files.show_in_folder = フォルダーで表示
 files.open_failed = {name} を開けませんでした。
 files.too_big = {name}（{size}）は保存用アップロードには大きすぎます。アプリの上限は{limit}です。
+files.photo_details_failed = {name} から写真の詳細情報を削除できなかったため、送信しませんでした。そのまま送るには、設定 → プライバシー → 写真の詳細情報 で「残す」を選んでください。
 files.too_many = 一度に送れるファイルは {max} 個までです。
 files.bytes.one = {count} バイト
 files.bytes.other = {count} バイト

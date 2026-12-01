@@ -2977,6 +2977,17 @@ async fn on_command(
                 ctx.send(Update::Failed(crate::route::media_error(&error)));
                 return Ok(());
             }
+            // A photo goes without its details, as a copy, so its size matches.
+            let name = files::file_name(&path);
+            let copy =
+                tokio::task::spawn_blocking(move || crate::photo_details::live_copy(path, &name));
+            let path = match copy.await? {
+                Ok(path) => path,
+                Err(unremovable) => {
+                    ctx.send(Update::Failed(unremovable.to_string()));
+                    return Ok(());
+                }
+            };
             voice::offer_chat_file(ctx, url, client, state, channel, path).await?;
         }
         Command::AcceptFile(id, path) if state.transfers.get(&id).is_some_and(|t| t.chat) => {
