@@ -159,6 +159,8 @@ pub enum Status {
     /// The first connection attempt has not finished.
     Connecting,
     Online,
+    /// The connection dropped a moment ago; trying again before showing it as offline.
+    Reconnecting,
     /// Retrying in the background.
     Offline,
     /// The task stopped and will not retry.

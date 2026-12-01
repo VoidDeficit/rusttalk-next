@@ -122,6 +122,7 @@ home.find_servers = サーバーを探す
 home.no_chats = チャットはまだありません。
 home.server_menu = {name}、サーバーメニュー
 home.offline = オフラインです。再試行しています…
+home.reconnecting = 再接続中…
 home.server_unavailable = サーバーに接続できません
 home.remove_server = サーバーを削除
 home.name_your_server = サーバーに名前を付ける

@@ -1023,10 +1023,19 @@ async fn run(
     let mut queued = VecDeque::new();
     // Transfers the last connection stopped, asked again on the next one.
     let mut retries = retry::Retries::default();
-    // Once an attempt fails or the session drops, stay Offline until recovery.
+    // Until when a dropped session shows as reconnecting, keeping what is asked meanwhile.
+    let mut grace = None;
+    // Once an attempt fails, or the session dropped over RECONNECT_GRACE ago, stay Offline
+    // until recovery.
     ctx.send(Update::Status(url.clone(), Status::Connecting));
     loop {
         let route_snap = route_rx.borrow_and_update().clone();
+        if !route_snap.status.is_active() || api_generation != route_snap.generation {
+            // A new route must not inherit transfers: they are asked again once it is up.
+            for command in retries.stopped(state.jobs.stop()) {
+                refuse(&ctx, &url, command);
+            }
+        }
         if !route_snap.status.is_active() {
             api = None;
             if let Some(channel) = voice::close(&ctx, &mut state) {
@@ -1034,6 +1043,10 @@ async fn run(
             }
             state.chat_files.clear();
             state.transfers.clear();
+            grace = None;
+            for command in std::mem::take(&mut queued) {
+                refuse(&ctx, &url, command);
+            }
             ctx.send(Update::Status(url.clone(), Status::Offline));
             let wait_route = async {
                 let _ = route_rx.changed().await;
@@ -1131,6 +1144,8 @@ async fn run(
             ConnectStep::Done(connected) => connected,
         };
         let mut route_changed = false;
+        // The event stream failed, so the API connection may have too.
+        let mut dropped = false;
         let mut stopped = Vec::new();
         match connected {
             Ok((connected, pins, (dm_backfill, max_files))) => {
@@ -1168,9 +1183,12 @@ async fn run(
                                 }
                             }
                         }
-                        // Transfers stop with the connection (a new route must not inherit
-                        // them) and are asked again, in order, once it is back.
-                        stopped = state.jobs.stop();
+                        // Transfers outlive a dropped connection: they have a connection of
+                        // their own, and what they finish is picked up once it is back. A
+                        // new route must not inherit them, so they stop and are asked again.
+                        if stops_transfers(&end) {
+                            stopped = state.jobs.stop();
+                        }
                         ctx.sync.set_peer(&url, None);
                         match end {
                             End::Quit => return,
@@ -1205,8 +1223,17 @@ async fn run(
                                     "event stream closed"
                                 );
                                 verified = client.verified();
+                                dropped = true;
                             }
-                            End::Error => verified = client.verified(),
+                            End::Error => {
+                                verified = client.verified();
+                                dropped = true;
+                            }
+                        }
+                        // It was online: show it as reconnecting for a while, not offline.
+                        if dropped && resumed {
+                            grace = Some(tokio::time::Instant::now() + RECONNECT_GRACE);
+                            ctx.send(Update::Status(url.clone(), Status::Reconnecting));
                         }
                     }
                     Err(error) => {
@@ -1222,12 +1249,26 @@ async fn run(
             }
             Err(Failure::Retry) => {}
         }
-        // What was asked while connecting can't be done now, nor transfers tried too often.
+        // Verified once is kept, but a request mustn't wait on a dead connection.
+        if dropped
+            && let Some(verified_api) = &mut api
+            && let Err(error) = verified_api.fresh_connections()
+        {
+            tracing::warn!(error = %format_args!("{error:#}"), "new API connection failed");
+            api = None;
+        }
+        // Transfers tried too often can't be done now.
         for command in retries.ended(stopped, &mut queued) {
             refuse(&ctx, &url, command);
         }
-        for command in std::mem::take(&mut queued) {
-            refuse(&ctx, &url, command);
+        // Nor what was asked while connecting, once the server has been away a while.
+        if grace.is_some_and(|until| tokio::time::Instant::now() >= until) {
+            grace = None;
+        }
+        if grace.is_none() {
+            for command in std::mem::take(&mut queued) {
+                refuse(&ctx, &url, command);
+            }
         }
         if revoked(&ctx, &url, &state, &records) {
             return;
@@ -1236,31 +1277,65 @@ async fn run(
             backoff.reset();
             continue;
         }
-        ctx.send(Update::Status(url.clone(), Status::Offline));
-        let wait = async {
-            tokio::select! {
-                _ = tokio::time::sleep(backoff.next_wait(random_u16())) => false,
-                _ = route_rx.changed() => true,
+        if grace.is_none() {
+            ctx.send(Update::Status(url.clone(), Status::Offline));
+        }
+        let wait = tokio::time::sleep(backoff.next_wait(random_u16()));
+        tokio::pin!(wait);
+        let woke_for_route = loop {
+            let until = grace;
+            let woke = async {
+                tokio::select! {
+                    _ = &mut wait => Some(false),
+                    _ = route_rx.changed() => Some(true),
+                    _ = tokio::time::sleep_until(until.unwrap_or_else(tokio::time::Instant::now)), if until.is_some() => None,
+                }
+            };
+            let keep = if until.is_some() {
+                Some(&mut queued)
+            } else {
+                None
+            };
+            let Some(woke) = offline(
+                &ctx,
+                &url,
+                &mut state,
+                &mut commands,
+                &mut removals,
+                woke,
+                keep,
+            )
+            .await
+            else {
+                return;
+            };
+            match woke {
+                Some(woke_for_route) => break woke_for_route,
+                // Still away after the grace period: show it, and turn down what waited.
+                None => {
+                    grace = None;
+                    for command in std::mem::take(&mut queued) {
+                        refuse(&ctx, &url, command);
+                    }
+                    ctx.send(Update::Status(url.clone(), Status::Offline));
+                }
             }
-        };
-        let Some(woke_for_route) = offline(
-            &ctx,
-            &url,
-            &mut state,
-            &mut commands,
-            &mut removals,
-            wait,
-            None,
-        )
-        .await
-        else {
-            return;
         };
         if woke_for_route {
             api = None;
             backoff.reset();
         }
     }
+}
+
+/// How long a dropped server shows as reconnecting, and keeps what is asked meanwhile,
+/// before it shows as offline. Long enough for a Wi-Fi blip or a server restart.
+const RECONNECT_GRACE: Duration = Duration::from_secs(10);
+
+/// Only a new network route stops transfers: a dropped event stream leaves them running
+/// on their own connection, and one that is truly dead ends as stalled.
+fn stops_transfers(end: &End) -> bool {
+    matches!(end, End::RouteChanged)
 }
 
 /// Reconnect waits double from 1 s up to this, so a restart or Wi-Fi blip recovers in

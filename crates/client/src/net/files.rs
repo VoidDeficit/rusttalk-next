@@ -1306,6 +1306,41 @@ mod tests {
         assert_eq!(texts(&waiting(finished.waiting)), ["d"]);
     }
 
+    /// A dropped event stream leaves an upload running, and the next connection picks up
+    /// what it finished. Only a new route stops it, to be asked again.
+    #[tokio::test]
+    async fn an_upload_outlives_a_dropped_connection() {
+        use super::super::{End, stops_transfers};
+        let mut jobs = Jobs::default();
+        let mut originals = ImageOriginals::default();
+        let picture = draft(3, "picture");
+        let (done, uploaded) = tokio::sync::oneshot::channel::<()>();
+        jobs.upload(
+            picture.clone(),
+            Queued::default(),
+            target(&picture),
+            async {
+                uploaded.await.unwrap();
+                (MessageBody::default(), Some(Vec::new()))
+            },
+        );
+        for end in [End::Error, End::Closed(None)] {
+            assert!(!stops_transfers(&end));
+        }
+        done.send(()).unwrap();
+        let finished = message(jobs.next(&mut originals).await.expect("the upload is back"));
+        assert!(finished.upload.is_some(), "it finished");
+
+        jobs.upload(
+            picture.clone(),
+            Queued::default(),
+            target(&picture),
+            std::future::pending(),
+        );
+        assert!(stops_transfers(&End::RouteChanged));
+        assert_eq!(texts(&jobs.stop()), ["picture"]);
+    }
+
     /// A share stopped by a dropped connection comes back as one to ask for again,
     /// from the file it was uploading, with what waited for it after.
     #[tokio::test]

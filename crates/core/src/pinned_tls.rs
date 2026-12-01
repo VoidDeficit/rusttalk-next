@@ -125,13 +125,34 @@ fn pinned_config(pin: Fingerprint) -> Result<ClientConfig, rustls::Error> {
         .with_no_client_auth())
 }
 
+/// How often an HTTP/2 connection is pinged, also while idle, to keep it warm and find
+/// a dead one: a ping unanswered for 10 s closes it.
+#[cfg(feature = "https-client")]
+const H2_PING: std::time::Duration = std::time::Duration::from_secs(20);
+/// An unused connection is closed after this long. Until then the pings keep it ready, so
+/// the first click after reading a while needs no new TCP and TLS handshake.
+const POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 fn build_https_client(
     tls: Option<ClientConfig>,
 ) -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    use std::time::Duration;
     let mut builder = reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
-        .redirect(reqwest::redirect::Policy::none());
+        .redirect(reqwest::redirect::Policy::none())
+        // A connection kept for reuse goes stale after a network change or a NAT timeout;
+        // these find that out before a request waits on it. Pings are frames inside the
+        // connection, so they also work through SOCKS5, Tor and WireGuard.
+        .pool_idle_timeout(POOL_IDLE)
+        .tcp_keepalive(Duration::from_secs(30));
+    #[cfg(feature = "https-client")]
+    {
+        builder = builder
+            .http2_keep_alive_interval(H2_PING)
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true);
+    }
     #[cfg(feature = "client")]
     {
         builder = crate::route::configure_reqwest(builder)?;

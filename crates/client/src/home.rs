@@ -3384,6 +3384,12 @@ fn channel_list(ui: &mut Ui, home: &mut Home, index: usize) {
                 ui.weak(t!("common.connecting"));
             });
         }
+        Status::Reconnecting => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(t!("home.reconnecting"));
+            });
+        }
         Status::Offline => {
             ui.weak(t!("home.offline"));
         }
