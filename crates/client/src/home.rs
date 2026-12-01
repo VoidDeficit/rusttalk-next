@@ -147,6 +147,8 @@ pub struct Home {
     /// Friends, requests and blocks; synced between this person's devices only.
     pub(crate) friends: Friends,
     friends_tab: friends::Tab,
+    /// Friend messages waiting on a server for the DM's key, by server and person.
+    friend_waiting: HashSet<(url::Url, Id)>,
     /// Pokes received and sent; kept on this device only.
     pokes: crate::pokes::Pokes,
     /// NSFW channels this device agreed to see; kept on this device only.
@@ -530,6 +532,7 @@ impl Home {
             synced_once: false,
             synced,
             left: HashSet::new(),
+            friend_waiting: HashSet::new(),
             status: None,
             idle: false,
             status_unsent: HashSet::new(),
@@ -631,6 +634,8 @@ impl Home {
             View::Server(i) if i > index => View::Server(i - 1),
             view => view,
         };
+        // Its parked friend messages went with its connection.
+        (self.friend_waiting).retain(|(address, _)| *address != server.address);
         server
     }
 
@@ -2369,6 +2374,12 @@ impl Home {
                 {
                     forum::send_part(chat, (server.view_as.as_ref(), &server.commands), next);
                 }
+            }
+            Update::FriendWaiting(address, peer, true) => {
+                self.friend_waiting.insert((address, peer));
+            }
+            Update::FriendWaiting(address, peer, false) => {
+                self.friend_waiting.remove(&(address, peer));
             }
             Update::Unsent(address, draft) => {
                 if draft.forum_post {
@@ -9244,6 +9255,7 @@ mod tests {
     mod emoji;
     mod empty_categories;
     mod file_limits;
+    mod friend_waiting;
     mod full_screen;
     mod gallery;
     mod image_reload;

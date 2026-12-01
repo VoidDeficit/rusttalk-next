@@ -561,6 +561,9 @@ pub enum Update {
     Synced(Box<Synced>),
     /// Sending this message failed; put it back in the composer.
     Unsent(Url, Draft),
+    /// Whether a friend message to this person waits here for the DM's key, to go
+    /// out once it arrives.
+    FriendWaiting(Url, Id, bool),
     /// Slow mode refused a message in this channel: the seconds to wait.
     SlowMode(Url, Id, u64),
     ForumSent(Url, Id, Id),
@@ -959,6 +962,8 @@ struct State {
     identities: voice::Identities,
     /// DMs the server relabelled, already warned about.
     relabelled: HashSet<Id>,
+    /// Friend messages whose DM key hasn't come yet, by DM channel: sent when it does.
+    parked: Vec<(Id, Draft)>,
     /// The voice room LiveKit last removed this device from, and when: a move notice for
     /// it may arrive just after.
     removed_from: Option<(Id, std::time::Instant)>,
@@ -1861,6 +1866,7 @@ async fn serve(
     *resumed = true;
     apply_keys(ctx, url, client, state);
     voice::name_audio(ctx, client, state);
+    send_parked(ctx, url, client, state).await;
     // What was asked while connecting. Never drain commands over a stale route.
     while let Some(command) = queued.pop_front() {
         if route_rx.has_changed().unwrap_or(false)
@@ -1923,6 +1929,7 @@ async fn serve(
                         tracing::warn!(error = %format_args!("{error:#}"), "key sync for new events failed");
                         return End::Error;
                     }
+                    send_parked(ctx, url, client, state).await;
                 }
                 // Only wraps for other devices wait on this: a failure is tried again
                 // later, and keys it learned apply right away.
@@ -1958,6 +1965,7 @@ async fn serve(
                         tracing::warn!(error = %format_args!("{error:#}"), "handling a server event failed");
                     }
                     apply_keys(ctx, url, client, state);
+                    send_parked(ctx, url, client, state).await;
                 }
                 Ok(None) => return End::Closed(client.close_reason.clone()),
                 Err(error) => {
@@ -1980,6 +1988,7 @@ async fn serve(
                         if let Err(error) = retry_messages(ctx, url, client, state).await {
                             tracing::warn!(%error, "retrying messages after re-key failed");
                         }
+                        send_parked(ctx, url, client, state).await;
                     },
                     Err(error) => {
                         tracing::warn!(error = %format_args!("{error:#}"), "DM key recovery failed");
@@ -2442,6 +2451,16 @@ async fn send(
         && let Some(wait) = error.downcast_ref::<rusttalk_core::client::SlowMode>()
     {
         ctx.send(Update::SlowMode(url.clone(), target.0, wait.0));
+    }
+    // A friend message has no composer to go back to: it waits for the DM's key.
+    if sent.is_err()
+        && let Some(peer) = draft.peer.filter(|_| draft.friend.is_some())
+        && client.current_key(dm_scope(target.0)).is_err()
+    {
+        tracing::info!("friend message waits for the DM's key");
+        state.parked.push((target.0, draft));
+        parked_changed(ctx, url, state, peer);
+        return Ok(());
     }
     if matches!(sent, Ok(true)) && draft.forum_post {
         ctx.send(Update::ForumSent(url.clone(), target.0, draft.id));
@@ -3262,20 +3281,14 @@ async fn on_command(
                     return Err(error);
                 }
             };
-            // Only to a DM that just the two people can read: pinned to this person,
-            // with a key from one of their devices. A missing key fails below as before.
-            let scope = rusttalk_core::keys::Scope {
-                kind: rusttalk_core::keys::Kind::Channel,
-                id: channel,
-            };
             // A DM just made (a first friend request, say) can get a new key from
-            // the other side at once; until its envelope is here, sending fails and
-            // the message is lost. Wait for it a moment, syncing.
-            if draft.peer.is_some() && client.current_key(scope).is_err() {
-                dm_key(client, scope).await;
+            // the other side at once; until its envelope is here, sending fails. Wait
+            // for it a moment, syncing.
+            if draft.peer.is_some() && client.current_key(dm_scope(channel)).is_err() {
+                dm_key(client, dm_scope(channel)).await;
             }
             if let Some(peer) = draft.peer
-                && !dm_ready(ctx, url, client, state, &channel, &peer).await
+                && !dm_safe(ctx, url, client, state, &channel, &peer).await
             {
                 ctx.send(Update::Unsent(url.clone(), draft));
                 return Ok(());
@@ -3713,10 +3726,18 @@ async fn dm_channel(
     Ok(scope.id)
 }
 
-/// Whether a DM message can go: only to a DM that just the two people can read, pinned
-/// to this person, with a key from one of their devices. Says why when it can't. A
-/// channel without a key passes here: sending fails on it.
-async fn dm_ready(
+/// A DM channel's key scope.
+fn dm_scope(channel: Id) -> rusttalk_core::keys::Scope {
+    rusttalk_core::keys::Scope {
+        kind: rusttalk_core::keys::Kind::Channel,
+        id: channel,
+    }
+}
+
+/// Whether a message may go to this DM: only one just the two people can read,
+/// pinned to this person, with a key from one of their devices. Says so when not.
+/// A missing key is no reason here; sending fails on it.
+async fn dm_safe(
     ctx: &Ctx,
     url: &Url,
     client: &mut KeyClient<'_>,
@@ -3724,11 +3745,7 @@ async fn dm_ready(
     channel: &Id,
     peer: &Id,
 ) -> bool {
-    let scope = rusttalk_core::keys::Scope {
-        kind: rusttalk_core::keys::Kind::Channel,
-        id: *channel,
-    };
-    if client.current_key(scope).is_err()
+    if client.current_key(dm_scope(*channel)).is_err()
         || client.dm_private(channel, peer)
         || recovered(ctx, url, client, state, channel, peer).await
     {
@@ -3738,6 +3755,30 @@ async fn dm_ready(
     let server = url.host_str().unwrap_or(t!("net.a_server"));
     ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
     false
+}
+
+/// Send the parked friend messages whose DM key is here now, in the order sent.
+async fn send_parked(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &mut State) {
+    if state.parked.is_empty() {
+        return;
+    }
+    let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.parked)
+        .into_iter()
+        .partition(|(channel, _)| client.current_key(dm_scope(*channel)).is_ok());
+    state.parked = waiting;
+    for (_, draft) in ready {
+        let peer = draft.peer;
+        run_command(ctx, url, client, state, Command::Send(draft)).await;
+        if let Some(peer) = peer {
+            parked_changed(ctx, url, state, peer);
+        }
+    }
+}
+
+/// Tell the app whether a friend message to `peer` still waits here.
+fn parked_changed(ctx: &Ctx, url: &Url, state: &State, peer: Id) {
+    let waiting = (state.parked.iter()).any(|(_, draft)| draft.peer == Some(peer));
+    ctx.send(Update::FriendWaiting(url.clone(), peer, waiting));
 }
 
 /// Sync until this DM's current key is here, for a few seconds at most; the send

@@ -30,6 +30,7 @@ Unreleased under the new version and date.
 - Put servers in folders: drop a server onto another, or use Move to folder in its menu. Click a folder to open or close it, and give it a name and colour in Folder settings. Folders are the same on all your devices.
 - A first friend request to someone you never messaged no longer gets lost when their app changes the new chat's key at once, and says so if it still doesn't go through.
 - A first friend request to someone you never messaged no longer gets lost when their app changes the new chat's key at once.
+- A first friend request to someone you never messaged no longer gets lost when their app changes the new chat's key at once. If that key comes late, Friends says Waiting to send until the request goes.
 
 ## v0.13.0 - 2026-12-01
 

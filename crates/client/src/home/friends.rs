@@ -35,6 +35,11 @@ impl Home {
             .collect()
     }
 
+    /// Whether a friend message to them waits on a server for the DM's key.
+    pub(super) fn friend_waiting(&self, person: &Id) -> bool {
+        (self.friend_waiting.iter()).any(|(_, waiting)| waiting == person)
+    }
+
     /// Do something about someone, tell them when it concerns them, and sync it.
     pub(super) fn befriend(&mut self, person: Id, act: Act, now: f64) {
         let targets = self.reachable(&person);
@@ -327,6 +332,8 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
             let presence = home.presence(person);
             let caption = match relation {
                 Relation::Incoming => t!("friends.wants"),
+                // Not "sent" while it waits for their key somewhere.
+                Relation::Outgoing if home.friend_waiting(person) => t!("friends.waiting"),
                 Relation::Outgoing => t!("friends.sent"),
                 Relation::Blocked => t!("friends.tab_blocked"),
                 _ => match presence {
