@@ -1040,7 +1040,8 @@ fn tile(
     } else if state.spotlight && !state.big {
         let label = t!("call.focus_name", name = entry.name);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-        if response.clicked() && !reveal {
+        // A double click's second click may land on someone who moved into place.
+        if response.clicked() && !response.double_clicked() && !reveal {
             acts.push(Act::Focus(entry.tile.clone()));
         }
     } else if let Some(screen) = watch_click {
@@ -1077,7 +1078,9 @@ fn tile(
             let bar = ui.data(|data| data.get_temp::<Rect>(tools_id(&entry.tile)));
             let on_bar = (bar.zip(response.interact_pointer_pos()))
                 .is_some_and(|(bar, at)| bar.contains(at));
+            // Not a double click's second click, which would let go right away.
             response.clicked()
+                && !response.double_clicked()
                 && !on_bar
                 && !reveal
                 && !(state.spotlight && !state.big)
@@ -1103,18 +1106,17 @@ fn tile(
             video: (others && entry.peer.camera.is_some()).then_some(entry.video),
             moderate: true,
         };
-        // In the strip a click focuses the tile, so only the menu is there.
-        let picked = if !entry.peer.screens.is_empty() || reveal || (state.spotlight && !state.big)
-        {
-            ui::context_menu(&response, |m| {
-                screen_choices(m, entry, acts);
-                target.menu(m)
-            })
-            .flatten()
-        } else {
-            // A click focuses; the profile card opens on a right click instead.
-            person::context_card(ui, &response, &target)
-        };
+        // A click focuses the tile, so the card opens from the menu's Profile item.
+        let mut card = false;
+        let picked = ui::context_menu(&response, |m| {
+            screen_choices(m, entry, acts);
+            if m.item("👤", t!("person.profile")).clicked() {
+                card = true;
+            }
+            target.menu(m)
+        })
+        .flatten();
+        let picked = picked.or(person::card_at_pointer(ui, &response, &target, card));
         if let Some(picked) = picked {
             acts.push(Act::Person(person, picked));
         }
@@ -1715,13 +1717,13 @@ fn stream_badge(ui: &Ui, tile: Rect, entry: &Tile, viewers: Option<usize>) -> Re
     spot
 }
 
-/// The hover buttons at the top right of a tile: focus, minimize, full screen,
-/// stop watching and volume, as many as fit.
 /// Where a tile's buttons were last drawn (`tools`).
 fn tools_id(tile: &Tile) -> UiId {
     UiId::unique(("tile tools", tile))
 }
 
+/// The hover buttons at the top right of a tile: focus, minimize, full screen,
+/// stop watching and volume, as many as fit.
 fn tools(
     ui: &mut Ui,
     rect: Rect,

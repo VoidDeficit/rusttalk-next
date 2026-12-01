@@ -393,7 +393,7 @@ pub fn view(ui: &mut Ui, home: &mut Home) {
                         .filter(|i| home.servers[*i].member(person).is_some())
                     {
                         let target = Person::of(home, &home.servers[index], *person);
-                        if let Some(pick) = person::interact(ui, &row, &target, false) {
+                        if let Some(pick) = person::interact(ui, &row, &target) {
                             card = Some((index, *person, pick));
                         }
                     }

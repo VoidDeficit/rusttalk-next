@@ -286,41 +286,28 @@ fn voice_channel(server: &Server, person: &Id) -> Option<Id> {
         .map(|(channel, _)| *channel)
 }
 
-/// The card on a left click on `response` (opening where it was clicked with
-/// `at_click`, for big tiles) and the menu on a right click.
-pub fn interact(ui: &Ui, response: &Response, person: &Person, at_click: bool) -> Option<Pick> {
-    let card = profile(ui, response, person, at_click);
+/// The card on a left click on `response` and the menu on a right click.
+pub fn interact(ui: &Ui, response: &Response, person: &Person) -> Option<Pick> {
+    let card = profile(ui, response, person);
     let menu = ui::context_menu_with_id(response, popup_id(response, person), |m| person.menu(m))
         .flatten();
     card.or(menu)
 }
 
-/// The profile card on a right click (or a long press) on `response`, at the
-/// pointer; the left click stays free for the tile.
-pub fn context_card(ui: &Ui, response: &Response, person: &Person) -> Option<Pick> {
+/// The profile card at the pointer, opened by `open` (a menu's Profile item)
+/// instead of a click, which stays free for `response` (a call's tile focuses).
+pub fn card_at_pointer(ui: &Ui, response: &Response, person: &Person, open: bool) -> Option<Pick> {
     let name = person.server.member_name(&person.person);
-    ui::context_card(ui, popup_id(response, person), response, &name, |ui| {
-        person.card(ui)
-    })
-    .flatten()
+    let id = popup_id(response, person);
+    ui::card_at_pointer(ui, id, response, &name, open, |ui| person.card(ui)).flatten()
 }
 
 /// The shared profile card without a person context menu, for rows with their own menu.
-pub(super) fn profile(
-    ui: &Ui,
-    response: &Response,
-    person: &Person,
-    at_click: bool,
-) -> Option<Pick> {
+pub(super) fn profile(ui: &Ui, response: &Response, person: &Person) -> Option<Pick> {
     let name = person.server.member_name(&person.person);
-    ui::card_popup(
-        ui,
-        popup_id(response, person),
-        response,
-        &name,
-        at_click,
-        |ui| person.card(ui),
-    )
+    ui::card_popup(ui, popup_id(response, person), response, &name, |ui| {
+        person.card(ui)
+    })
     .flatten()
 }
 
@@ -536,7 +523,7 @@ mod tests {
                         for member in &server.dir.members {
                             let row = ui.button(member.display_name());
                             let target = Person::of(home, server, member.person);
-                            if let Some(pick) = interact(ui, &row, &target, false) {
+                            if let Some(pick) = interact(ui, &row, &target) {
                                 picked = Some((member.person, pick));
                             }
                         }

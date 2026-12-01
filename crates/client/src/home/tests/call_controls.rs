@@ -927,40 +927,83 @@ fn share_dialog_picks_from_pictures() {
     }
 }
 
-/// A click on someone's tile focuses them and a second lets go; a right click opens
-/// their profile card at the pointer.
+/// The biggest "Ann" button: the sidebar lists her too.
+fn ann_tile(h: &Harness<'_, Option<Screen>>) -> egui::Rect {
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap()
+}
+
+/// A left click at `pos` at `time` seconds.
+fn click_at(h: &mut Harness<'_, Option<Screen>>, pos: egui::Pos2, time: f64) {
+    h.input_mut().time = Some(time);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+/// A click on someone's tile focuses them and a later one lets go; a double click
+/// (two clicks within egui's 0.3 seconds) focuses once instead of flashing.
 #[test]
-fn a_click_focuses_a_tile_and_a_right_click_shows_the_card() {
+fn a_click_focuses_a_tile_and_a_double_click_keeps_it() {
     let data = tempfile::tempdir().unwrap();
     let size = Vec2::new(1100.0, 700.0);
     let mut h = in_call(true, size, data.path());
-    // The biggest "Ann": the sidebar lists her too.
-    let area = |h: &Harness<'_, Option<Screen>>| {
-        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
-            .map(|node| node.rect().area())
-            .fold(0.0, f32::max)
-    };
-    let click = |h: &mut Harness<'_, Option<Screen>>, secondary: bool| {
-        let node = h
-            .get_all_by_role_and_label(egui::Role::Button, "Ann")
-            .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
-            .unwrap();
-        if secondary {
-            node.click_secondary();
-        } else {
-            node.click();
-        }
-        h.run_steps(4);
-    };
-    let before = area(&h);
-    click(&mut h, false);
-    let focused = area(&h);
+    let before = ann_tile(&h).area();
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 10.0);
+    let focused = ann_tile(&h).area();
     assert!(focused > before * 1.5, "{before} -> {focused}");
-    click(&mut h, false);
-    assert!(area(&h) < focused);
-    click(&mut h, true);
-    assert!(
-        h.query_by_label(t!("home.message")).is_some(),
-        "the card opened"
-    );
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 12.0);
+    assert!(ann_tile(&h).area() < focused, "a later click lets go");
+
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 20.0);
+    click_at(&mut h, spot, 20.2);
+    let area = ann_tile(&h).area();
+    assert!(area > before * 1.5, "still focused: {before} -> {area}");
+}
+
+/// A right click on a tile keeps the person menu, and its Profile item opens the
+/// card with their bio, in whole-call full screen too.
+#[test]
+fn a_tiles_menu_keeps_its_items_and_opens_the_card() {
+    const BIO: &str = "Plays the cello on Sundays";
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    for whole in [false, true] {
+        let mut h = in_call(true, size, data.path());
+        {
+            let home = &mut h.state_mut().as_mut().unwrap().0;
+            let mut members = home.servers[0].dir.members.edit();
+            let ann = members.iter_mut().find(|m| m.person == ANN).unwrap();
+            ann.bio = Some(BIO.into());
+            drop(members);
+            home.voice.stage.whole = whole;
+        }
+        h.run_steps(3);
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+            .unwrap()
+            .click_secondary();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label(t!("common.details")).is_some(),
+            "the person menu"
+        );
+        assert!(h.query_by_label(BIO).is_none(), "no card yet");
+        h.get_by_label(t!("person.profile")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(BIO).is_some(), "the card, whole: {whole}");
+        assert_eq!(h.state().as_ref().unwrap().0.voice.stage.whole, whole);
+    }
 }

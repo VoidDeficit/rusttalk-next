@@ -3,9 +3,10 @@
 
 use eframe::egui::{
     self, Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame,
-    Id, Layout, Margin, Modal, ModalResponse, Order, Popup, PopupCloseBehavior, PopupKind, Pos2,
-    Rect, RectAlign, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextBuffer, TextEdit,
-    Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, accesskit::Role, text::LayoutJob,
+    Id, Layout, Margin, Modal, ModalResponse, Order, Popup, PopupAnchor, PopupCloseBehavior,
+    PopupKind, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke, StrokeKind,
+    TextBuffer, TextEdit, Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, accesskit::Role,
+    text::LayoutJob,
 };
 
 use super::{
@@ -659,60 +660,41 @@ pub fn popup<R>(anchor: &Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> 
 
 /// A small card beside `anchor` that opens on a left click and closes on a click
 /// outside or Escape, like someone's profile card. It has its own id, so `anchor`
-/// can have a `context_menu` as well. With `at_click` it opens where `anchor` was
-/// clicked instead, so on a big tile it covers that tile rather than its neighbour.
+/// can have a `context_menu` as well.
 pub fn card_popup<R>(
     ui: &Ui,
     id: Id,
     anchor: &Response,
     label: &str,
-    at_click: bool,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    let id = id.with("card");
-    let spot = id.with("spot");
-    if at_click
-        && anchor.clicked()
-        && let Some(pos) = anchor.interact_pointer_pos()
-    {
-        ui.data_mut(|data| data.insert_temp(spot, pos));
-    }
-    let clicked_at = at_click
-        .then(|| ui.data(|data| data.get_temp::<Pos2>(spot)))
-        .flatten();
-    let c = colors(ui);
-    let frame = Frame::new()
-        .fill(c.raised)
-        .stroke(Stroke::new(1.0, c.border))
-        .corner_radius(RADIUS_WINDOW)
-        .inner_margin(Margin::same(SPACE_L as i8))
-        .shadow(ui.visuals().popup_shadow);
-    let mut popup = Popup::from_toggle_button_response(anchor);
-    if let Some(pos) = clicked_at {
-        popup = popup.anchor(pos);
-    }
-    popup
-        .id(id)
-        .kind(PopupKind::Popup)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+    let popup = Popup::from_toggle_button_response(anchor)
         // Beside the row or tile; egui flips it when there is no room.
         .align(RectAlign::RIGHT_START)
-        .gap(SPACE_S)
-        .frame(frame)
-        .accessible_name(label)
-        .show(|ui| {
-            ui.set_width(fit(ui.ctx(), POPUP_WIDTH) - 2.0 * SPACE_L);
-            add(ui)
-        })
-        .map(|inner| inner.inner)
+        .gap(SPACE_S);
+    show_card(ui, popup, id, label, add)
 }
 
-/// `card_popup` that opens at the pointer on a right click or a long press,
-/// leaving the left click to `anchor` (a call's tile focuses with it).
-pub fn context_card<R>(
+/// The same card at the pointer, opened by `open` rather than by a click on
+/// `anchor`, which stays free for its own use (a call's tile focuses with it).
+pub fn card_at_pointer<R>(
     ui: &Ui,
     id: Id,
     anchor: &Response,
+    label: &str,
+    open: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let popup = Popup::from_response(anchor)
+        .anchor(PopupAnchor::PointerFixed)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
+    show_card(ui, popup, id, label, add)
+}
+
+fn show_card<R>(
+    ui: &Ui,
+    popup: Popup<'_>,
+    id: Id,
     label: &str,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
@@ -723,17 +705,12 @@ pub fn context_card<R>(
         .corner_radius(RADIUS_WINDOW)
         .inner_margin(Margin::same(SPACE_L as i8))
         .shadow(ui.visuals().popup_shadow);
-    let wanted = super::menu::context_wanted(anchor);
-    let mut popup = Popup::context_menu(anchor)
+    popup
         .id(id.with("card"))
         .kind(PopupKind::Popup)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .frame(frame)
-        .accessible_name(label);
-    if wanted {
-        popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
-    }
-    popup
+        .accessible_name(label)
         .show(|ui| {
             ui.set_width(fit(ui.ctx(), POPUP_WIDTH) - 2.0 * SPACE_L);
             add(ui)

@@ -12,7 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
-- A click on someone's tile in a call focuses it and another click lets go; their profile card opens on a right click.
+- A click on someone's tile in a call focuses it and another click lets go; Profile in their right-click menu opens their card, in full screen too.
 
 ## v0.13.0 - 2026-12-01
 

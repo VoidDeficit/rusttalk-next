@@ -4027,7 +4027,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                     ui.add(Label::new(text).truncate());
                 });
                 let target = person::Person::of(home, server, member.person);
-                if let Some(picked) = person::interact(ui, &row, &target, false) {
+                if let Some(picked) = person::interact(ui, &row, &target) {
                     pick = Some((member.person, picked));
                 }
             }
@@ -6529,7 +6529,7 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                     ui.label(ui::title(&name));
                 });
                 let row = row.response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                pick = person::interact(ui, &row, &target, false);
+                pick = person::interact(ui, &row, &target);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let size = Vec2::splat(ui::ICON_BUTTON);
                     let button =
@@ -6539,7 +6539,6 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                         person::popup_id(&button, &target),
                         &button,
                         &name,
-                        false,
                         |ui| target.card(ui),
                     );
                     pick = pick.take().or(card.flatten());
@@ -7513,7 +7512,7 @@ fn message(
     let can_report = live && report::reportable(&msg.body, mine);
     let mut pick = invite;
     if let (Some(trigger), Some((index, profile))) = (&trigger, profile)
-        && let Some(action) = person::profile(ui, trigger, &profile, false)
+        && let Some(action) = person::profile(ui, trigger, &profile)
     {
         pick = Some(Pick::Profile(index, msg.person, action));
     }
