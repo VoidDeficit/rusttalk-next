@@ -12,7 +12,7 @@ use super::{
 use crate::{
     friends::{Act, Relation, Sort, now_ms},
     net::{Command, Draft},
-    server::{Body, Directory, Id, Msg},
+    server::{Body, Channel, Directory, Id, Msg, Peer, Server},
     ui::{self, Look},
 };
 
@@ -331,28 +331,27 @@ fn active_now(ui: &mut Ui, home: &mut Home) {
     let mut picked = None;
     let mut any = false;
     ScrollArea::vertical().id_salt("active now").show(ui, |ui| {
-        // `voice` outlives a dropped connection; only rooms that can be joined now.
+        // Only online servers: nothing there can be joined while offline.
         let online =
             (home.servers.iter().enumerate()).filter(|(_, server)| server.status == Status::Online);
         for (index, server) in online {
+            // Only voice rooms the sidebar shows: a text or DM roster gets no card.
             let mut rooms: Vec<_> = (server.voice.iter())
                 .filter(|(_, peers)| {
                     (peers.iter()).any(|p| home.friends.relation(&p.person) == Relation::Friend)
                 })
-                .filter_map(|(channel, peers)| {
-                    Some((channel, peers, server.chat_title(channel)?.0))
-                })
+                .filter_map(|(id, peers)| Some((server.channel(id).filter(|c| c.voice)?, peers)))
                 .collect();
-            rooms.sort_by_key(|(channel, ..)| **channel);
-            for (channel, peers, name) in rooms {
+            rooms.sort_by_key(|(channel, _)| channel.id);
+            for (channel, peers) in rooms {
                 any = true;
                 ui::card(ui, |ui| {
-                    ui.add(Label::new(ui::bold(format!("🔊 {name}"))).truncate());
+                    ui.add(Label::new(ui::bold(format!("🔊 {}", channel.name))).truncate());
                     ui.add(Label::new(ui::caption(server.name())).truncate());
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::splat(ui::SPACE_XS);
                         for peer in peers {
-                            let them = server.member_name(&peer.person);
+                            let them = peer.name(server);
                             let face = face(ui, &server.dir, &peer.person, &them, 24.0, false)
                                 .interact(eframe::egui::Sense::click())
                                 .on_hover_text(&them)
@@ -361,17 +360,24 @@ fn active_now(ui: &mut Ui, home: &mut Home) {
                                 continue;
                             }
                             // Their card on a click, their menu on a right click.
-                            let target = Person::of(home, server, peer.person);
+                            let target = Person::in_room(
+                                &home.friends,
+                                &home.voice,
+                                server,
+                                peer.person,
+                                Some(channel.id),
+                            );
                             if let Some(pick) = person::interact(ui, &face, &target, false) {
                                 picked = Some((index, peer.person, pick));
                             }
                         }
                     });
-                    if !home.voice.in_call(server, channel) {
+                    if !home.voice.in_call(server, &channel.id) && can_join(server, channel, peers)
+                    {
                         ui.add_space(ui::SPACE_XS);
                         let label = format!("📞 {}", t!("call.join_voice"));
                         if ui::primary(ui, &label).clicked() {
-                            join = Some((index, *channel));
+                            join = Some((index, channel.id));
                         }
                     }
                 });
@@ -389,6 +395,21 @@ fn active_now(ui: &mut Ui, home: &mut Home) {
         let now = ui.input(|input| input.time);
         person::apply(home, index, who, pick, now);
     }
+}
+
+/// Whether Join could work: not in a timeout, and room left unless you manage channels.
+/// A click leaves your current call first, so a known refusal must not offer it.
+fn can_join(server: &Server, channel: &Channel, peers: &[Peer]) -> bool {
+    if server.timed_out().is_some() {
+        return false;
+    }
+    let perms = server.dir.perms;
+    if channel.member_limit == 0 || perms.owner || perms.admin || perms.manage_channels {
+        return true;
+    }
+    // Like the server, your own other devices don't count.
+    let others = (peers.iter()).filter(|p| p.person != server.dir.me).count();
+    others < channel.member_limit as usize
 }
 
 /// The search and the people of the open tab.

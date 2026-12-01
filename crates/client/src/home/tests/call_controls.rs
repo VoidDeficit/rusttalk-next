@@ -1239,8 +1239,50 @@ fn friends_page_shows_who_is_active_now() {
                 .is_some()
         );
         capture(&mut h, size, dark, "friends-active-now");
-        // A server that went offline keeps its last voice list; nothing to join there.
-        h.state_mut().as_mut().unwrap().0.servers[0].status = Status::Offline;
+        let join = format!("📞 {}", t!("call.join_voice"));
+        let joinable = |h: &mut Harness<'static, Option<Screen>>,
+                        edit: &dyn Fn(&mut crate::server::Server)| {
+            edit(&mut h.state_mut().as_mut().unwrap().0.servers[0]);
+            h.run_steps(4);
+            h.query_by_label(&join).is_some()
+        };
+        // Ann fills the one place (your own devices don't count): Join would only fail.
+        let limit = |n| {
+            move |s: &mut crate::server::Server| s.dir.categories[0].channels[0].member_limit = n
+        };
+        assert!(!joinable(&mut h, &limit(1)));
+        // Channel managers may join a full room.
+        assert!(joinable(&mut h, &|s| s.dir.perms.manage_channels = true));
+        assert!(!joinable(&mut h, &|s| s.dir.perms.manage_channels = false));
+        assert!(joinable(&mut h, &limit(2)));
+        // Nor while you are in a timeout.
+        let timeout = |until| {
+            move |s: &mut crate::server::Server| {
+                let me = s.dir.me;
+                for m in s.dir.members.edit().iter_mut().filter(|m| m.person == me) {
+                    m.timeout_until = until;
+                }
+            }
+        };
+        assert!(!joinable(&mut h, &timeout(Some(i64::MAX))));
+        assert!(joinable(&mut h, &timeout(None)));
+        // A roster of a text channel never becomes a voice card.
+        let card = |h: &Harness<'static, Option<Screen>>| h.query_by_label("🔊 projects").is_some();
+        assert!(card(&h));
+        assert!(!joinable(&mut h, &|s| s.dir.categories[0].channels[0].voice = false));
+        assert!(!card(&h));
+        assert!(joinable(&mut h, &|s| s.dir.categories[0].channels[0].voice = true));
+        assert!(card(&h));
+        // A dropped connection forgets who was where, so nobody stale shows after it.
+        let ctx = h.ctx.clone();
+        let home = &mut h.state_mut().as_mut().unwrap().0;
+        let address = home.servers[0].address.clone();
+        home.apply(
+            &ctx,
+            crate::net::Update::Status(address, Status::Offline),
+            0.0,
+        );
+        assert!(home.servers[0].voice.is_empty());
         h.run_steps(4);
         assert!(h.query_by_label(t!("friends.active_empty")).is_some());
         assert!(

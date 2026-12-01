@@ -1688,6 +1688,11 @@ impl Home {
                         }
                     }
                 }
+                // Who was in which room is stale once the connection drops; the next
+                // connection reloads it, so people who left meanwhile don't linger.
+                if matches!(status, Status::Offline | Status::Stopped(_)) {
+                    server.voice.clear();
+                }
                 if matches!(status, Status::Stopped(_)) {
                     self.files.forget_full_pictures(&address);
                     server.chats.clear();

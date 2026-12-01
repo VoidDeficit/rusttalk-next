@@ -70,8 +70,24 @@ impl<'a> Person<'a> {
         server: &'a Server,
         person: Id,
     ) -> Self {
-        let listening =
-            voice_channel(server, &person).is_some_and(|channel| voice.in_call(server, &channel));
+        Self::in_room(
+            friends,
+            voice,
+            server,
+            person,
+            voice_channel(server, &person),
+        )
+    }
+
+    /// `with` for a caller that already knows the voice room `person` is in.
+    pub fn in_room(
+        friends: &'a Friends,
+        voice: &'a call::Voice,
+        server: &'a Server,
+        person: Id,
+        room: Option<Id>,
+    ) -> Self {
+        let listening = room.is_some_and(|channel| voice.in_call(server, &channel));
         Person {
             server,
             person,
