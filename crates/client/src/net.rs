@@ -1059,6 +1059,7 @@ async fn run(
                 &mut removals,
                 wait_route,
                 None,
+                Some(&mut grace),
             )
             .await
             .is_none()
@@ -1124,6 +1125,7 @@ async fn run(
             &mut removals,
             connecting,
             Some(&mut queued),
+            Some(&mut grace),
         )
         .await
         else {
@@ -1172,6 +1174,9 @@ async fn run(
                         )
                         .await;
                         backoff.after_session(resumed);
+                        if resumed {
+                            grace = None;
+                        }
                         state.identities.get(&client, &state.server_id);
                         // A join needs the API connection to finish, so it ends with it.
                         if let Some(mut joining) = state.joining.take() {
@@ -1280,46 +1285,30 @@ async fn run(
         if grace.is_none() {
             ctx.send(Update::Status(url.clone(), Status::Offline));
         }
-        let wait = tokio::time::sleep(backoff.next_wait(random_u16()));
-        tokio::pin!(wait);
-        let woke_for_route = loop {
-            let until = grace;
-            let woke = async {
-                tokio::select! {
-                    _ = &mut wait => Some(false),
-                    _ = route_rx.changed() => Some(true),
-                    _ = tokio::time::sleep_until(until.unwrap_or_else(tokio::time::Instant::now)), if until.is_some() => None,
-                }
-            };
-            let keep = if until.is_some() {
-                Some(&mut queued)
-            } else {
-                None
-            };
-            let Some(woke) = offline(
-                &ctx,
-                &url,
-                &mut state,
-                &mut commands,
-                &mut removals,
-                woke,
-                keep,
-            )
-            .await
-            else {
-                return;
-            };
-            match woke {
-                Some(woke_for_route) => break woke_for_route,
-                // Still away after the grace period: show it, and turn down what waited.
-                None => {
-                    grace = None;
-                    for command in std::mem::take(&mut queued) {
-                        refuse(&ctx, &url, command);
-                    }
-                    ctx.send(Update::Status(url.clone(), Status::Offline));
-                }
+        let wait = async {
+            tokio::select! {
+                _ = tokio::time::sleep(backoff.next_wait(random_u16())) => false,
+                _ = route_rx.changed() => true,
             }
+        };
+        let keep = if grace.is_some() {
+            Some(&mut queued)
+        } else {
+            None
+        };
+        let Some(woke_for_route) = offline(
+            &ctx,
+            &url,
+            &mut state,
+            &mut commands,
+            &mut removals,
+            wait,
+            keep,
+            Some(&mut grace),
+        )
+        .await
+        else {
+            return;
         };
         if woke_for_route {
             api = None;
@@ -1419,6 +1408,7 @@ fn revoked(
 /// keeps going: remote control and leaving work now (the other side may still be online),
 /// and other room events wait for the connection. Other commands wait in `queued` while
 /// connecting, and are refused otherwise. `None` when the window closed.
+#[allow(clippy::too_many_arguments)]
 async fn offline<T>(
     ctx: &Ctx,
     url: &Url,
@@ -1427,13 +1417,41 @@ async fn offline<T>(
     removals: &mut tokio::sync::watch::Receiver<()>,
     until: impl Future<Output = T>,
     mut queued: Option<&mut VecDeque<Command>>,
+    // Given while the connection is down: when its grace period ends, what was kept is
+    // turned down and the server shows as offline. Transfers that fail meanwhile are
+    // handed back too.
+    mut grace: Option<&mut Option<tokio::time::Instant>>,
 ) -> Option<T> {
     tokio::pin!(until);
     // A capture that ends by itself (its window closed) still stops sharing, and control.
     let mut finished = tokio::time::interval(Duration::from_secs(2));
+    let down = grace.is_some();
     loop {
+        let deadline = grace.as_deref().copied().flatten();
         tokio::select! {
             biased;
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                if let Some(grace) = grace.as_deref_mut() {
+                    *grace = None;
+                }
+                for command in queued.take().into_iter().flat_map(std::mem::take) {
+                    refuse(ctx, url, command);
+                }
+                ctx.send(Update::Status(url.clone(), Status::Offline));
+            }
+            Some(message) = state.jobs.next_offline(&mut state.image_originals), if down && state.jobs.running() => {
+                let files::Message { draft, upload, waiting, .. } = *message;
+                ctx.send(Update::Unsent(url.clone(), draft));
+                if upload.is_none() {
+                    ctx.send(Update::Failed(t!("admin.failed").into()));
+                }
+                // What waited behind it goes first once connected, or is turned down.
+                let waiting: Vec<Command> = waiting.into_iter().map(Command::from).collect();
+                match queued.as_deref_mut() {
+                    Some(queued) => waiting.into_iter().rev().for_each(|next| queued.push_front(next)),
+                    None => waiting.into_iter().for_each(|next| refuse(ctx, url, next)),
+                }
+            }
             _ = removals.changed() => {
                 let records = rusttalk_core::client::revocations::Revocations::in_profile(&ctx.data);
                 if revoked(ctx,url,state,&records) { return None; }
@@ -2074,6 +2092,7 @@ async fn recover_voice(
             client.join_voice(&channel).await
         }),
         Some(queued),
+        None,
     )
     .await;
     if joined.is_none() {
@@ -2261,11 +2280,11 @@ async fn send(
     state: &mut State,
     draft: Draft,
     target: files::Target,
-    dm: bool,
+    peer: Option<Id>,
     body: MessageBody,
     leftover: (usize, Vec<rusttalk_core::client::Attachment>),
 ) -> Result<()> {
-    let sent = files::post(ctx, url, client, state, target, dm, body, leftover).await;
+    let sent = files::post(ctx, url, client, state, target, peer, body, leftover).await;
     if let Err(error) = &sent
         && let Some(wait) = error.downcast_ref::<rusttalk_core::client::SlowMode>()
     {
@@ -2306,7 +2325,7 @@ async fn uploaded(
     };
     match upload {
         Some((body, Some(leftover))) => {
-            let (dm, kept) = (draft.peer.is_some(), draft.keep.len());
+            let (peer, kept) = (draft.peer, draft.keep.len());
             let sent = send(
                 ctx,
                 url,
@@ -2314,7 +2333,7 @@ async fn uploaded(
                 state,
                 draft,
                 target,
-                dm,
+                peer,
                 body,
                 (kept, leftover),
             );
@@ -2890,21 +2909,11 @@ async fn on_command(
                     return Err(error);
                 }
             };
-            // Only to a DM that just the two people can read: pinned to this person,
-            // with a key from one of their devices. A missing key fails below as before.
-            let scope = rusttalk_core::keys::Scope {
-                kind: rusttalk_core::keys::Kind::Channel,
-                id: channel,
-            };
+            // A missing key fails below as before.
             if let Some(peer) = draft.peer
-                && client.current_key(scope).is_ok()
-                && !client.dm_private(&channel, &peer)
-                && !recovered(ctx, url, client, state, &channel, &peer).await
+                && !dm_ready(ctx, url, client, state, &channel, &peer).await
             {
-                tracing::warn!("not sending a DM where someone else could read it");
-                let server = url.host_str().unwrap_or(t!("net.a_server"));
                 ctx.send(Update::Unsent(url.clone(), draft));
-                ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
                 return Ok(());
             }
             let mut body = MessageBody {
@@ -2952,7 +2961,7 @@ async fn on_command(
             let target = (channel, draft.id, page, draft.forum_post);
             let kept = body.attachments.len();
             if draft.files.is_empty() && draft.preview.is_none() && draft.inline.is_empty() {
-                let dm = draft.peer.is_some();
+                let peer = draft.peer;
                 return send(
                     ctx,
                     url,
@@ -2960,7 +2969,7 @@ async fn on_command(
                     state,
                     draft,
                     target,
-                    dm,
+                    peer,
                     body,
                     (kept, Vec::new()),
                 )
@@ -3311,6 +3320,33 @@ async fn dm_channel(
     let scope = client.create_dm(&peer).await?;
     directory(ctx, url, client, state).await?;
     Ok(scope.id)
+}
+
+/// Whether a DM message can go: only to a DM that just the two people can read, pinned
+/// to this person, with a key from one of their devices. Says why when it can't. A
+/// channel without a key passes here: sending fails on it.
+async fn dm_ready(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    channel: &Id,
+    peer: &Id,
+) -> bool {
+    let scope = rusttalk_core::keys::Scope {
+        kind: rusttalk_core::keys::Kind::Channel,
+        id: *channel,
+    };
+    if client.current_key(scope).is_err()
+        || client.dm_private(channel, peer)
+        || recovered(ctx, url, client, state, channel, peer).await
+    {
+        return true;
+    }
+    tracing::warn!("not sending a DM where someone else could read it");
+    let server = url.host_str().unwrap_or(t!("net.a_server"));
+    ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
+    false
 }
 
 /// A DM message waits on an epoch that isn't trusted yet: try to recover it now
@@ -3718,6 +3754,55 @@ fn cache_avatar_later(ctx: &Ctx, candidate: Option<Arc<Vec<u8>>>) -> tokio::task
             sync_later(&ctx);
         }
     })
+}
+
+#[cfg(test)]
+mod grace_tests {
+    use super::*;
+
+    /// A connect that ends after the grace period: what waited for it is turned down
+    /// once, the server shows as offline, and the connection still goes on.
+    #[test]
+    fn a_connect_outlasting_the_grace_period_turns_down_what_waited() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let (_, device) = DeviceIdentity::create("Grace test")?;
+        let egui = egui::Context::default();
+        let net = Net::new(
+            egui.clone(),
+            Arc::new(device),
+            data.path().into(),
+            Audio::new(data.path())?,
+            Video::new(egui),
+        )?;
+        let (ctx, url): (_, Url) = (net.ctx.clone(), "https://example.test/".parse()?);
+        let (queued, grace, connected) = net.runtime.as_ref().context("runtime")?.block_on(async {
+            let mut state = State::default();
+            let (_asking, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            let (_removing, mut removals) = tokio::sync::watch::channel(());
+            let card = Command::LinkCard(rusttalk_core::client::BlobRef::for_tests([1; 32]));
+            let mut queued = VecDeque::from([card]);
+            let mut grace = Some(tokio::time::Instant::now() + Duration::from_millis(20));
+            let connect = tokio::time::sleep(Duration::from_millis(100));
+            let connected = offline(
+                &ctx,
+                &url,
+                &mut state,
+                &mut commands,
+                &mut removals,
+                connect,
+                Some(&mut queued),
+                Some(&mut grace),
+            )
+            .await;
+            (queued.len(), grace, connected.is_some())
+        });
+        assert_eq!((queued, grace, connected), (0, None, true));
+        let offline = (net.updates.try_iter())
+            .filter(|update| matches!(update, Update::Status(_, Status::Offline)))
+            .count();
+        assert_eq!(offline, 1);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

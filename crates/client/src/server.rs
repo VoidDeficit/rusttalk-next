@@ -167,6 +167,14 @@ pub enum Status {
     Stopped(String),
 }
 
+impl Status {
+    /// Whether messages can be written for this server: it is online, or reconnecting
+    /// and keeps them until it is back.
+    pub fn takes_messages(&self) -> bool {
+        matches!(self, Status::Online | Status::Reconnecting)
+    }
+}
+
 impl Server {
     /// Whether this server loaded and this device can read this person's name there;
     /// until then the default-name logic leaves it alone.
