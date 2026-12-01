@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Sending, opening a channel and scrolling back no longer wait behind loading in the background, connecting takes fewer round trips, older messages load before you reach the top, and more pictures download at once.
+
 ## v0.13.0 - 2026-12-01
 
 - What's new and Updates in Settings no longer show their title twice.

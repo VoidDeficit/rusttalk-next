@@ -10,7 +10,7 @@ use eframe::egui::ColorImage;
 use reqwest::{Method, StatusCode};
 use rusttalk_core::{
     auth::{decode, encode},
-    client::{Catalog, Channel as WireChannel, KeyClient, decode_profile_first_frame},
+    client::{Catalog, Channel as WireChannel, FileClient, KeyClient, decode_profile_first_frame},
     identity::fingerprint,
     keys::{MemberProfile, Metadata, Part},
     presence::{Presence, Status},
@@ -239,8 +239,17 @@ pub(super) async fn directory(
     state: &mut State,
 ) -> Result<()> {
     // The parts don't depend on each other, so they cost one round trip instead of seven.
+    // The manager-only parts come along when the last load said this person may see them.
+    let (manager, locker) = match (&state.raw, &state.last) {
+        (Some(raw), _) => (
+            manages_channels(&raw.me, &raw.roles),
+            holds(&raw.me, &raw.roles, "lock_down"),
+        ),
+        (None, Some(dir)) => (dir.perms.manage_channels, dir.perms.lock_down),
+        (None, None) => (false, false),
+    };
     let shared = &*client;
-    let (catalog, members, me, roles, space, emoji, calendar) = tokio::join!(
+    let (catalog, members, me, roles, space, emoji, calendar, (categories, locked)) = tokio::join!(
         shared.catalog(),
         get(shared, "/v1/members"),
         get(shared, "/v1/me"),
@@ -248,14 +257,39 @@ pub(super) async fn directory(
         get(shared, "/v1/space"),
         emoji_list(shared),
         super::calendar::load(shared),
+        async {
+            tokio::join!(
+                async {
+                    match manager {
+                        true => Some(managed_categories(shared).await),
+                        false => None,
+                    }
+                },
+                async {
+                    match locker {
+                        true => Some(fetch_lockdown(shared).await),
+                        false => None,
+                    }
+                },
+            )
+        },
     );
     let mut catalog = catalog?;
     discard_unreadable(ctx, url, state, &catalog);
     let (members, me, roles) = (members?, me?, roles?);
     let (space, emoji, calendar) = (space?, emoji?, calendar?);
+    // Rights that changed since the last load are fetched now.
     if manages_channels(&me, &roles) {
-        catalog.categories = managed_categories(client).await?;
+        catalog.categories = match categories {
+            Some(categories) => categories?,
+            None => managed_categories(client).await?,
+        };
     }
+    let lockdown = match (holds(&me, &roles, "lock_down"), locked) {
+        (false, _) => None,
+        (true, Some(locked)) => locked?,
+        (true, None) => fetch_lockdown(client).await?,
+    };
     let sources = Sources {
         catalog,
         members,
@@ -264,7 +298,6 @@ pub(super) async fn directory(
         space,
         emoji,
     };
-    let lockdown = lockdown(client, &sources.me, &sources.roles).await?;
     rebuild(ctx, url, client, state, sources, calendar, lockdown).await
 }
 
@@ -277,6 +310,11 @@ async fn lockdown(
     if !holds(me, roles, "lock_down") {
         return Ok(None);
     }
+    fetch_lockdown(client).await
+}
+
+/// Lockdown, for someone who may change it; `None` from servers without it.
+async fn fetch_lockdown(client: &KeyClient<'_>) -> Result<Option<crate::server::Lockdown>> {
     let reply = client
         .request(Method::GET, "/v1/settings/lockdown")
         .send()
@@ -1006,19 +1044,50 @@ fn known_pictures(
     Ok((pictures, missing, keys))
 }
 
-/// Load pictures from the encrypted disk cache, or else fetch and decode them, at most
-/// [`super::PARALLEL`] at a time so a slow one doesn't hold up the rest. New ones are
-/// cached, and the cache drops what isn't in `keys`. Those that fail are left out and
-/// tried again next load.
-async fn fetch_pictures(
+/// What the pictures step loaded beside the serve loop, for [`finish_pictures`]: those
+/// from the disk cache, and the sealed ones fetched.
+pub(super) struct FoundPictures {
+    cached: Pictures,
+    fetched: Vec<(Missing, String)>,
+    store: Arc<Store>,
+    keys: HashSet<[u8; 32]>,
+}
+
+/// Start loading the pictures the last directory went without, as work for a task of its
+/// own; [`finish_pictures`] then shows them. Only tried once per load: what fails waits
+/// for the next one. Also runs with none missing, so the disk cache drops pictures the
+/// directory no longer lists.
+pub(super) fn start_pictures(
     client: &KeyClient<'_>,
+    state: &mut State,
+) -> Result<Option<impl Future<Output = Result<FoundPictures>> + Send + 'static>> {
+    state.pictures_pending = false;
+    let Some(sources) = &state.raw else {
+        return Ok(None);
+    };
+    let (_, missing, keys) = known_pictures(
+        client.space().id,
+        &sources.members,
+        &sources.space,
+        &sources.emoji,
+        &state.pictures,
+    )?;
+    let store = state.cache.clone().expect("started server");
+    let files = client.file_client();
+    Ok(Some(find_pictures(files, missing, store, keys)))
+}
+
+/// Load pictures from the encrypted disk cache, or else fetch them, at most
+/// [`super::PARALLEL`] at a time so a slow one doesn't hold up the rest.
+async fn find_pictures(
+    files: FileClient,
     mut missing: Vec<Missing>,
     store: Arc<Store>,
     keys: HashSet<[u8; 32]>,
-) -> Result<Pictures> {
+) -> Result<FoundPictures> {
     // Disk reads and decoding block, so they run off the two network workers.
     let disk = store.clone();
-    let (mut pictures, missing) = tokio::task::spawn_blocking(move || {
+    let (cached, missing) = tokio::task::spawn_blocking(move || {
         let mut cached = HashMap::new();
         missing.retain(|m| {
             let found = disk.picture(&m.key).and_then(|bytes| picture(&bytes));
@@ -1027,10 +1096,11 @@ async fn fetch_pictures(
         (cached, missing)
     })
     .await?;
+    let files = &files;
     let replies = super::bounded(
         (missing.into_iter())
             .map(|picture| async move {
-                let reply = get(client, &picture.path).await;
+                let reply = files.get_json::<Value>(&picture.path).await;
                 (picture, reply)
             })
             .collect(),
@@ -1049,6 +1119,33 @@ async fn fetch_pictures(
             }
         }
     }
+    Ok(FoundPictures {
+        cached,
+        fetched,
+        store,
+        keys,
+    })
+}
+
+/// Decrypt and decode what [`start_pictures`] fetched, cache the new ones (the cache
+/// drops what isn't listed any more), then show the directory again with them.
+pub(super) async fn finish_pictures(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    found: FoundPictures,
+) -> Result<()> {
+    // A newer directory came meanwhile; its own pictures step follows.
+    if state.pictures_pending {
+        return Ok(());
+    }
+    let FoundPictures {
+        mut cached,
+        fetched,
+        store,
+        keys,
+    } = found;
     let mut new = Vec::new();
     // Decrypted and decoded here, off the UI.
     tokio::task::block_in_place(|| {
@@ -1062,40 +1159,15 @@ async fn fetch_pictures(
             };
             if let Some(picture) = picture(&bytes) {
                 new.push((missing.key, picture.bytes.clone()));
-                pictures.insert(missing.key, picture);
+                cached.insert(missing.key, picture);
             }
         }
     });
     tokio::task::spawn_blocking(move || store.save_pictures(&new, &keys)).await?;
-    Ok(pictures)
-}
-
-/// Load the pictures the last directory went without, then show it again with them. Only
-/// tried once per load: what fails waits for the next one. Also runs with none missing,
-/// so the disk cache drops pictures the directory no longer lists.
-pub(super) async fn fill_pictures(
-    ctx: &Ctx,
-    url: &Url,
-    client: &mut KeyClient<'_>,
-    state: &mut State,
-) -> Result<()> {
-    state.pictures_pending = false;
-    let Some(sources) = &state.raw else {
-        return Ok(());
-    };
-    let (_, missing, keys) = known_pictures(
-        client.space().id,
-        &sources.members,
-        &sources.space,
-        &sources.emoji,
-        &state.pictures,
-    )?;
-    let store = state.cache.clone().expect("started server");
-    let fetched = fetch_pictures(client, missing, store, keys).await?;
-    if fetched.is_empty() {
+    if cached.is_empty() {
         return Ok(());
     }
-    state.pictures.extend(fetched);
+    state.pictures.extend(cached);
     let Some(sources) = state.raw.take() else {
         return Ok(());
     };

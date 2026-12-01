@@ -6122,9 +6122,10 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     }
     chat.content_height = content;
     // A DM asks each copy on its own, so one slow server doesn't hold up the others.
+    // Asked about a screen and a half before the top, so it is usually there in time.
     if settled
         && online
-        && output.state.clamped_offset().y < 4.0
+        && output.state.clamped_offset().y < output.inner_rect.height() * 1.5
         && (!chat.loading || matches!(at, At::Dm(_)))
         && !chat.at_start
         && chat.keep_scroll.is_none()

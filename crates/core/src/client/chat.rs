@@ -263,6 +263,40 @@ struct Page {
     limit: u32,
 }
 
+async fn page(
+    request: reqwest::RequestBuilder,
+    before: Option<&[u8; 32]>,
+    limit: u32,
+) -> Result<Vec<MessageRecord>> {
+    Ok(request
+        .query(&Page {
+            before: before.map(|id| encode(id)),
+            limit,
+        })
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?)
+}
+
+impl super::FileClient {
+    /// `KeyClient::message_page`, for a task of its own. The records still need opening.
+    pub async fn message_page(
+        &self,
+        channel: &[u8; 32],
+        before: Option<&[u8; 32]>,
+        limit: u32,
+    ) -> Result<Vec<MessageRecord>> {
+        page(
+            self.request(Method::GET, &message_path(channel)),
+            before,
+            limit,
+        )
+        .await
+    }
+}
+
 impl KeyClient<'_> {
     /// Fetch readable channels and categories, with names still encrypted.
     pub async fn catalog(&self) -> Result<Catalog> {
@@ -336,17 +370,12 @@ impl KeyClient<'_> {
         before: Option<&[u8; 32]>,
         limit: u32,
     ) -> Result<Vec<MessageRecord>> {
-        Ok(self
-            .request(Method::GET, &message_path(channel))
-            .query(&Page {
-                before: before.map(|id| encode(id)),
-                limit,
-            })
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        page(
+            self.request(Method::GET, &message_path(channel)),
+            before,
+            limit,
+        )
+        .await
     }
 
     /// Fetch a single ciphertext record, for example after a message-created event.

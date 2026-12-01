@@ -54,8 +54,8 @@ pub struct UploadRejected {
 }
 const THUMBNAIL_EDGE: u32 = 320;
 
-/// The server and session a file transfer needs, owned, so a transfer can run in a task
-/// of its own while the event loop goes on.
+/// The server and session a file transfer or other loading needs, owned, so it can run
+/// in a task of its own while the event loop goes on.
 #[derive(Clone)]
 pub struct FileClient {
     server: Server,
@@ -67,8 +67,19 @@ impl FileClient {
         Self { server, token }
     }
 
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+    pub(super) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         self.server.request(method, path).bearer_auth(&self.token)
+    }
+
+    /// GET `path` and read its JSON reply.
+    pub async fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        Ok(self
+            .request(Method::GET, path)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
     }
 
     /// Encrypt and upload a file and, for PNG/JPEG, an independently encrypted PNG thumbnail.

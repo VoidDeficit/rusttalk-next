@@ -149,6 +149,10 @@ pub struct KeyClient<'a> {
     rekeyed: HashMap<([u8; 32], i64), (u32, std::time::Instant)>,
     /// Timer-driven syncs that failed in a row, to back off their retries too.
     rekey_failures: u32,
+    /// See `defer_wraps`.
+    defer_wraps: bool,
+    /// When the deferred wrap pause ends.
+    wrap_at: Option<std::time::Instant>,
     /// Key links opened in each pinned DM, sent by one of its two people: the epoch
     /// each was sent in, and the link.
     pub(super) links: HashMap<[u8; 32], Vec<(i64, KeyLink)>>,
@@ -221,8 +225,15 @@ impl<'a> KeyClient<'a> {
             client.carried = Some(earlier.keys.clone());
             client.verified = earlier.certificates.clone();
         }
-        client.sync().await?;
+        client.sync_inner(true).await?;
         Ok(client)
+    }
+
+    /// From now on, wrapping keys for other devices waits for a timer `next_step` returns
+    /// `Step::Sync` for, instead of pausing inside `sync`, so a loop polling `next_step`
+    /// keeps handling everything else meanwhile.
+    pub fn defer_wraps(&mut self) {
+        self.defer_wraps = true;
     }
 
     /// A copy of what this connection verified, for the next one (see `Verified`).
@@ -297,6 +308,8 @@ impl<'a> KeyClient<'a> {
             slow_mode: HashSet::new(),
             rekeyed: HashMap::new(),
             rekey_failures: 0,
+            defer_wraps: false,
+            wrap_at: None,
             links: HashMap::new(),
             devices: HashMap::new(),
             devices_generation: next_devices_generation(),
@@ -458,6 +471,16 @@ impl<'a> KeyClient<'a> {
 
     /// Reconcile the current directory, missing envelopes and rotations. SQLite decides races.
     pub async fn sync(&mut self) -> Result<()> {
+        self.sync_inner(false).await
+    }
+
+    /// `sync`; `connecting` skips the pause before wrapping, as the needs found then
+    /// are old and the other members had their turn.
+    async fn sync_inner(&mut self, connecting: bool) -> Result<()> {
+        // The deferred pause is over: this sync wraps right away.
+        let paused = (self.wrap_at)
+            .take_if(|at| *at <= std::time::Instant::now())
+            .is_some();
         let mut waited = false;
         let mut attempted = HashSet::new();
         loop {
@@ -681,13 +704,19 @@ impl<'a> KeyClient<'a> {
                         !held.excluded.contains(&keys::certificate_id(device))
                     })
             });
-            if !pending.is_empty() {
+            if !pending.is_empty() && !connecting && !paused {
                 // Every online member sees the same need; a random pause lets one wrap and the rest skip.
                 let [a, b, ..] = *keys::random_key()?;
-                let pause = u64::from(u16::from_le_bytes([a, b])) % 3001;
-                tokio::time::sleep(Duration::from_millis(pause)).await;
-                let fresh = self.key_state().await?.pending;
-                pending.retain(|need| fresh.contains(need));
+                let pause = Duration::from_millis(u64::from(u16::from_le_bytes([a, b])) % 3001);
+                if self.defer_wraps {
+                    // The sync after the pause fetches the needs again.
+                    (self.wrap_at).get_or_insert(std::time::Instant::now() + pause);
+                    pending.clear();
+                } else {
+                    tokio::time::sleep(pause).await;
+                    let fresh = self.key_state().await?.pending;
+                    pending.retain(|need| fresh.contains(need));
+                }
             }
             // Shuffled so members that wake together start on different devices, and
             // refreshed every 20 wraps to skip needs another member already met.
@@ -745,13 +774,13 @@ impl<'a> KeyClient<'a> {
     }
 
     async fn key_state(&mut self) -> Result<KeyState> {
-        let state: KeyState = self
-            .request(Method::GET, "/v1/keys")
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        // Both at once: one round trip instead of two.
+        let keys = self.request(Method::GET, "/v1/keys").send();
+        let devices = self.request(Method::GET, "/v1/member-devices").send();
+        let (state, devices) = tokio::try_join!(
+            async { Ok::<KeyState, anyhow::Error>(keys.await?.error_for_status()?.json().await?) },
+            async { Ok(devices.await?.error_for_status()?.json().await?) },
+        )?;
         for excluded in state
             .scopes
             .iter()
@@ -770,7 +799,7 @@ impl<'a> KeyClient<'a> {
                 "invalid epoch exclusions"
             );
         }
-        self.sync_devices().await?;
+        self.apply_listed_devices(devices)?;
         self.apply_revocations(&state.revocations);
         Ok(state)
     }
@@ -1309,6 +1338,11 @@ impl<'a> KeyClient<'a> {
             .error_for_status()?
             .json()
             .await?;
+        self.apply_listed_devices(listed)
+    }
+
+    /// `apply_devices` for a list the server just sent.
+    fn apply_listed_devices(&mut self, listed: Vec<MemberDevice>) -> Result<()> {
         self.apply_devices(listed, |person, bytes| {
             #[cfg(test)]
             reconnect_tests::VERIFIES.with(|count| count.set(count.get() + 1));
@@ -1413,8 +1447,19 @@ impl<'a> KeyClient<'a> {
             if self.closed {
                 return Ok(None);
             }
-            // The only await: a frame is either returned whole or left in the stream.
-            let Some(frame) = next_frame(&mut self.events, &mut self.keepalive).await? else {
+            let wrap_at = self.wrap_at;
+            let wrap_due = async move {
+                match wrap_at {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
+            // The only await on the stream: a frame is either returned whole or left in it.
+            let frame = tokio::select! {
+                frame = next_frame(&mut self.events, &mut self.keepalive) => frame?,
+                () = wrap_due => return Ok(Some(Step::Sync)),
+            };
+            let Some(frame) = frame else {
                 return Ok(None);
             };
             self.receive(frame)?;

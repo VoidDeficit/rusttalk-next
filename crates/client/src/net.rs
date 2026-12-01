@@ -37,6 +37,7 @@ use serde_json::Value;
 use tokio::{
     runtime::Runtime,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinSet,
 };
 use url::Url;
 
@@ -961,8 +962,8 @@ async fn bounded<F: Future>(requests: Vec<F>) -> Vec<F::Output> {
         .await
 }
 
-/// Loading after (re)connecting that waits until no command or event is ready, so a click,
-/// send or call join isn't queued behind it.
+/// Loading after (re)connecting that starts once no command or event is ready, and runs
+/// in a task of its own, so a click, send or call join isn't queued behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warmup {
     /// Who is in each voice channel.
@@ -1632,6 +1633,8 @@ async fn serve(
             return End::RouteChanged;
         }
     }
+    // Key wraps for other devices wait on a timer in `next_step` below, not in the loop.
+    client.defer_wraps();
     let loaded = tokio::select! {
         biased;
         _ = route_rx.changed() => {
@@ -1664,6 +1667,8 @@ async fn serve(
     let mut avatar_retry =
         tokio::time::interval_at(tokio::time::Instant::now() + retry_every, retry_every);
     avatar_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Warm-up requests running beside the loop; dropped with this session.
+    let mut warming = JoinSet::new();
     loop {
         // Refresh ten minutes before the 12-hour token expires.
         let refresh = Duration::from_secs((client.expires_at() - 600 - now()).max(0) as u64);
@@ -1792,17 +1797,13 @@ async fn serve(
                 voice::name_audio(ctx, client, state);
                 voice_stats(ctx, url, client, state).await;
             }
+            Some(done) = warming.join_next(), if !warming.is_empty() => match done {
+                Ok(done) => warmed(ctx, url, client, state, done).await,
+                Err(error) => tracing::warn!(%error, "a warm-up task failed"),
+            },
             // Last, so anything else that is ready goes first.
-            () = std::future::ready(()), if !state.warmup.is_empty() || state.pictures_pending => {
-                match state.warmup.pop_front() {
-                    Some(Warmup::Rooms) => rooms(ctx, url, client, state).await,
-                    Some(Warmup::Latest) => latest(ctx, url, client, state).await,
-                    None => {
-                        if let Err(error) = directory::fill_pictures(ctx, url, client, state).await {
-                            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
-                        }
-                    }
-                }
+            () = std::future::ready(()), if warming.is_empty() && (!state.warmup.is_empty() || state.pictures_pending) => {
+                start_warmup(client, state, &mut warming);
             }
         }
     }
@@ -2485,81 +2486,144 @@ async fn reload_pages(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &
     state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
 }
 
-/// Who is in every voice channel.
-async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) {
-    let voice = (state.last.iter())
-        .flat_map(|dir| &dir.categories)
-        .flat_map(|category| &category.channels)
-        .filter(|channel| channel.voice)
-        .map(|channel| channel.id)
-        .collect::<Vec<_>>();
-    let rosters = bounded(
-        (voice.into_iter())
-            .map(|channel| async move { (channel, client.voice_participants(&channel).await) })
-            .collect(),
-    )
-    .await;
-    for (channel, roster) in rosters {
-        match roster {
-            Ok(people) => {
-                state.rooms.insert(channel, people);
-                voice::send_room(ctx, url, client, state, channel);
-            }
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
-            }
+/// Warm-up whose requests ran in a task of their own, for [`warmed`] to take in.
+enum Warmed {
+    /// Each voice channel's roster as it was when asked, and the server's answer.
+    Rooms(Vec<(Id, Option<VoiceRoster>, Result<VoiceRoster>)>),
+    /// Each channel's newest record, with the DM peer it must come from.
+    Latest(Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
+    Pictures(Result<directory::FoundPictures>),
+}
+
+/// Start the next warm-up step in `tasks`, so commands and events go on while it loads.
+/// One step at a time, so a big server isn't asked more at once than before.
+fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<Warmed>) {
+    let files = client.file_client();
+    match state.warmup.pop_front() {
+        // Who is in every voice channel.
+        Some(Warmup::Rooms) => {
+            let voice: Vec<_> = (state.last.iter())
+                .flat_map(|dir| &dir.categories)
+                .flat_map(|category| &category.channels)
+                .filter(|channel| channel.voice)
+                .map(|channel| (channel.id, state.rooms.get(&channel.id).cloned()))
+                .collect();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Rooms(
+                    bounded(
+                        (voice.into_iter())
+                            .map(|(channel, asked)| async move {
+                                (channel, asked, files.voice_participants(&channel).await)
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
         }
+        // The newest message from someone else in every channel and DM, so what came in
+        // while away shows as unread.
+        // shortcut: one request per channel on each (re)connect; the newest record may be
+        // an edit, which then also counts as new.
+        Some(Warmup::Latest) => {
+            let Some(dir) = &state.last else {
+                return;
+            };
+            // A DM's newest record counts only once it opens and comes from its pinned
+            // peer: the server could put anything there.
+            let channels: Vec<_> = (dir.categories.iter())
+                .flat_map(|category| &category.channels)
+                .map(|channel| (channel.id, None))
+                .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
+                .collect();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Latest(
+                    bounded(
+                        (channels.into_iter())
+                            .map(|(channel, peer)| async move {
+                                (channel, peer, files.message_page(&channel, None, 1).await)
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
+        }
+        None => match directory::start_pictures(client, state) {
+            Ok(Some(found)) => {
+                tasks.spawn(async move { Warmed::Pictures(found.await) });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+            }
+        },
     }
 }
 
-/// The newest message from someone else in every channel and DM, so what came in
-/// while away shows as unread.
-// shortcut: one request per channel on each (re)connect; the newest record may be an
-// edit, which then also counts as new.
-async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
-    let Some(dir) = &state.last else {
-        return;
-    };
-    // A DM's newest record counts only once it opens and comes from its pinned peer:
-    // the server could put anything there.
-    let channels = (dir.categories.iter())
-        .flat_map(|category| &category.channels)
-        .map(|channel| (channel.id, None))
-        .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))));
-    let me = *client.identity.certificate.person_id();
-    let shared = &*client;
-    let pages = bounded(
-        channels
-            .map(|(channel, peer)| async move {
-                (channel, peer, shared.message_page(&channel, None, 1).await)
-            })
-            .collect(),
-    )
-    .await;
-    let mut found = Vec::new();
-    for (channel, peer, page) in pages {
-        match page {
-            Ok(records) => {
-                let Some(record) = records.first().filter(|record| record.person != me) else {
-                    continue;
-                };
-                if let Some(peer) = peer
-                    && (record.backfilled
-                        || record.person != peer
-                        || !(client.open_message(&channel, record).await).is_ok_and(|body| {
-                            body.key_link.is_none() && !body.poke && body.voice_request.is_none()
-                        }))
-                {
-                    continue;
+/// Take in a warm-up step [`start_warmup`] ran.
+async fn warmed(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &mut State, done: Warmed) {
+    match done {
+        Warmed::Rooms(rosters) => {
+            for (channel, asked, roster) in rosters {
+                match roster {
+                    // A roster that changed meanwhile came from a newer notice: kept.
+                    Ok(people) if state.rooms.get(&channel) == asked.as_ref() => {
+                        state.rooms.insert(channel, people);
+                        voice::send_room(ctx, url, client, state, channel);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
+                    }
                 }
-                found.push((channel, record.at));
             }
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
+        }
+        Warmed::Latest(pages) => {
+            let me = *client.identity.certificate.person_id();
+            let mut found = Vec::new();
+            for (channel, peer, page) in pages {
+                match page {
+                    Ok(records) => {
+                        let Some(record) = records.first().filter(|record| record.person != me)
+                        else {
+                            continue;
+                        };
+                        if let Some(peer) = peer
+                            && (record.backfilled
+                                || record.person != peer
+                                || !(client.open_message(&channel, record).await).is_ok_and(
+                                    |body| {
+                                        body.key_link.is_none()
+                                            && !body.poke
+                                            && body.voice_request.is_none()
+                                    },
+                                ))
+                        {
+                            continue;
+                        }
+                        found.push((channel, record.at));
+                    }
+                    Err(error) => {
+                        tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
+                    }
+                }
+            }
+            // Unread marks only move forward, so a live message meanwhile stays newer.
+            ctx.send(Update::Latest(url.clone(), found));
+        }
+        Warmed::Pictures(found) => {
+            let shown = match found {
+                Ok(found) => directory::finish_pictures(ctx, url, client, state, found).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = shown {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
             }
         }
     }
-    ctx.send(Update::Latest(url.clone(), found));
 }
 
 /// Merge with this person's other devices and show the result.
