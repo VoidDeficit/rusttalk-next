@@ -326,7 +326,8 @@ fn camera(mtm: MainThreadMarker) -> bool {
     }
 }
 
-/// A taken photo as JPEG, keeping its orientation in EXIF. Only the image is
+/// A taken (or HEIC) photo as JPEG, keeping its orientation in EXIF; call inside an
+/// autorelease pool. Only the image is
 /// saved, so even with Keep (`photo_details`) it carries no location or camera.
 fn jpeg(image: &AnyObject) -> Option<Vec<u8>> {
     // SAFETY: `image` is a UIImage. The NSData is autoreleased in this pool, so its
@@ -472,7 +473,39 @@ fn keep(from: &Path, name: Option<&str>, ours: bool) -> Option<PathBuf> {
     if ours && let Err(error) = fs::remove_file(from) {
         tracing::warn!(%error, "removing the picker's copy failed");
     }
-    kept
+    kept.map(as_jpeg)
+}
+
+/// HEIC and HEIF become JPEG, as on Android: the app can neither show them nor
+/// remove their details (`photo_details`). Drawn from the picture alone, so the
+/// JPEG keeps its orientation but none of the photo's details. Left as it is when
+/// that fails; with Remove it is then refused.
+fn as_jpeg(kept: PathBuf) -> PathBuf {
+    if !crate::photo_details::may_be_heif(&kept) {
+        return kept;
+    }
+    let bytes = objc2::rc::autoreleasepool(|_| {
+        let images = AnyClass::get(c"UIImage")?;
+        let path = NSString::from_str(kept.to_str()?);
+        // SAFETY: UIImage's documented class method, with the argument type it
+        // takes; UIImage may be made off the main thread.
+        let image: Option<Retained<AnyObject>> =
+            unsafe { msg_send![images, imageWithContentsOfFile: &*path] };
+        jpeg(&image?)
+    });
+    let Some(bytes) = bytes else {
+        tracing::warn!("turning a HEIC photo into JPEG failed");
+        return kept;
+    };
+    let converted = kept.with_extension("jpg");
+    if let Err(error) = fs::write(&converted, bytes) {
+        tracing::warn!(%error, "saving a HEIC photo as JPEG failed");
+        return kept;
+    }
+    if converted != kept {
+        let _ = fs::remove_file(&kept);
+    }
+    converted
 }
 
 fn file_path(url: &NSURL) -> Option<PathBuf> {

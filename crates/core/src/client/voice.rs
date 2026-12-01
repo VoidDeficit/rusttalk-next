@@ -55,7 +55,7 @@ use crate::{
 
 use super::KeyClient;
 pub use control_offer::ControlOffer;
-pub use live_file::{DataLiveFiles, LiveDownload, LiveFileEvent};
+pub use live_file::{DataLiveFiles, Hold, LiveDownload, LiveFileEvent};
 pub use screen::{NativeVideoSource, NativeVideoStream, RemoteVideo, RemoteVideoTrack};
 pub use stats::{CallTraffic, TrackStats, Traffic, VideoDetail, VideoFormat, VoiceStats};
 

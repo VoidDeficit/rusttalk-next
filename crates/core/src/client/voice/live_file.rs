@@ -66,9 +66,15 @@ impl LiveDownload {
     }
 }
 
+/// Something an offer keeps until it ends, such as a temporary copy of its file
+/// that removes itself when dropped.
+pub type Hold = Box<dyn Send + Sync>;
+
 struct Upload {
     file: LiveAttachment,
     path: PathBuf,
+    /// Dropped with the offer: when it expires, is cancelled or its room goes.
+    _hold: Option<Hold>,
     created: Instant,
     recipients: HashMap<[u8; 32], ([u8; 16], JoinHandle<()>)>,
 }
@@ -160,7 +166,7 @@ impl VoiceRoom {
     ) -> Result<MessageRecord> {
         self.check_file_client(client)?;
         ensure!(self.can_publish_data(), "live file publishing is denied");
-        self.files.offer(client, &self.channel, path).await
+        self.files.offer(client, &self.channel, path, None).await
     }
 
     /// Verify the offer's current sender, accept it, and download to a user-chosen path.
@@ -251,9 +257,20 @@ impl DataLiveFiles {
         client: &mut KeyClient<'_>,
         path: &Path,
     ) -> Result<MessageRecord> {
+        self.offer_live_file_holding(client, path, None).await
+    }
+
+    /// `offer_live_file`, keeping `hold` until the offer ends; it is dropped at
+    /// once when the offer fails.
+    pub async fn offer_live_file_holding(
+        &mut self,
+        client: &mut KeyClient<'_>,
+        path: &Path,
+        hold: Option<Hold>,
+    ) -> Result<MessageRecord> {
         crate::route::allow_realtime_media("Live file transfers")?;
         self.check_client(client)?;
-        self.files.offer(client, &self.channel, path).await
+        self.files.offer(client, &self.channel, path, hold).await
     }
 
     /// Join the data room, send the signed acceptance and download to a chosen path.
@@ -311,6 +328,7 @@ impl LiveFiles {
         client: &mut KeyClient<'_>,
         channel: &[u8; 32],
         path: &Path,
+        hold: Option<Hold>,
     ) -> Result<MessageRecord> {
         let metadata = tokio::fs::metadata(path)
             .await
@@ -358,6 +376,7 @@ impl LiveFiles {
             Upload {
                 file,
                 path: path.to_owned(),
+                _hold: hold,
                 created: Instant::now(),
                 recipients: HashMap::new(),
             },

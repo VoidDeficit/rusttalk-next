@@ -904,9 +904,26 @@ pub fn keep_picked(from: &Path, name: &str) -> io::Result<PathBuf> {
     keep_as(name, |path| fs::copy(from, path).map(drop))
 }
 
-/// Like `keep_picked`, for bytes made here (a photo without its details).
+/// Like `keep_picked`, for bytes made here (a photo without its details); only
+/// this user may read it.
 pub fn keep_written(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-    keep_as(name, |path| fs::write(path, bytes))
+    keep_as(name, |path| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        io::Write::write_all(&mut options.open(path)?, bytes)
+    })
+}
+
+/// A file in a temporary folder of its own (`keep_written`), removed with its
+/// folder when dropped: a live offer holds it while it lasts.
+pub struct TempCopy(pub PathBuf);
+
+impl Drop for TempCopy {
+    fn drop(&mut self) {
+        discard(&self.0);
+    }
 }
 
 fn keep_as(name: &str, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
@@ -916,7 +933,11 @@ fn keep_as(name: &str, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Resul
     };
     let id = rusttalk_core::keys::random_key().map_err(io::Error::other)?;
     let folder = temp_folder(&id[..8]);
-    fs::create_dir(&folder)?;
+    // Only this user may look inside, from the start.
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&folder)?;
     let path = folder.join(name);
     if let Err(error) = write(&path) {
         let _ = fs::remove_dir_all(&folder);

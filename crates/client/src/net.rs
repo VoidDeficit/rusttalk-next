@@ -2981,14 +2981,16 @@ async fn on_command(
             let name = files::file_name(&path);
             let copy =
                 tokio::task::spawn_blocking(move || crate::photo_details::live_copy(path, &name));
-            let path = match copy.await? {
-                Ok(path) => path,
+            let live = match copy.await? {
+                Ok(live) => live,
                 Err(unremovable) => {
                     ctx.send(Update::Failed(unremovable.to_string()));
                     return Ok(());
                 }
             };
-            voice::offer_chat_file(ctx, url, client, state, channel, path).await?;
+            // The offer owns the copy: it goes when the offer fails or ends.
+            let hold = live.copy.map(std::sync::Arc::new);
+            voice::offer_chat_file(ctx, url, client, state, channel, live.path, hold).await?;
         }
         Command::AcceptFile(id, path) if state.transfers.get(&id).is_some_and(|t| t.chat) => {
             if let Err(error) = rusttalk_core::route::allow_realtime_media("Live file transfers") {
