@@ -359,7 +359,7 @@ impl Widget for Field<'_> {
 }
 
 /// Phones: the on-screen keyboard works on the text around the cursor (to delete
-/// and correct it), so the focused field shares it (`android::share_field`); a
+/// and correct it), so the focused field shares it (`keyboard::share_field`); a
 /// `secret` field shares only its cursor and length. Phones also get a long-press
 /// menu to paste, copy and cut (`phone_clipboard`).
 pub fn share_with_keyboard(output: &egui::text_edit::TextEditOutput, secret: bool) {
@@ -368,7 +368,7 @@ pub fn share_with_keyboard(output: &egui::text_edit::TextEditOutput, secret: boo
     #[cfg(any(target_os = "android", test))]
     if output.response.response.has_focus() {
         let response = &output.response.response;
-        crate::android::share_field(
+        crate::keyboard::share_field(
             &response.ctx,
             response.id,
             output.galley.text(),
