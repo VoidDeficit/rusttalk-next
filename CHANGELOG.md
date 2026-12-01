@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
+
 ## v0.13.0 - 2026-12-01
 
 - What's new and Updates in Settings no longer show their title twice.

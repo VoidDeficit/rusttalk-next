@@ -567,16 +567,19 @@ impl KeyClient<'_> {
             .and_then(|opened| opened.edits.get(id))
             .cloned()
             .unwrap_or_default();
-        for edit in edits {
+        // The edits all at once, then the original, so a failed edit leaves it shown.
+        let deletes = edits.iter().map(|edit| async move {
             let reply = self
-                .request(Method::DELETE, &record_path(channel, &edit))
+                .request(Method::DELETE, &record_path(channel, edit))
                 .send()
                 .await?;
             // Another client or retention may already have removed the edit.
             if reply.status() != StatusCode::NOT_FOUND {
                 super::RateLimited::check(reply)?;
             }
-        }
+            Ok::<_, anyhow::Error>(())
+        });
+        futures_util::future::try_join_all(deletes).await?;
         super::RateLimited::check(
             self.request(Method::DELETE, &record_path(channel, id))
                 .send()

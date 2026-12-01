@@ -1019,6 +1019,16 @@ impl Outgoing {
     }
 }
 
+/// One of my edits on its way: its ID, the original's author and ID, its text, and
+/// the text to go back to if it fails.
+struct SentEdit {
+    id: Id,
+    person: Id,
+    original: Id,
+    text: String,
+    old: String,
+}
+
 /// One channel's loaded history, oldest first, plus the composer state.
 #[derive(Default)]
 pub struct Chat {
@@ -1037,6 +1047,12 @@ pub struct Chat {
     polls: HashMap<Id, PollEvents>,
     /// Reactions by the first half of their message's ID; they travel as votes.
     reactions: HashMap<[u8; 16], Vec<Reaction>>,
+    /// IDs of my votes and reactions counted before the server confirmed them.
+    voting: Vec<Id>,
+    /// My edits shown before the server confirmed them, oldest first.
+    sent_edits: Vec<SentEdit>,
+    /// My messages hidden while their delete is on its way.
+    deleting: Vec<Msg>,
     /// When slow mode lets this person send here again, in egui time.
     pub slow_until: Option<f64>,
     /// The poll being written in place of the composer.
@@ -1101,13 +1117,18 @@ impl Chat {
         self.pending_edits.clear();
         self.polls.clear();
         self.reactions.clear();
+        self.voting.clear();
+        self.sent_edits.clear();
         self.at_start = false;
         self.oldest = None;
     }
 
-    /// Show a new message of mine at once. Edits, polls, pokes, friend and voice
+    /// Show a new message or edit of mine at once. Polls, pokes, friend and voice
     /// requests and forum posts have their own ways of showing they're on the way.
     pub fn outgoing(&mut self, person: Id, draft: &crate::net::Draft) {
+        if let Some(original) = draft.edit_of {
+            self.edit_now(person, original, draft);
+        }
         let plain = draft.edit_of.is_none()
             && !draft.forum_post
             && !draft.poke
@@ -1123,9 +1144,128 @@ impl Chat {
         }
     }
 
+    /// An edit shows its new text at once, until the server's record of it arrives.
+    fn edit_now(&mut self, person: Id, original: Id, draft: &crate::net::Draft) {
+        let Some(Body::Text(text)) = (self.messages.iter_mut())
+            .find(|msg| msg.id == original && msg.person == person)
+            .map(|msg| &mut msg.body)
+        else {
+            return;
+        };
+        // A second edit on its way falls back to what the server has, too.
+        let old = (self.sent_edits.iter())
+            .find(|sent| sent.original == original && sent.person == person)
+            .map_or_else(|| text.clone(), |sent| sent.old.clone());
+        text.clone_from(&draft.text);
+        self.sent_edits.push(SentEdit {
+            id: draft.id,
+            person,
+            original,
+            text: draft.text.clone(),
+            old,
+        });
+    }
+
+    /// Whether this message shows an edit of mine that is still on its way.
+    pub fn edit_sending(&self, msg: &Msg) -> bool {
+        (self.sent_edits.iter()).any(|sent| sent.original == msg.id && sent.person == msg.person)
+    }
+
+    /// An edit that failed: show the text from before it, or from the edit still on
+    /// its way, unless something else changed it meanwhile.
+    fn unedit(&mut self, id: &Id) {
+        let Some(at) = self.sent_edits.iter().position(|sent| sent.id == *id) else {
+            return;
+        };
+        let failed = self.sent_edits.remove(at);
+        let back = (self.sent_edits.iter().rev())
+            .find(|sent| sent.original == failed.original && sent.person == failed.person)
+            .map_or(failed.old, |sent| sent.text.clone());
+        if let Some(Body::Text(text)) = (self.messages.iter_mut())
+            .find(|msg| msg.id == failed.original && msg.person == failed.person)
+            .map(|msg| &mut msg.body)
+            && *text == failed.text
+        {
+            *text = back;
+        }
+    }
+
+    /// Count my vote or reaction at once, as if its record had come: the server's
+    /// record (with the same ID) settles it, or `unvote` takes it back. Its clock goes
+    /// above my last vote there, so a quick second click counts as the later one.
+    pub fn vote(&mut self, person: Id, draft: &mut crate::net::Draft, now: i64) {
+        let Some(PollPart::Vote { poll, sent, .. }) = draft.poll.as_deref_mut() else {
+            return;
+        };
+        let last = (self.polls.get(poll).into_iter())
+            .flat_map(|events| &events.ballots)
+            .filter(|ballot| ballot.person == person)
+            .map(|ballot| ballot.sent)
+            .max();
+        if let Some(last) = last {
+            *sent = (*sent).max(last.saturating_add(1));
+        }
+        let msg = Msg {
+            backfilled: false,
+            id: draft.id,
+            person,
+            at: now,
+            reply_to: None,
+            quoted_author: None,
+            edit_of: None,
+            body: Body::PollPart(draft.poll.as_deref().expect("a vote").clone()),
+            files: Vec::new(),
+            live: None,
+            sticker: None,
+            replicas: Vec::new(),
+            copy_files: Vec::new(),
+        };
+        self.voting.push(draft.id);
+        self.merge_all(vec![msg], false);
+    }
+
+    /// A vote or reaction that failed: no longer count it.
+    pub fn unvote(&mut self, person: Id, id: &Id) {
+        let Some(at) = self.voting.iter().position(|voting| voting == id) else {
+            return;
+        };
+        self.voting.swap_remove(at);
+        for events in self.polls.values_mut() {
+            events.seen.retain(|seen| *seen != (person, *id));
+            (events.ballots).retain(|ballot| !(ballot.id == *id && ballot.person == person));
+        }
+        for reactions in self.reactions.values_mut() {
+            reactions.retain(|reaction| !(reaction.id == *id && reaction.person == person));
+        }
+    }
+
+    /// Hide a message of mine (or one I moderate) while its delete is on its way;
+    /// `undelete` brings it back if that fails.
+    pub fn hide(&mut self, id: &Id) {
+        self.by_id_len = None;
+        let (gone, kept) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .partition(|msg| msg.id == *id);
+        self.messages = kept;
+        self.deleting.extend::<Vec<Msg>>(gone);
+    }
+
+    /// A delete that failed: show the message again.
+    pub fn undelete(&mut self, id: &Id) {
+        let (back, kept) = std::mem::take(&mut self.deleting)
+            .into_iter()
+            .partition(|msg| msg.id == *id);
+        self.deleting = kept;
+        let back: Vec<Msg> = back;
+        if !back.is_empty() {
+            self.merge(back, false);
+        }
+    }
+
     /// Sending failed: mark it, keeping what was made for it (a link preview) for a
     /// retry. Returns the draft when it wasn't shown here.
     pub fn unsent(&mut self, draft: crate::net::Draft) -> Option<crate::net::Draft> {
+        self.unedit(&draft.id);
         let Some(out) = (self.outbox.iter_mut()).find(|out| out.draft.id == draft.id) else {
             return Some(draft);
         };
@@ -1158,7 +1298,14 @@ impl Chat {
     }
 
     /// Add records from a page or a live event, applying edits to their originals.
-    pub fn merge(&mut self, items: Vec<Msg>, older: bool) {
+    pub fn merge(&mut self, mut items: Vec<Msg>, older: bool) {
+        // A page that still holds a message being deleted doesn't bring it back.
+        if !self.deleting.is_empty() {
+            let deleting = &self.deleting;
+            items.retain(|msg| {
+                !(deleting.iter()).any(|gone| gone.id == msg.id && gone.person == msg.person)
+            });
+        }
         // A live message that belongs at the end: skip the dedup and the sort. The
         // list is always sorted here, since every other path through merge sorts it.
         if let [msg] = items.as_slice()
@@ -1210,6 +1357,22 @@ impl Chat {
             let events = self.polls.entry(poll).or_default();
             // DM copies from several servers count once.
             if events.seen.contains(&(msg.person, msg.id)) {
+                // The server's record of my vote counted while sending: its time wins.
+                if let Some(at) = self.voting.iter().position(|id| *id == msg.id) {
+                    self.voting.swap_remove(at);
+                    let mine = |id: Id, person: Id| id == msg.id && person == msg.person;
+                    for ballot in &mut events.ballots {
+                        if mine(ballot.id, ballot.person) {
+                            ballot.at = msg.at;
+                        }
+                    }
+                    let shown = reaction.and_then(|(target, _)| self.reactions.get_mut(&target));
+                    for reaction in shown.into_iter().flatten() {
+                        if mine(reaction.id, reaction.person) {
+                            reaction.at = msg.at;
+                        }
+                    }
+                }
                 continue;
             }
             events.seen.push((msg.person, msg.id));
@@ -1293,6 +1456,17 @@ impl Chat {
         });
         for edit in edits {
             let key = (edit.person, edit.edit_of.expect("partitioned on edit_of"));
+            // My edit shown while sending is in: an edit after it falls back to this one.
+            if let Some(at) = self.sent_edits.iter().position(|sent| sent.id == edit.id) {
+                self.sent_edits.remove(at);
+                for sent in &mut self.sent_edits {
+                    if let Body::Text(text) = &edit.body
+                        && (sent.person, sent.original) == key
+                    {
+                        sent.old.clone_from(text);
+                    }
+                }
+            }
             let seen = self.revisions.entry(key.1).or_default();
             if !seen.contains(&edit.id) {
                 seen.push(edit.id);
@@ -1414,6 +1588,7 @@ impl Chat {
     pub fn remove(&mut self, id: &Id) {
         self.by_id_len = None;
         self.messages.retain(|msg| msg.id != *id);
+        self.deleting.retain(|msg| msg.id != *id);
         self.pending_edits.retain(|(_, original), _| original != id);
         self.edited.retain(|(_, original), _| original != id);
         self.revisions.remove(id);

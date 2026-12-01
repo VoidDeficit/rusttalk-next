@@ -1,0 +1,282 @@
+//! My reactions, votes, edits and deletes show at once, before the server answers, and
+//! go back when sending fails.
+
+use super::*;
+use crate::net::Update;
+use egui_kittest::{Harness, kittest::Queryable};
+use rusttalk_core::messages::{Poll, ReactionEmoji};
+
+const TARGET: Id = [40; 32];
+
+fn text(id: Id, person: Id, at: i64, text: &str) -> Msg {
+    Msg {
+        backfilled: false,
+        id,
+        person,
+        at,
+        reply_to: None,
+        quoted_author: None,
+        edit_of: None,
+        body: Body::Text(text.into()),
+        files: Vec::new(),
+        live: None,
+        sticker: None,
+        replicas: Vec::new(),
+        copy_files: Vec::new(),
+    }
+}
+
+/// The chat with one message of `author`, where my records carry this device's person.
+fn harness(
+    author: Option<Id>,
+) -> (
+    Harness<'static, Option<Home>>,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+    Id,
+) {
+    let (mut h, sent) = files_harness(true);
+    h.ctx.data_mut(|d| d.insert_temp(files_id(PROJECTS), false));
+    h.set_size(Vec2::new(1100., 700.));
+    let home = h.state_mut().as_mut().unwrap();
+    let me = *home.identity.certificate.person_id();
+    let server = &mut home.servers[0];
+    server.dir.me = me;
+    server.dir.members.edit()[0].person = me;
+    let chat = server.chats.get_mut(&PROJECTS).unwrap();
+    chat.at_start = true;
+    let author = author.unwrap_or(me);
+    chat.merge(
+        vec![text(TARGET, author, 1_700_000_000, "Pizza tonight?")],
+        false,
+    );
+    h.run_steps(3);
+    (h, sent, me)
+}
+
+fn sent_drafts(sent: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Vec<Draft> {
+    std::iter::from_fn(|| sent.try_recv().ok())
+        .filter_map(|command| match command {
+            Command::Send(draft) => Some(draft),
+            _ => None,
+        })
+        .collect()
+}
+
+fn who(names: &str) -> String {
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let shown = crate::emoji::reacted(&key, &[]).unwrap().name();
+    t!("home.reacted_with", names = names, emoji = shown)
+}
+
+fn address(h: &Harness<'static, Option<Home>>) -> url::Url {
+    h.state().as_ref().unwrap().servers[0].address.clone()
+}
+
+#[test]
+fn a_reaction_shows_at_once_toggles_from_what_shows_and_goes_back_on_failure() {
+    let (mut h, mut sent, me) = harness(Some(ANN));
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let ann = Msg {
+        body: Body::PollPart(reaction_vote(&TARGET, &key, 1, true)),
+        ..text([1; 32], ANN, 1_700_000_001, "")
+    };
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    chat.unwrap().merge(vec![ann], false);
+    h.run_steps(3);
+    let mine = member_name(&h.state().as_ref().unwrap().servers[0].dir, &me);
+    let both = format!("Ann, {mine}");
+
+    // Mine shows before the server has it.
+    h.get_by_label(&who("Ann")).click();
+    h.run_steps(2);
+    let on = sent_drafts(&mut sent).pop().expect("sent");
+    h.get_by_label(&who(&both));
+    // A second click right away takes it back, as a later vote than the first.
+    h.get_by_label(&who(&both)).click();
+    h.run_steps(2);
+    let off = sent_drafts(&mut sent).pop().expect("sent");
+    let clock = |draft: &Draft| match draft.poll.as_deref() {
+        Some(PollPart::Vote { sent, choices, .. }) => (*sent, choices.clone()),
+        _ => panic!("a vote"),
+    };
+    let ((first, on_choices), (second, off_choices)) = (clock(&on), clock(&off));
+    assert_eq!((on_choices, off_choices), (vec![0], Vec::new()));
+    assert!(second > first, "the take-back counts as the later one");
+    h.get_by_label(&who("Ann"));
+
+    // Taking it back failed: mine shows again, as the server still has it.
+    let ctx = h.ctx.clone();
+    let address = address(&h);
+    let home = h.state_mut().as_mut().unwrap();
+    home.apply(&ctx, Update::Unsent(address.clone(), off), 1.);
+    h.run_steps(2);
+    h.get_by_label(&who(&both));
+
+    // The server's record of the first settles it, once.
+    let record = Msg {
+        body: Body::PollPart(*on.poll.clone().unwrap()),
+        ..text(on.id, me, 1_700_000_050, "")
+    };
+    let home = h.state_mut().as_mut().unwrap();
+    for _ in 0..2 {
+        let update = Update::Messages {
+            server: address.clone(),
+            channel: PROJECTS,
+            items: vec![record.clone()],
+            older: false,
+            page: None,
+        };
+        home.apply(&ctx, update, 2.);
+    }
+    // A late failure of a confirmed one changes nothing.
+    home.apply(&ctx, Update::Unsent(address.clone(), on), 3.);
+    h.run_steps(2);
+    h.get_by_label(&who(&both));
+}
+
+#[test]
+fn a_poll_vote_counts_at_once_and_not_after_it_fails() {
+    let (mut h, _sent, me) = harness(Some(ANN));
+    let poll = Poll {
+        options: vec!["Yes".into(), "No".into()],
+        multiple: false,
+        ends_at: 0,
+    };
+    let question = Msg {
+        body: Body::Poll("Pizza?".into(), poll),
+        ..text([50; 32], ANN, 1_700_000_010, "")
+    };
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap();
+    chat.merge(vec![question.clone()], false);
+    let part = PollPart::Vote {
+        poll: question.id,
+        sent: 5,
+        choices: vec![1],
+    };
+    let mut draft = poll_draft(PROJECTS, String::new(), part).unwrap();
+    chat.vote(me, &mut draft, 1_700_000_020);
+    assert_eq!(chat.tally(&question).unwrap().voters[1], [me]);
+    let ctx = h.ctx.clone();
+    let address = address(&h);
+    let home = h.state_mut().as_mut().unwrap();
+    home.apply(&ctx, Update::Unsent(address, draft), 1.);
+    let chat = &home.servers[0].chats[&PROJECTS];
+    assert_eq!(chat.tally(&question).unwrap().people, 0);
+}
+
+#[test]
+fn an_edit_shows_at_once_and_goes_back_when_it_fails() {
+    let (mut h, mut sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap();
+    chat.editing = Some(TARGET);
+    chat.draft = "Sushi tonight?".into();
+    h.run_steps(3);
+    h.get_by_label(t!("home.send")).click_accesskit();
+    h.run_steps(3);
+    let draft = sent_drafts(&mut sent).pop().expect("sent");
+    assert_eq!(draft.edit_of, Some(TARGET));
+    assert!(h.query_all_by_value("Sushi tonight?").next().is_some());
+    h.get_by_label(t!("home.sending"));
+
+    // It failed: the old text is back, and the edit is in the composer to try again.
+    let ctx = h.ctx.clone();
+    let address = address(&h);
+    let home = h.state_mut().as_mut().unwrap();
+    home.apply(&ctx, Update::Unsent(address.clone(), draft.clone()), 1.);
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("home.sending")).is_none());
+    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
+    assert!(chat.messages[0].body == Body::Text("Pizza tonight?".into()));
+    assert_eq!(chat.editing, Some(TARGET));
+    assert_eq!(chat.draft, "Sushi tonight?");
+
+    // Sent again and confirmed: the server's record settles it.
+    h.get_by_label(t!("home.send")).click_accesskit();
+    h.run_steps(3);
+    let draft = sent_drafts(&mut sent).pop().expect("sent");
+    let record = Msg {
+        edit_of: Some(TARGET),
+        reply_to: Some(crate::server::revision_id(draft.revision)),
+        ..text(draft.id, me, 1_700_000_060, "Sushi tonight?")
+    };
+    let home = h.state_mut().as_mut().unwrap();
+    let update = Update::Messages {
+        server: address,
+        channel: PROJECTS,
+        items: vec![record],
+        older: false,
+        page: None,
+    };
+    home.apply(&ctx, update, 2.);
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("home.sending")).is_none());
+    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
+    assert!(chat.messages[0].body == Body::Text("Sushi tonight?".into()));
+}
+
+#[test]
+fn a_deleted_message_goes_at_once_and_comes_back_when_the_delete_fails() {
+    let (mut fixture, mut sent, _me) = harness(None);
+    let mut home = fixture.state_mut().take().unwrap();
+    let address = home.servers[0].address.clone();
+    home.dialog = Some(Dialog::Delete(0, PROJECTS, TARGET));
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1100., 700.))
+        .with_context_setup(ui::install)
+        .build_ui_state(|ui, home| dialogs(ui.ctx(), home), home);
+    h.run_steps(3);
+    h.get_by_label(t!("common.delete")).click_accesskit();
+    h.run_steps(3);
+    let deletes = std::iter::from_fn(|| sent.try_recv().ok())
+        .filter(|command| matches!(command, Command::Delete(PROJECTS, TARGET, ..)))
+        .count();
+    assert_eq!(deletes, 1);
+    let shown = |home: &Home| {
+        (home.servers[0].chats[&PROJECTS].messages.iter()).any(|msg| msg.id == TARGET)
+    };
+    assert!(!shown(h.state()), "hidden before the server answers");
+
+    // A page still holding it doesn't bring it back while the delete is on its way.
+    let ctx = h.ctx.clone();
+    let page = Update::Messages {
+        server: address.clone(),
+        channel: PROJECTS,
+        items: vec![text(
+            TARGET,
+            h.state().servers[0].dir.me,
+            1_700_000_000,
+            "Pizza tonight?",
+        )],
+        older: false,
+        page: None,
+    };
+    h.state_mut().apply(&ctx, page, 1.);
+    assert!(!shown(h.state()));
+
+    h.state_mut().apply(
+        &ctx,
+        Update::NotDeleted(address.clone(), PROJECTS, TARGET),
+        2.,
+    );
+    assert!(shown(h.state()), "back after the delete failed");
+
+    // Deleted for real this time.
+    h.state_mut().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap()
+        .hide(&TARGET);
+    h.state_mut()
+        .apply(&ctx, Update::Deleted(address.clone(), PROJECTS, TARGET), 3.);
+    h.state_mut()
+        .apply(&ctx, Update::NotDeleted(address, PROJECTS, TARGET), 4.);
+    assert!(!shown(h.state()));
+}

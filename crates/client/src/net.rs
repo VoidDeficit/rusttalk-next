@@ -452,6 +452,8 @@ pub enum Update {
         page: Option<(bool, Option<Id>)>,
     },
     Deleted(Url, Id, Id),
+    /// Deleting a message failed: server, channel and message, to show it again.
+    NotDeleted(Url, Id, Id),
     /// A deleted DM copy is missing: server, DM channel and message.
     CopyGone(Url, Id, Id),
     /// Loading a page of a channel failed; `true` when its cursor is gone from the server.
@@ -1470,6 +1472,10 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         Command::Send(mut draft) => {
             let _sent = std::mem::take(&mut draft.queued);
             ctx.send(Update::Unsent(url.clone(), draft));
+            ctx.send(Update::Failed(t!("admin.offline").into()));
+        }
+        Command::Delete(channel, id, ..) => {
+            ctx.send(Update::NotDeleted(url.clone(), channel, id));
             ctx.send(Update::Failed(t!("admin.offline").into()));
         }
         Command::Image(file, fetch) => {

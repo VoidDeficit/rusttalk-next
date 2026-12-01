@@ -1097,7 +1097,8 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
         None => {}
     }
     // A link gets its preview card, as in the chat; whatever follows waits behind it.
-    for draft in outgoing {
+    for mut draft in outgoing {
+        chat.vote(me, &mut draft, super::now_secs());
         if let Some(draft) = queue_preview(ui, &home.voice, &mut home.sending, &to, draft) {
             dispatch(chat, &home.servers[index].commands, draft);
         }

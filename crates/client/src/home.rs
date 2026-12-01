@@ -1802,6 +1802,13 @@ impl Home {
                     }
                 }
             }
+            Update::NotDeleted(address, channel, id) => {
+                if let Some(index) = self.index(&address)
+                    && let Some(chat) = self.servers[index].chats.get_mut(&channel)
+                {
+                    chat.undelete(&id);
+                }
+            }
             Update::CopyGone(address, channel, id) => {
                 let copy = dm::copy(&address, &channel);
                 if self.dm_deleted.gone(&id, &copy) {
@@ -2215,6 +2222,19 @@ impl Home {
                 }
                 if draft.voice_request.is_some() {
                     self.requests.outgoing.retain(|sent| sent.id != draft.id);
+                    return;
+                }
+                // A vote or reaction counted while sending no longer counts.
+                if draft.poll.is_some() {
+                    let me = *self.identity.certificate.person_id();
+                    let chat = match draft.peer {
+                        Some(peer) => self.threads.get_mut(&peer).map(|thread| &mut thread.chat),
+                        None => (self.index(&address))
+                            .and_then(|index| self.servers[index].chats.get_mut(&draft.channel)),
+                    };
+                    if let Some(chat) = chat {
+                        chat.unvote(me, &draft.id);
+                    }
                     return;
                 }
                 // A poke's note doesn't belong in the composer, where it would go out as text.
@@ -5795,7 +5815,8 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             // A new message with a link to some other site waits for its preview; any
             // message sent meanwhile waits behind it. Both show at once, as sending.
             let command = match command {
-                Some(Command::Send(draft)) => {
+                Some(Command::Send(mut draft)) => {
+                    chat.vote(me, &mut draft, now_secs());
                     chat.outgoing(me, &draft);
                     queue_preview(ui, voice, sending, &to, draft).map(Command::Send)
                 }
@@ -6180,7 +6201,8 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             emoji_picker.open_for_reaction(ui.ctx(), composer_id(key));
         }
         Some(Pick::Poll(part)) => {
-            if let Some(draft) = poll_draft(key, String::new(), part) {
+            if let Some(mut draft) = poll_draft(key, String::new(), part) {
+                chat.vote(me, &mut draft, now_secs());
                 match at {
                     At::Channel(index, _) => servers[index].send(Command::Send(draft)),
                     At::Dm(peer) => send_dm(servers, &targets, chat, toast, now, (me, peer), draft),
@@ -6313,6 +6335,7 @@ fn send_dm(
         sent = true;
     }
     if !sent && draft.poll.is_some() {
+        chat.unvote(me, &draft.id);
         *toast = Some((t!("home.waiting_try_again").into(), now + 6.0));
     } else if !sent {
         if let Some(draft) = chat.unsent(draft) {
@@ -7396,13 +7419,23 @@ fn message(
                                 let jumbo = emoji::jumbo(text)
                                     && msg.files.is_empty()
                                     && msg.live.is_none();
-                                mention.doc.show(
-                                    ui,
-                                    dir,
-                                    &mention,
-                                    jumbo,
-                                    chat.edited.contains_key(&(msg.person, msg.id)),
-                                );
+                                // An edit on its way is dimmed, as a message sending is.
+                                let sending = chat.edit_sending(msg);
+                                ui.scope(|ui| {
+                                    if sending {
+                                        ui.multiply_opacity(0.6);
+                                    }
+                                    mention.doc.show(
+                                        ui,
+                                        dir,
+                                        &mention,
+                                        jumbo,
+                                        sending || chat.edited.contains_key(&(msg.person, msg.id)),
+                                    );
+                                });
+                                if sending {
+                                    ui.label(ui::caption(t!("home.sending")));
+                                }
                                 for link in mention.doc.invites() {
                                     if invite_card(ui, embeds.servers, link) {
                                         invite = Some(Pick::Invite(link.clone()));
@@ -8413,6 +8446,12 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
     if let Some((index, command)) = command {
         // Picking another server for a DM report looks its reviewers up, dialog open.
         let looking_up = matches!(command, Command::ReportRecipients { .. });
+        // A deleted message goes at once; it comes back if the delete fails.
+        if let Command::Delete(channel, id, ..) = &command
+            && let Some(chat) = home.servers[index].chats.get_mut(channel)
+        {
+            chat.hide(id);
+        }
         home.servers[index].send(command);
         close |= !looking_up;
     }
@@ -8763,6 +8802,7 @@ mod tests {
     mod message_spacing;
     mod new_members;
     mod nsfw;
+    mod optimistic;
     mod outbox;
     mod presence;
     mod rail;
