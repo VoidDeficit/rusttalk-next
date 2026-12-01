@@ -122,7 +122,9 @@ pub fn list_devices() -> Result<Vec<ScreenSource>> {
     if !nokhwa::nokhwa_check() {
         return Ok(Vec::new());
     }
+    // The camera already on in this call can't be opened twice: leave it out.
     Ok((crate::camera::list_cameras()?.into_iter())
+        .filter(|device| !device.in_use())
         .map(ScreenSource::device)
         .collect())
 }
@@ -223,6 +225,7 @@ pub struct NoAccess;
 #[error("screen picker cancelled")]
 pub struct Cancelled;
 
+/// A captured frame: BGRA from a screen, RGBA from a shared device.
 pub(crate) struct BgraFrame {
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -351,7 +354,17 @@ pub fn bgra_to_i420(
     pixels: &[u8],
     max_height: Option<u32>,
 ) -> Result<I420Buffer> {
-    let mut frame = packed_to_i420(width, height, pixels, argb_to_i420)?;
+    packed_to_i420_capped(width, height, pixels, max_height, argb_to_i420)
+}
+
+fn packed_to_i420_capped(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    max_height: Option<u32>,
+    convert: PackedToI420,
+) -> Result<I420Buffer> {
+    let mut frame = packed_to_i420(width, height, pixels, convert)?;
     if let Some(cap) = max_height.filter(|cap| *cap < height) {
         ensure!(cap > 0, "invalid screen resolution cap");
         let scaled_width = (width * cap / height).max(1);
@@ -744,6 +757,7 @@ pub async fn start_into(
         #[cfg(target_os = "linux")]
         let mut control = None;
         // A camera or capture card sends its frames like a screen; nobody controls it.
+        let rgba = source.device.is_some();
         let (name, mut frames, backend): (_, _, Box<dyn Running>) = match source.device.clone() {
             Some(device) => {
                 let (name, frames, share) = crate::camera::share_as_screen(device, options)?;
@@ -771,8 +785,16 @@ pub async fn start_into(
             let size = into.video_resolution();
             (size.width, size.height)
         });
+        // Devices send RGBA; libyuv calls it ABGR.
+        let order: PackedToI420 = if rgba { abgr_to_i420 } else { argb_to_i420 };
         let convert = move |frame: &BgraFrame| {
-            let frame = bgra_to_i420(frame.width, frame.height, &frame.pixels, options.max_height)?;
+            let frame = packed_to_i420_capped(
+                frame.width,
+                frame.height,
+                &frame.pixels,
+                options.max_height,
+                order,
+            )?;
             Ok::<_, anyhow::Error>(match canvas {
                 Some(canvas) => letterbox(frame, canvas),
                 None => frame,

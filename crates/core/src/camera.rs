@@ -4,12 +4,12 @@
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::screen::rgba_to_i420;
@@ -34,8 +34,11 @@ pub const FRAME_RATES: [u32; 2] = [15, 30];
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CameraDevice {
     pub name: String,
-    /// Device nodes with this name, lowest first. Linux also lists a USB webcam's
-    /// metadata-only node under the same name; `start` tries each until one delivers video.
+    /// The physical device: the system's unique ID (Windows, macOS) or its sysfs device
+    /// (Linux). A list index can point at another device once one is unplugged.
+    id: String,
+    /// Nodes of this device, lowest first. Linux also lists a USB webcam's metadata-only
+    /// node; `start` tries each until one delivers video.
     indexes: Vec<CameraIndex>,
 }
 
@@ -99,8 +102,8 @@ fn camera_access() -> Result<()> {
     Ok(())
 }
 
-/// Cameras with their system names, one entry per name in device order. Blocks briefly;
-/// call off the UI thread.
+/// Cameras with their system names, one entry per physical device in device order.
+/// Blocks briefly; call off the UI thread.
 pub fn list_cameras() -> Result<Vec<CameraDevice>> {
     camera_access()?;
     let found = std::thread::spawn(|| {
@@ -109,24 +112,126 @@ pub fn list_cameras() -> Result<Vec<CameraDevice>> {
     })
     .join()
     .map_err(|_| anyhow!("camera listing panicked"))??;
-    Ok(group(found))
+    Ok(group(found, |info| node_id(info.index(), &info.misc())))
 }
 
-fn group(mut found: Vec<CameraInfo>) -> Vec<CameraDevice> {
+/// The physical device behind a node. Windows and macOS give each device a unique ID;
+/// V4L2 gives none, so Linux uses the sysfs device the node belongs to, which a webcam's
+/// video and metadata nodes share.
+fn node_id(index: &CameraIndex, misc: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(n) = index.as_index()
+        && let Ok(path) = std::fs::canonicalize(format!("/sys/class/video4linux/video{n}/device"))
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    #[cfg(not(target_os = "linux"))]
+    if !misc.is_empty() {
+        return misc.to_owned();
+    }
+    let _ = misc;
+    index.to_string()
+}
+
+fn group(mut found: Vec<CameraInfo>, id_of: impl Fn(&CameraInfo) -> String) -> Vec<CameraDevice> {
     // V4L2 lists /dev/video* in directory order.
     found.sort_by_key(|info| info.index().as_index().unwrap_or(u32::MAX));
     let mut cameras: Vec<CameraDevice> = Vec::new();
     for info in found {
-        let name = info.human_name();
-        match cameras.iter_mut().find(|camera| camera.name == name) {
-            Some(camera) => camera.indexes.push(info.index().clone()),
+        let id = id_of(&info);
+        // Open by the unique ID where the system takes one, never by a place in its list.
+        let index = if cfg!(any(windows, target_os = "macos")) && !info.misc().is_empty() {
+            CameraIndex::String(info.misc())
+        } else {
+            info.index().clone()
+        };
+        match cameras.iter_mut().find(|camera| camera.id == id) {
+            Some(camera) => camera.indexes.push(index),
             None => cameras.push(CameraDevice {
-                name,
-                indexes: vec![info.index().clone()],
+                name: info.human_name(),
+                id,
+                indexes: vec![index],
             }),
         }
     }
     cameras
+}
+
+/// Devices this app has open, by ID, with the flag that stops their user.
+static HELD: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+static RELEASED: Condvar = Condvar::new();
+
+/// How long opening a device waits for its previous user to let go: a read can't be
+/// interrupted, so a stopped device stays open until its current read returns.
+const RELEASE_WAIT: Duration = Duration::from_secs(3);
+
+/// This app's hold on a device, dropped after the device is closed.
+struct Hold(String);
+
+impl Hold {
+    fn take(id: &str, stop: &Arc<AtomicBool>) -> Result<Self> {
+        let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        ensure!(
+            !held
+                .iter()
+                .any(|(h, stopping)| h == id && !stopping.load(Ordering::Relaxed)),
+            "the device is already in use in this call"
+        );
+        let (mut held, waited) = RELEASED
+            .wait_timeout_while(held, RELEASE_WAIT, |held| held.iter().any(|(h, _)| h == id))
+            .unwrap_or_else(PoisonError::into_inner);
+        ensure!(
+            !waited.timed_out(),
+            "the device is still closing; try again in a moment"
+        );
+        held.push((id.to_owned(), stop.clone()));
+        Ok(Self(id.to_owned()))
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = held.iter().position(|(h, _)| *h == self.0) {
+            held.swap_remove(at);
+        }
+        RELEASED.notify_all();
+    }
+}
+
+impl CameraDevice {
+    /// Open in this app and not being stopped, such as the camera on in the call.
+    pub fn in_use(&self) -> bool {
+        let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        held.iter()
+            .any(|(h, stopping)| *h == self.id && !stopping.load(Ordering::Relaxed))
+    }
+}
+
+/// Open one node of `device` in the mode closest to `wanted`, then make sure it is
+/// still that device before any frame is read.
+fn open_node(
+    device: &str,
+    index: CameraIndex,
+    wanted: CameraOptions,
+) -> Result<(Camera, Vec<CameraFormat>)> {
+    #[cfg(target_os = "macos")]
+    let formats =
+        settable(nokhwa_bindings_macos::AVCaptureDevice::new(&index)?.supported_formats()?);
+    let mut camera = Camera::new(index, RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST))?;
+    ensure!(
+        node_id(camera.index(), &camera.info().misc()) == device,
+        "another device took this one's place"
+    );
+    #[cfg(not(target_os = "macos"))]
+    let formats = camera.compatible_camera_formats()?;
+    let format = pick(&formats, wanted).context("device offers no usable mode")?;
+    camera.set_camera_requset(RequestedFormat::with_formats(
+        RequestedFormatType::Exact(format),
+        &[format.format()],
+    ))?;
+    camera.open_stream()?;
+    Ok((camera, formats))
 }
 
 // shortcut: nokhwa 0.10's AVFoundation backend has three bugs worked around here. Its
@@ -250,21 +355,15 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
         .name("camera".into())
         .spawn(move || {
             init_com();
+            let _hold = match Hold::take(&device.id, &stopped) {
+                Ok(hold) => hold,
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
             let open = |index: CameraIndex| -> Result<(Camera, I420Buffer, Opened)> {
-                #[cfg(target_os = "macos")]
-                let formats = settable(
-                    nokhwa_bindings_macos::AVCaptureDevice::new(&index)?.supported_formats()?,
-                );
-                let mut camera =
-                    Camera::new(index, RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST))?;
-                #[cfg(not(target_os = "macos"))]
-                let formats = camera.compatible_camera_formats()?;
-                let format = pick(&formats, options).context("camera offers no usable mode")?;
-                camera.set_camera_requset(RequestedFormat::with_formats(
-                    RequestedFormatType::Exact(format),
-                    &[format.format()],
-                ))?;
-                camera.open_stream()?;
+                let (mut camera, formats) = open_node(&device.id, index, options)?;
                 let (first, rgba) = to_i420(&camera.frame()?)?;
                 *latest.lock().expect("preview lock") = Some(rgba);
                 let size = VideoResolution {
@@ -280,7 +379,7 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
                 Ok((camera, first, (size, mode, heights)))
             };
             let mut opened = Err(anyhow!("camera has no device node"));
-            for index in device.indexes {
+            for index in device.indexes.clone() {
                 if stopped.load(Ordering::Relaxed) {
                     return;
                 }
@@ -363,6 +462,7 @@ impl CameraDevice {
     pub fn named(name: &str) -> Self {
         Self {
             name: name.into(),
+            id: name.into(),
             indexes: Vec::new(),
         }
     }
@@ -372,23 +472,34 @@ impl CameraDevice {
 pub(crate) struct DeviceShare {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    last_frame: Arc<Mutex<Instant>>,
 }
+
+/// A device that sends no frame for this long ends its share: a read can't time out,
+/// so a capture card that lost its signal would otherwise look live forever.
+const STALL: Duration = Duration::from_secs(10);
 
 impl DeviceShare {
     pub(crate) fn is_finished(&self) -> bool {
         self.thread.is_finished()
+            || self
+                .last_frame
+                .lock()
+                .is_ok_and(|last| last.elapsed() > STALL)
     }
 }
 
 impl Drop for DeviceShare {
     fn drop(&mut self) {
+        // The thread closes the device once its current read returns; opening the
+        // device again waits for that.
         self.stop.store(true, Ordering::Relaxed);
     }
 }
 
 /// Open `device` in the mode closest to the screen share's options (capture cards
 /// offer 60 FPS, so these are not limited to the camera's choices) and send its
-/// frames as screen frames. The first frame comes later; an error ends `frames`.
+/// frames as screen frames, in RGBA. The first frame comes later; an error ends `frames`.
 pub(crate) fn share_as_screen(
     device: CameraDevice,
     options: crate::screen::ScreenOptions,
@@ -405,33 +516,25 @@ pub(crate) fn share_as_screen(
     let (output, frames) = tokio::sync::watch::channel(None);
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
+    let last_frame = Arc::new(Mutex::new(Instant::now()));
+    let latest = last_frame.clone();
     let name = device.name.clone();
     let thread = std::thread::Builder::new()
         .name("device share".into())
         .spawn(move || {
             init_com();
-            let open = |index: CameraIndex| -> Result<Camera> {
-                #[cfg(target_os = "macos")]
-                let formats = settable(
-                    nokhwa_bindings_macos::AVCaptureDevice::new(&index)?.supported_formats()?,
-                );
-                let mut camera =
-                    Camera::new(index, RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST))?;
-                #[cfg(not(target_os = "macos"))]
-                let formats = camera.compatible_camera_formats()?;
-                let format = pick(&formats, wanted).context("device offers no usable mode")?;
-                camera.set_camera_requset(RequestedFormat::with_formats(
-                    RequestedFormatType::Exact(format),
-                    &[format.format()],
-                ))?;
-                camera.open_stream()?;
-                Ok(camera)
+            let _hold = match Hold::take(&device.id, &stopped) {
+                Ok(hold) => hold,
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "could not open the device to share");
+                    return;
+                }
             };
             let mut camera = None;
             let mut last = None;
             for index in device.indexes {
-                match open(index) {
-                    Ok(opened) => {
+                match open_node(&device.id, index, wanted) {
+                    Ok((opened, _)) => {
                         camera = Some(opened);
                         break;
                     }
@@ -442,7 +545,6 @@ pub(crate) fn share_as_screen(
                 }
             }
             let Some(mut camera) = camera else {
-                // Say why: often the device is busy, such as the camera already on in this call.
                 let error = last.map(|e| format!("{e:#}")).unwrap_or_default();
                 tracing::warn!(%error, "could not open the device to share");
                 return;
@@ -456,16 +558,14 @@ pub(crate) fn share_as_screen(
                 {
                     Ok(rgba) => {
                         failures = 0;
-                        let (width, height) = rgba.dimensions();
-                        let mut pixels = rgba.into_raw();
-                        // The screen pipeline takes BGRA.
-                        for pixel in pixels.as_chunks_mut::<4>().0 {
-                            pixel.swap(0, 2);
+                        if let Ok(mut last) = latest.lock() {
+                            *last = Instant::now();
                         }
+                        let (width, height) = rgba.dimensions();
                         let _ = output.send(Some(crate::screen::BgraFrame {
                             width,
                             height,
-                            pixels,
+                            pixels: rgba.into_raw(),
                         }));
                     }
                     Err(error) if failures < 30 => {
@@ -482,7 +582,15 @@ pub(crate) fn share_as_screen(
                 tracing::warn!(%error, "could not stop the shared device");
             }
         })?;
-    Ok((name, frames, DeviceShare { stop, thread }))
+    Ok((
+        name,
+        frames,
+        DeviceShare {
+            stop,
+            thread,
+            last_frame,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -492,9 +600,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn groups_device_nodes_by_name() {
+    fn groups_nodes_by_physical_device() {
         let node = |name, index| CameraInfo::new(name, "", "", CameraIndex::Index(index));
-        let cameras = group(vec![node("Cam", 3), node("Other", 2), node("Cam", 0)]);
+        // Two identical cards stay apart; a webcam's metadata node joins its video node.
+        let usb = |info: &CameraInfo| match info.index().as_index().unwrap() {
+            0 | 3 => "usb-1".to_owned(),
+            n => format!("usb-{n}"),
+        };
+        let cameras = group(
+            vec![
+                node("Cam", 3),
+                node("Other", 2),
+                node("Cam", 0),
+                node("Cam", 5),
+            ],
+            usb,
+        );
         let listed: Vec<_> = cameras
             .iter()
             .map(|camera| (camera.name.as_str(), camera.indexes.clone()))
@@ -502,8 +623,35 @@ mod tests {
         let index = CameraIndex::Index;
         assert_eq!(
             listed,
-            [("Cam", vec![index(0), index(3)]), ("Other", vec![index(2)])]
+            [
+                ("Cam", vec![index(0), index(3)]),
+                ("Other", vec![index(2)]),
+                ("Cam", vec![index(5)])
+            ]
         );
+    }
+
+    #[test]
+    fn a_device_opens_again_once_released() {
+        let id = "hold test device";
+        let device = CameraDevice::named(id);
+        let stop = Arc::new(AtomicBool::new(false));
+        let first = Hold::take(id, &stop).unwrap();
+        assert!(device.in_use());
+        // In use and not stopping: refused at once.
+        assert!(Hold::take(id, &Arc::default()).is_err());
+        // Stopping: no longer offered, and opening waits for the release.
+        stop.store(true, Ordering::Relaxed);
+        assert!(!device.in_use());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(first);
+        });
+        let second = Hold::take(id, &Arc::default()).unwrap();
+        release.join().unwrap();
+        assert!(device.in_use());
+        drop(second);
+        assert!(!device.in_use());
     }
 
     #[test]
