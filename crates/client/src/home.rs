@@ -122,6 +122,7 @@ pub(crate) mod nsfw;
 pub mod person;
 mod pokes;
 pub mod polls;
+mod rail_order;
 pub(crate) mod report;
 pub(crate) mod rows;
 pub(crate) mod slow_mode;
@@ -715,6 +716,14 @@ impl Home {
         picks.iter().find(online).or(picks.first()).copied()
     }
 
+    /// The server a person menu acts on: one you share with them, online first.
+    /// Not `dm_server`, which may pick a server they left that still holds a copy.
+    fn menu_server(&self, peer: &Id) -> Option<usize> {
+        let shared = self.shared(peer);
+        let online = |index: &&usize| self.servers[**index].status == Status::Online;
+        shared.iter().find(online).or(shared.first()).copied()
+    }
+
     fn peer_name(&self, peer: &Id) -> String {
         match self.dm_server(peer) {
             Some(index) => self.servers[index].member_name(peer),
@@ -963,6 +972,26 @@ impl Home {
             View::Direct(Some(peer)) => self.replicas(&peer),
             View::Direct(None) | View::Pokes | View::Join | View::Find => Vec::new(),
         }
+    }
+
+    /// On a wide window, a voice channel showing its call above its chat lists its
+    /// members under the call, beside the chat, so the call gets the full width.
+    fn members_under_call(&self) -> bool {
+        let View::Server(index) = self.view else {
+            return false;
+        };
+        let server = &self.servers[index];
+        let Some(channel) = server.open.filter(|channel| server.is_voice(channel)) else {
+            return false;
+        };
+        let occupied = self.voice.in_call(server, &channel)
+            || (server.voice.get(&channel)).is_some_and(|peers| !peers.is_empty());
+        let split = self.layout.call_split();
+        !self.layout.phone
+            && occupied
+            && !split.side_by_side
+            && !split.chat_hidden
+            && !split.stage_hidden
     }
 
     /// The server whose member list can show beside what is open.
@@ -2480,6 +2509,12 @@ pub fn show(
         call::phone::windows(ui.ctx(), home);
         call::terminal::dialog(ui.ctx(), home);
         call::frame(ui.ctx(), home);
+        // Settings only show outside full screen, like "Voice settings" in the mic menu.
+        if home.settings.is_some() {
+            home.voice.stage.full = None;
+            home.voice.stage.whole = false;
+            ui.ctx().request_repaint();
+        }
         return None;
     }
     // Not in unit tests: route tests change the process-wide route state in parallel, and
@@ -2535,7 +2570,7 @@ pub fn show(
             .show(ui, |ui| back = back_button(ui).clicked());
     }
     let mut members = None;
-    if let Some(index) = member_server {
+    if let Some(index) = member_server.filter(|_| !home.members_under_call()) {
         // Toggled from the channel header; the panel only slides.
         let mut shown = home.layout.members_shown();
         members = Panel::right("members")
@@ -2549,6 +2584,8 @@ pub fn show(
             .show_collapsible(ui, &mut shown, |ui| member_list(ui, home, index))
             .map(|panel| panel.response.rect);
     }
+    // The member list's edge when it sits under the call (`voice_pane`).
+    let mut members_dragging = false;
     if covered {
         CentralPanel::default()
             .frame(Frame::new().fill(colors.main))
@@ -2573,7 +2610,7 @@ pub fn show(
                     crate::admin::lockdown_banner(ui, home, index);
                     match home.servers[index].open {
                         Some(channel) if home.servers[index].is_voice(&channel) => {
-                            voice_pane(ui, home, index, channel)
+                            members_dragging = voice_pane(ui, home, index, channel)
                         }
                         Some(channel) => chat_pane(ui, home, index, channel),
                         None if home.servers[index].events_open
@@ -2643,7 +2680,7 @@ pub fn show(
             layout::MEMBERS_RANGE,
         );
     }
-    if !dragging && !home.layout.split_dragging {
+    if !dragging && !members_dragging && !home.layout.split_dragging {
         home.layout.save(&home.voice.audio);
     }
     call::phone_self_view(ui.ctx(), home);
@@ -2944,14 +2981,18 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         }
         ui.separator();
-        for index in 0..home.servers.len() {
+        let mut buttons = Vec::with_capacity(home.servers.len());
+        for index in home.rail_order() {
             let marks = home.server_marks(index);
             let server = &home.servers[index];
             let selected = home.view == View::Server(index);
-            let button = match &server.dir.icon {
+            // Its id follows the server, not the slot, so an open menu or a drag stays
+            // with it when a sync moves another server into this place.
+            let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
                 Some(icon) => rail_icon(ui, icon, selected),
                 None => rail_button(ui, &initials(server.name()), selected),
-            };
+            });
+            let button = rail_order::draggable(button.inner);
             let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
             if unavailable {
                 let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
@@ -2963,7 +3004,9 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
                 home.view = View::Server(index);
             }
             ui::context_menu(&button, |m| server_menu(m, home, index));
+            buttons.push((index, button));
         }
+        rail_order::drag(ui, home, &buttons);
         let adding = matches!(home.view, View::Join | View::Find);
         let plus = rail_label(rail_button(ui, "+", adding), t!("home.add_server"), false);
         ui::menu(&plus, |m| {
@@ -3031,7 +3074,7 @@ fn bottom_panel(ui: &mut Ui, home: &mut Home, updates: &mut crate::update::Updat
             .show(ui, |ui| updates.button(ui));
     }
     call::call_bar(ui, home, short);
-    user_bar::show(ui, home, updates.available());
+    user_bar::show(ui, home, updates.available(), short);
 }
 
 fn sidebar(ui: &mut Ui, home: &mut Home) {
@@ -3305,6 +3348,20 @@ fn dm_row(ui: &mut Ui, home: &mut Home, peer: &Id, request: bool) {
     if row.clicked() {
         home.view = View::Direct(Some(*peer));
         home.layout.list = false;
+    }
+    // A right click: their menu, as in a member list, from a server you share.
+    let Some(index) = home.menu_server(peer) else {
+        return;
+    };
+    let target = person::Person {
+        moderate: false,
+        ..person::Person::of(home, &home.servers[index], *peer)
+    };
+    // Keyed by person and server, so an open menu can't move to whoever takes this row.
+    let id = person::popup_id(&row, &target);
+    if let Some(Some(pick)) = ui::context_menu_with_id(&row, id, |m| target.menu(m)) {
+        let now = ui.input(|input| input.time);
+        person::apply(home, index, *peer, pick, now);
     }
 }
 
@@ -3666,6 +3723,14 @@ fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
         ));
     }
     m.separator();
+    let (up, down) = home.can_step(index);
+    if up && m.item("⬆", t!("home.move_server_up")).clicked() {
+        home.step_server(index, true);
+    }
+    if down && m.item("⬇", t!("home.move_server_down")).clicked() {
+        home.step_server(index, false);
+    }
+    m.separator();
     if m.danger("🚪", t!("home.leave_server")).clicked() {
         home.dialog = Some(Dialog::Leave(index, None));
     }
@@ -3910,6 +3975,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     let server = &home.servers[index];
     let dir = &server.dir;
     let grouped = MemberGroups::cached(ui.ctx(), dir);
+    let show_you = home.voice.audio.snapshot().show_you;
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(ui::SPACE_XS);
@@ -3944,7 +4010,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
             for member in list[first..last].iter().map(|&at| &dir.members[at]) {
                 let name = member.display_name();
                 let me = member.person == dir.me;
-                let label = if me {
+                let label = if me && show_you {
                     t!("home.name_you", name = name)
                 } else {
                     name.clone()
@@ -4730,6 +4796,67 @@ fn notice(name: &str, action: &str) -> String {
     }
 }
 
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The calendar day a message was sent on, in local time.
+fn local_day(at: i64) -> Option<chrono::NaiveDate> {
+    DateTime::from_timestamp(at, 0).map(|at| at.with_timezone(&Local).date_naive())
+}
+
+/// "Today", "Yesterday" or the full date of `day`, as of `today`.
+fn day_name(day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    if day == today {
+        return t!("chat.today").into();
+    }
+    if today.pred_opt() == Some(day) {
+        return t!("chat.yesterday").into();
+    }
+    let month = events::listed(t!("chat.months"), day.month0() as usize);
+    t!(
+        "chat.day_date",
+        day = day.day(),
+        month = month,
+        year = day.year()
+    )
+}
+
+/// A thin line with the day in the middle, above the first message of a new day.
+fn day_line(ui: &mut Ui, at: i64) {
+    let Some(day) = local_day(at) else {
+        return;
+    };
+    let text = day_name(day, Local::now().date_naive());
+    ui.add_space(ui::SPACE_M);
+    let c = ui::colors(ui);
+    let galley = ui.painter().layout_no_wrap(
+        text.clone(),
+        egui::FontId::proportional(ui::TEXT_CAPTION),
+        c.muted,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), galley.size().y),
+        egui::Sense::hover(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    let gap = ui::SPACE_S;
+    let left = rect.center().x - galley.size().x / 2.0;
+    let stroke = egui::Stroke::new(1.0, c.border);
+    let y = rect.center().y;
+    ui.painter()
+        .hline(rect.left()..=(left - gap).max(rect.left()), y, stroke);
+    ui.painter().hline(
+        (left + galley.size().x + gap).min(rect.right())..=rect.right(),
+        y,
+        stroke,
+    );
+    ui.painter()
+        .galley(egui::pos2(left, rect.top()), galley, c.muted);
+    ui.add_space(ui::SPACE_XS);
+}
+
 fn time(at: i64) -> String {
     let Some(at) = DateTime::from_timestamp(at, 0) else {
         return String::new();
@@ -4743,7 +4870,8 @@ fn time(at: i64) -> String {
 }
 
 /// A voice channel shares its chat pane with the stage only while someone is in voice.
-fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
+/// Returns whether the member list's edge under the call is being dragged.
+fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
     let server = &home.servers[index];
     let joined = home.voice.in_call(server, &channel);
     let occupied = joined
@@ -4805,13 +4933,40 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
         let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
         call::stage(&mut ui, home, index, channel);
     }
-    if let Some(rect) = chat {
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
-        chat_pane(&mut ui, home, index, channel);
+    let mut members_dragging = false;
+    if let Some(mut rect) = chat {
+        // The member list under the call, beside the chat (`members_under_call`).
+        let list = (home.members_under_call() && home.layout.members_shown()).then(|| {
+            let width = home.layout.members.min(rect.width() * 0.4);
+            let list = Rect::from_min_max(egui::pos2(rect.right() - width, rect.top()), rect.max);
+            rect.max.x = list.left() - ui::SPACE_S;
+            list
+        });
+        let mut chat_ui = ui.new_child(UiBuilder::new().id_salt("call chat").max_rect(rect));
+        chat_pane(&mut chat_ui, home, index, channel);
+        // After the chat, so nothing of it lies over the list and takes its clicks.
+        if let Some(list) = list {
+            ui.painter()
+                .rect_filled(list, ui::RADIUS, ui::colors(ui).side);
+            let builder = UiBuilder::new().id_salt("members under call");
+            let mut list_ui = ui.new_child(builder.max_rect(list.shrink(ui::SPACE_XS)));
+            member_list(&mut list_ui, home, index);
+            // Resizable like the list beside the chat; after it, so it wins the pointer.
+            members_dragging = layout::resize_edge(
+                ui,
+                t!("home.resize_members"),
+                list,
+                false,
+                &mut home.layout.members,
+                layout::MEMBERS_WIDTH,
+                layout::MEMBERS_RANGE,
+            );
+        }
     }
     home.layout.split_dragging = divider
         .is_some_and(|divider| layout::split_divider(ui, divider, area, &mut home.layout.split));
     ui.allocate_rect(area, Sense::hover());
+    members_dragging
 }
 
 /// The call view covering the window, with the call's buttons floating over its
@@ -5724,10 +5879,12 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             (msg.replicas.first()).and_then(|url| servers.iter().position(|s| s.address == *url));
         copy.or(named)
     };
-    // Only the rows near the view are laid out (#461): first which messages show and
-    // whether each starts a group, then their heights as far as known.
-    let mut shown: Vec<(usize, bool)> = Vec::new();
+    // Only the rows near the view are laid out (#461): first which messages show,
+    // whether each starts a group and a new day, then their heights as far as known.
+    let mut shown: Vec<(usize, bool, bool)> = Vec::new();
     let mut last: Option<&Msg> = None;
+    // `last`'s local day, so each message is converted once.
+    let mut last_day = None;
     // A blocked person's message is one line of its own until shown.
     let hidden = |revealed: &HashSet<(Id, Id)>, msg: &Msg| {
         msg.person != me
@@ -5744,21 +5901,31 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         {
             continue;
         }
-        let start = !last.is_some_and(|prev| {
-            prev.person == msg.person
-                && prev.backfilled == msg.backfilled
-                && !matches!(prev.body, Body::Notice { .. } | Body::Friend(..))
-                && msg.at - prev.at < 300
-                && msg.reply_to.is_none()
-                && !hidden(&chat.revealed, prev)
-                && !hidden(&chat.revealed, msg)
-        });
-        shown.push((at, start));
+        // The channel's first message gets one too, under "the start of #channel".
+        let day = local_day(msg.at);
+        let new_day = match last {
+            Some(_) => last_day != day,
+            None => chat.at_start,
+        };
+        let start = new_day
+            || !last.is_some_and(|prev| {
+                prev.person == msg.person
+                    && prev.backfilled == msg.backfilled
+                    && !matches!(prev.body, Body::Notice { .. } | Body::Friend(..))
+                    && msg.at - prev.at < 300
+                    && msg.reply_to.is_none()
+                    && !hidden(&chat.revealed, prev)
+                    && !hidden(&chat.revealed, msg)
+            });
+        shown.push((at, start, new_day));
         last = Some(msg);
+        last_day = day;
     }
     let mut after = last.map(|msg| (msg.person, matches!(msg.body, Body::Notice { .. })));
+    // Messages being sent are from today: they get its line once after an older day.
+    let mut today_line = last.is_some() && last_day != local_day(now_secs());
     let keys: Vec<rows::Key> = (shown.iter())
-        .map(|&(at, start)| (chat.messages[at].person, chat.messages[at].id, start))
+        .map(|&(at, start, _)| (chat.messages[at].person, chat.messages[at].id, start))
         .collect();
     let mut rows = std::mem::take(&mut chat.rows);
     // The view stays in place as rows are measured or arrive (see `rows`).
@@ -5853,7 +6020,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         // Half a view above and below is laid out too, so rows are measured before
         // they scroll in.
         let near = viewport.expand2(Vec2::new(0.0, viewport.height() / 2.0));
-        for (i, &(row, start)) in shown.iter().enumerate() {
+        for (i, &(row, start, new_day)) in shown.iter().enumerate() {
             let top = y(ui);
             tops.push(top);
             if top + heights[i] < near.top() || top > near.bottom() {
@@ -5861,6 +6028,9 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 continue;
             }
             let msg = &chat.messages[row];
+            if new_day {
+                day_line(ui, msg.at);
+            }
             if hidden(&chat.revealed, msg) {
                 if blocked_line(ui) {
                     reveal = Some((msg.person, msg.id));
@@ -5931,6 +6101,10 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         }
         end = y(ui);
         for out in &chat.outbox {
+            if std::mem::take(&mut today_line) {
+                day_line(ui, now_secs());
+                after = None;
+            }
             let start = after != Some((out.person, false));
             after = Some((out.person, false));
             if let Some(retry) = outgoing(ui, chat, out, start, dir, key, online) {
@@ -6327,7 +6501,7 @@ fn pane_title_with(
 /// anywhere else, and a profile button doing the same.
 fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)> {
     let name = home.peer_name(&peer);
-    let index = (home.dm_server(&peer)).filter(|i| home.servers[*i].member(&peer).is_some());
+    let index = home.menu_server(&peer);
     let mut pick = None;
     Panel::top("chat-title")
         .frame(Frame::new().inner_margin(Margin {
@@ -6345,7 +6519,11 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                     return;
                 };
                 let server = &home.servers[index];
-                let target = person::Person::of(home, server, peer);
+                // The server is picked behind the scenes: no Kick or Ban here.
+                let target = person::Person {
+                    moderate: false,
+                    ..person::Person::of(home, server, peer)
+                };
                 let row = ui.scope_builder(UiBuilder::new().sense(Sense::CLICK), |ui| {
                     face(ui, &server.dir, &peer, &name, 24.0, true);
                     ui.label(ui::title(&name));
@@ -8609,6 +8787,7 @@ mod tests {
     mod camera_pip;
     mod clock_format;
     mod composer_focus;
+    mod day_lines;
     mod diagram;
     mod dialogs;
     mod directory_reports;
@@ -8633,6 +8812,7 @@ mod tests {
     mod outbox;
     mod presence;
     mod rail;
+    mod rail_order;
     mod rate_limits;
     mod reactions;
     mod reply_jump;

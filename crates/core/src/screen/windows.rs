@@ -1,3 +1,5 @@
+use std::sync::mpsc::SyncSender;
+
 use anyhow::{Result, ensure};
 use tokio::sync::watch;
 use windows_capture::{
@@ -12,7 +14,9 @@ use windows_capture::{
     window::Window,
 };
 
-use super::{BgraFrame, ScreenOptions, ScreenSource, ScreenSourceKind, frame_bytes};
+use super::{
+    BgraFrame, ScreenOptions, ScreenSource, ScreenSourceKind, Thumbnail, frame_bytes, shrink_bgra,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Target {
@@ -165,6 +169,91 @@ pub async fn open(
     })
     .await??;
     Ok((source.name, frames, backend))
+}
+
+/// Captures one frame, shrinks it and stops.
+struct Snap {
+    output: SyncSender<Thumbnail>,
+    max_width: u32,
+    padding: Vec<u8>,
+}
+
+impl GraphicsCaptureApiHandler for Snap {
+    type Flags = (SyncSender<Thumbnail>, u32);
+    type Error = anyhow::Error;
+
+    fn new(ctx: Context<Self::Flags>) -> Result<Self> {
+        let (output, max_width) = ctx.flags;
+        Ok(Self {
+            output,
+            max_width,
+            padding: Vec::new(),
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        control: InternalCaptureControl,
+    ) -> Result<()> {
+        let (width, height) = (frame.width(), frame.height());
+        let len = frame_bytes(width, height)?;
+        let buffer = frame.buffer()?;
+        let pixels = buffer.as_nopadding_buffer(&mut self.padding);
+        ensure!(pixels.len() == len, "invalid Windows capture frame length");
+        let _ = (self.output).try_send(shrink_bgra(width, height, pixels, self.max_width));
+        control.stop();
+        Ok(())
+    }
+}
+
+pub fn thumbnail(source: &ScreenSource, max_width: u32) -> Result<Thumbnail> {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+    // A minimized window never sends a frame: don't wait for one.
+    if let Target::Window(window) = source.target
+        && unsafe { IsIconic(HWND(window.as_raw_hwnd())) }.as_bool()
+    {
+        anyhow::bail!("window is minimized");
+    }
+    let (output, picture) = std::sync::mpsc::sync_channel(1);
+    let control = match source.target {
+        Target::Monitor(monitor) => snap(monitor, (output, max_width)),
+        Target::Window(window) => snap(window, (output, max_width)),
+    }?;
+    let result = picture.recv_timeout(std::time::Duration::from_secs(1));
+    let _ = if control.is_finished() {
+        control.wait()
+    } else {
+        control.stop()
+    };
+    Ok(result?)
+}
+
+fn snap(
+    item: impl TryInto<GraphicsCaptureItemType> + Send + 'static,
+    flags: (SyncSender<Thumbnail>, u32),
+) -> Result<CaptureControl<Snap, anyhow::Error>> {
+    // Without this, each window flashes the yellow capture border.
+    let border = if GraphicsCaptureApi::is_border_settings_supported()? {
+        DrawBorderSettings::WithoutBorder
+    } else {
+        DrawBorderSettings::Default
+    };
+    let cursor = if GraphicsCaptureApi::is_cursor_settings_supported()? {
+        CursorCaptureSettings::WithoutCursor
+    } else {
+        CursorCaptureSettings::Default
+    };
+    Ok(Snap::start_free_threaded(Settings::new(
+        item,
+        cursor,
+        border,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Default,
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        flags,
+    ))?)
 }
 
 fn start(

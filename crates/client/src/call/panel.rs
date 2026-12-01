@@ -17,7 +17,11 @@ use super::{
 use crate::{
     camera::{Controls, Pick},
     files::Ask,
-    home::{Home, Tab, user_bar},
+    home::{
+        Home, Tab,
+        person::{self, Person},
+        user_bar,
+    },
     mic_check::Verdict,
     net::Command,
     server::{CallState, Id, Server, Stats},
@@ -34,6 +38,11 @@ const FAIR_PING_MS: f64 = 300.0;
 const GOOD_LOSS_PERCENT: f64 = 2.0;
 const FAIR_LOSS_PERCENT: f64 = 8.0;
 const SIGNAL_SIZE: Vec2 = Vec2::splat(ICON_BUTTON);
+/// The pictures of the people in the call, under its name.
+const PERSON_SIZE: f32 = 24.0;
+/// At most this many pictures (two rows on a normal sidebar), so a big call can't
+/// squeeze the channel list: the sidebar's bottom panel doesn't scroll.
+const MAX_PEOPLE: usize = 16;
 const CHART_HEIGHT: f32 = 64.0;
 const TRAFFIC_CHART_HEIGHT: f32 = 52.0;
 const STOP_SIZE: Vec2 = Vec2::splat(24.0);
@@ -246,6 +255,8 @@ struct Picked {
     live: Option<LiveAction>,
     voice_settings: bool,
     video_settings: bool,
+    /// From a picture of someone in the call: their card or menu.
+    person: Option<(Id, person::Pick)>,
 }
 
 /// Which optional buttons the share row has on this device.
@@ -377,6 +388,9 @@ pub fn call_bar(ui: &mut Ui, home: &mut Home, short: bool) {
                     });
                 });
             });
+            if let Some(server) = server {
+                picked.person = people(ui, &home.friends, &home.voice, server, &channel);
+            }
             ui.add_space(6.0);
             let extras = Extras::of(&mut home.voice, true);
             let size = even(ui, extras.count(), ICON_BUTTON);
@@ -387,6 +401,70 @@ pub fn call_bar(ui: &mut Ui, home: &mut Home, short: bool) {
             picked.live = live_files(ui, &home.voice.live_files, server);
         });
     apply(ui, home, picked);
+}
+
+/// Who is in the call, as small pictures outlined while they talk. A click shows
+/// their card, a right click their menu; returns what was picked there.
+fn people(
+    ui: &mut Ui,
+    friends: &crate::friends::Friends,
+    voice: &Voice,
+    server: &Server,
+    channel: &Id,
+) -> Option<(Id, person::Pick)> {
+    let peers = server
+        .voice
+        .get(channel)
+        .filter(|peers| !peers.is_empty())?;
+    let mut picked = None;
+    ui.add_space(SPACE_XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(SPACE_XS);
+        // Yours first, so the cap never hides it behind the count.
+        let me = server.dir.me;
+        let mine = peers.iter().filter(|peer| peer.person == me);
+        let others = peers.iter().filter(|peer| peer.person != me);
+        for peer in mine.chain(others).take(MAX_PEOPLE) {
+            let name = peer.name(server);
+            let speaking = voice.speaking(server, channel, &peer.person);
+            let face = crate::home::face_speaking(
+                ui,
+                &server.dir,
+                &peer.person,
+                &name,
+                PERSON_SIZE,
+                false,
+                speaking,
+            )
+            .on_hover_text(&name);
+            // Unidentified devices share one placeholder id: nothing to show or pick.
+            if peer.unknown {
+                face.widget_info(|| WidgetInfo::labeled(Role::Image, true, &name));
+                continue;
+            }
+            let face = face
+                .interact(Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            face.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            // Everyone here is in your call: skip `Person::with`'s voice room search.
+            let target = Person {
+                server,
+                person: peer.person,
+                relation: friends.relation(&peer.person),
+                can_ask: false,
+                audio: Some(&voice.audio),
+                video: None,
+                moderate: true,
+            };
+            if let Some(pick) = person::interact(ui, &face, &target, false) {
+                picked = Some((peer.person, pick));
+            }
+        }
+        if peers.len() > MAX_PEOPLE {
+            ui.label(ui::caption(format!("+{}", peers.len() - MAX_PEOPLE)));
+        }
+    });
+    picked
 }
 
 /// The call's controls along the bottom of the call view on phones, where the sidebar
@@ -404,8 +482,10 @@ pub fn phone_controls(ui: &mut Ui, home: &mut Home) {
     let size = even(ui, 3 + extras.count(), ui::TOUCH_TARGET);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_XS;
-        user_bar::mic_button(ui, home, size);
-        user_bar::deafen_button(ui, home, size);
+        let mic = user_bar::mic_button(ui, home, size);
+        device_choices(&mic, home, true);
+        let sound = user_bar::deafen_button(ui, home, size);
+        device_choices(&sound, home, false);
         share_buttons(ui, &mut home.voice, &can, &extras, size, &mut picked);
         picked.leave = leave_button(ui, size).clicked();
     });
@@ -680,7 +760,7 @@ fn screen_quick_options(m: &mut ui::Menu, s: &mut crate::audio::Settings) -> boo
 
 /// Quality and frame rate as submenus, then the cursor: the same rows before and
 /// while sharing. Returns `now` with what was picked.
-fn screen_option_rows(m: &mut ui::Menu, now: screen::Options) -> screen::Options {
+pub(super) fn screen_option_rows(m: &mut ui::Menu, now: screen::Options) -> screen::Options {
     let mut options = now;
     m.submenu("📺", t!("call.quality"), |m| {
         for (height, label, _) in super::screen_qualities() {
@@ -752,6 +832,12 @@ fn live_screen_menu(
 
 /// Carry out what the call's buttons asked for.
 fn apply(ui: &Ui, home: &mut Home, picked: Picked) {
+    if let Some((who, pick)) = picked.person
+        && let Some(index) = (home.voice.call.as_ref())
+            .and_then(|call| home.servers.iter().position(|s| s.address == call.server))
+    {
+        person::apply(home, index, who, pick, ui.input(|input| input.time));
+    }
     let server = home
         .voice
         .call
@@ -1326,7 +1412,7 @@ pub(super) fn sound_menu(
 
 /// t!("call.all_system_audio") and each app playing now, with a check on the `chosen`
 /// ones, then a refresh. `none` adds t!("call.no_sound") on top.
-fn sound_rows(
+pub(super) fn sound_rows(
     m: &mut ui::Menu,
     apps: &Mutex<Listing<App>>,
     chosen: &[App],

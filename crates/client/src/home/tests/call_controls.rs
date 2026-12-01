@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::server::{Call, CallState, Peer, Stats};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 
 type Screen = (Home, crate::update::Updater, crate::keystore::Keystore);
 
@@ -621,6 +624,305 @@ fn the_whole_call_goes_full_screen() {
             h.get_by_label(t!("call.exit_full_screen")).click();
             h.run_steps(3);
             assert!(!home(&h).voice.stage.whole);
+        }
+    }
+}
+
+/// The member list says "(you)" after your own name unless that setting is off.
+#[test]
+fn you_after_your_name_can_be_left_out() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    let you = t!("home.name_you", name = "Me");
+    assert!(h.query_all_by_label(&you).next().is_some());
+    let audio = h.state().as_ref().unwrap().0.voice.audio.clone();
+    let mut settings = audio.settings();
+    settings.show_you = false;
+    audio.set_settings(settings);
+    h.run_steps(3);
+    assert!(h.query_all_by_label(&you).next().is_none());
+}
+
+/// Full screen: a right click on the floating call bar is the buttons', not the
+/// picture's behind it, and the mic there picks its device as in the sidebar.
+#[test]
+fn full_screen_right_clicks_reach_the_call_bar() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.voice.stage.whole = true;
+    h.run_steps(3);
+    // The bar shows while the pointer moves.
+    h.hover_at(egui::pos2(size.x / 2.0, size.y / 2.0));
+    h.run_steps(2);
+    // The bar's mic: the lowest "Mute" (tiles have one for each person too).
+    let lowest = |h: &Harness<'_, Option<Screen>>| {
+        h.get_all_by_label(t!("call.mute"))
+            .max_by(|a, b| a.rect().bottom().total_cmp(&b.rect().bottom()))
+            .unwrap()
+            .rect()
+            .center()
+    };
+    let mic = lowest(&h);
+    h.hover_at(mic);
+    h.run_steps(2);
+    h.get_all_by_label(t!("call.mute"))
+        .find(|node| node.rect().center() == mic)
+        .unwrap()
+        .click_secondary();
+    h.run_steps(3);
+    assert!(
+        h.query_by_label(t!("call.voice_settings")).is_some(),
+        "device menu"
+    );
+    assert!(
+        h.query_by_label(t!("common.details")).is_none(),
+        "not the picture's menu"
+    );
+    // Voice settings from there leaves full screen, so they show at once.
+    h.get_by_label(t!("call.voice_settings")).click();
+    h.run_steps(3);
+    assert!(!h.state().as_ref().unwrap().0.voice.stage.whole);
+    assert!(
+        h.query_all_by_label(t!("call.input_mode")).next().is_some(),
+        "voice settings"
+    );
+}
+
+/// With the chat under the call on a wide window, the member list moves under the
+/// call too, beside the chat, so the call spans the whole width.
+#[test]
+fn members_sit_under_the_call_beside_its_chat() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
+        h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+        h.run_steps(4);
+        let members = h
+            .get_by_label(&t!("home.members_count", count = 2).to_uppercase())
+            .rect();
+        assert!(members.top() > size.y / 3.0, "under the call: {members:?}");
+        assert!(members.left() > size.x * 0.6, "beside the chat");
+        capture(&mut h, size, dark, "members-under-call");
+        // The call above, chat only: the list goes back beside everything.
+        h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = true;
+        h.run_steps(4);
+        let members = h
+            .get_by_label(&t!("home.members_count", count = 2).to_uppercase())
+            .rect();
+        assert!(members.top() < size.y / 3.0, "beside the call: {members:?}");
+    }
+}
+
+/// The member list under the call keeps its handle: dragging its left edge widens it.
+#[test]
+fn the_member_list_under_the_call_resizes() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+    h.run_steps(4);
+    let before = home(&h).layout.members;
+    let edge = h
+        .get_by_role_and_label(egui::Role::Splitter, t!("home.resize_members"))
+        .rect()
+        .center();
+    assert!(
+        edge.y > size.y / 3.0,
+        "on the list under the call: {edge:?}"
+    );
+    let to = edge - Vec2::new(40.0, 0.0);
+    h.hover_at(edge);
+    h.step();
+    h.drag_at(edge);
+    h.step();
+    for step in 1..=4 {
+        h.hover_at(edge + (to - edge) * step as f32 / 4.0);
+        h.step();
+    }
+    h.drop_at(to);
+    h.run_steps(3);
+    let after = home(&h).layout.members;
+    assert!(after > before + 20.0, "{before} -> {after}");
+}
+
+/// The member list under the call: a click on someone shows their card, a right
+/// click their menu, as beside the chat.
+#[test]
+fn the_member_list_under_the_call_takes_clicks() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+    h.run_steps(4);
+    let row = |h: &Harness<'_, Option<Screen>>| {
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .find(|node| node.rect().left() > size.x * 0.6 && node.rect().top() > size.y * 0.5)
+            .map(|node| node.rect())
+            .expect("Ann in the member list under the call")
+    };
+    let at = row(&h).center();
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .find(|node| node.rect().center() == at)
+        .unwrap()
+        .click();
+    h.run_steps(4);
+    capture(&mut h, size, true, "member-card");
+    assert!(
+        h.query_by_label(t!("home.message")).is_some(),
+        "the card opened"
+    );
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .find(|node| node.rect().center() == at)
+        .unwrap()
+        .click_secondary();
+    h.run_steps(4);
+    capture(&mut h, size, true, "member-menu");
+    assert!(
+        h.query_by_label(t!("common.details")).is_some(),
+        "the menu opened"
+    );
+}
+
+/// The voice panel shows who is in the call; a right click on someone there opens
+/// their menu.
+#[test]
+fn the_voice_panel_shows_who_is_in_the_call() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(1100.0, 700.0);
+        let mut h = in_call(dark, size, data.path());
+        let sidebar = RAIL_WIDTH + home(&h).layout.channels;
+        let pictures = |h: &Harness<'_, Option<Screen>>, name: &str| {
+            h.get_all_by_role_and_label(egui::Role::Button, name)
+                .filter(|node| node.rect().right() <= sidebar && node.rect().width() < 30.0)
+                .map(|node| node.rect())
+                .collect::<Vec<_>>()
+        };
+        let ann = pictures(&h, "Ann");
+        assert_eq!(ann.len(), 1, "Ann's picture in the voice panel: {ann:?}");
+        capture(&mut h, size, dark, "voice-panel");
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .find(|node| node.rect() == ann[0])
+            .unwrap()
+            .click_secondary();
+        h.run_steps(3);
+        assert!(h.query_by_label(t!("common.details")).is_some());
+    }
+}
+
+/// A big call shows at most 16 pictures and a count of the rest, so it can't push
+/// the channel list out of the sidebar.
+#[test]
+fn a_big_call_caps_the_voice_panel_pictures() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    {
+        let peers = h.state_mut().as_mut().unwrap().0.servers[0]
+            .voice
+            .get_mut(&PROJECTS)
+            .unwrap();
+        let template = peers[0].clone();
+        for n in 2..20u8 {
+            let mut extra = template.clone();
+            extra.person = [n; 32];
+            extra.unknown = true;
+            peers.push(extra);
+        }
+        // You joined last: your picture still comes first, never behind the count.
+        let me = peers.remove(0);
+        peers.push(me);
+    }
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("+4").is_some(),
+        "20 people: 16 pictures and +4"
+    );
+    let sidebar = RAIL_WIDTH + home(&h).layout.channels;
+    let in_panel = |rect: egui::Rect| rect.right() <= sidebar && rect.width() < 30.0;
+    assert!(
+        h.query_all_by_role_and_label(egui::Role::Button, "Me")
+            .any(|node| in_panel(node.rect())),
+        "your own picture is shown"
+    );
+    // Unidentified devices are labelled as such and can't be clicked.
+    let unknown = t!("server.unknown_device");
+    assert!(
+        h.query_all_by_role_and_label(egui::Role::Image, unknown)
+            .any(|node| in_panel(node.rect()))
+    );
+    assert!(
+        !h.query_all_by_role_and_label(egui::Role::Button, unknown)
+            .any(|node| in_panel(node.rect()))
+    );
+}
+
+/// The share dialog: windows and screens in tabs of pictures, the stream's settings
+/// behind the gear, and Share starts the picked one with them.
+#[test]
+fn share_dialog_picks_from_pictures() {
+    use crate::call::{Sharing, share_picker};
+    use crate::screen::{Kind, Target};
+    // Made-up entries, so the test runs everywhere and never shows this computer's windows.
+    let targets: Vec<_> = [
+        ("Screen 1", Kind::Monitor),
+        ("Screen 2", Kind::Monitor),
+        ("Notes", Kind::Window),
+        ("Browser", Kind::Window),
+        ("Paint", Kind::Window),
+    ]
+    .into_iter()
+    .map(|(name, kind)| Target::for_tests(name, kind))
+    .collect();
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        for size in [Vec2::new(390.0, 844.0), Vec2::new(1100.0, 700.0)] {
+            let mut h = in_call(dark, size, data.path());
+            share_picker::open_with(
+                &mut h.state_mut().as_mut().unwrap().0.voice,
+                targets.clone(),
+            );
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::RadioButton, "Notes")
+                .click();
+            h.run_steps(2);
+            capture(&mut h, size, dark, "share-picker");
+            h.get_by_label(t!("call.stream_settings")).click();
+            h.run_steps(3);
+            capture(&mut h, size, dark, "share-picker-gear");
+            h.get_by_label(t!("call.mode_gaming")).click();
+            h.run_steps(3);
+            h.get_by_label(&format!("🖥  {}", t!("call.screens")))
+                .click();
+            h.run_steps(2);
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Screen 2")
+                    .is_some()
+            );
+            assert!(
+                h.query_by_role_and_label(egui::Role::RadioButton, "Browser")
+                    .is_none()
+            );
+            // Notes is picked but not on this tab, so Share waits for a screen.
+            assert!(
+                h.get_by_label(t!("call.share"))
+                    .accesskit_node()
+                    .is_disabled()
+            );
+            h.get_by_label(&format!("🗗  {}", t!("call.windows")))
+                .click();
+            h.run_steps(2);
+            h.get_by_label(t!("call.share")).click();
+            h.run_steps(3);
+            let voice = &home(&h).voice;
+            assert!(voice.sharing == Sharing::Starting, "sharing started");
+            let s = voice.audio.settings();
+            assert_eq!((s.screen_height, s.screen_fps), (Some(1440), 60));
         }
     }
 }

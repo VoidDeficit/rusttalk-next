@@ -95,6 +95,8 @@ settings.clock_12h = 12-hour ({example})
 settings.clock_24h = 24-hour ({example})
 settings.motion = Motion
 settings.animated_emoji = Animated emoji
+settings.show_you = Show (you) after your name
+settings.show_you_help = In member lists, beside your own name.
 settings.animated_emoji_help = Server emoji and stickers that move. On hover is calmer and saves power.
 settings.always = Always
 settings.on_hover = On hover
@@ -829,6 +831,16 @@ call.show_cursor_help = Others see your mouse pointer
 call.choose_share = Choose what to share
 call.switch = Switch
 call.share = Share
+call.share_select = Select
+call.stream_settings = Stream settings
+call.stream_mode = Streaming mode
+call.mode_gaming = Gaming
+call.mode_gaming_help = Smooth 60 FPS at up to 1440p
+call.mode_text = Screen share
+call.mode_text_help = Sharp text at up to 1080p, 30 FPS
+call.mode_custom = Custom
+call.mode_custom_help = Pick your own quality and frame rate
+call.nothing_to_share = Nothing to share here
 call.live_badge = LIVE
 call.devices = Devices
 call.microphone = Microphone
@@ -2269,3 +2281,13 @@ admin.stats_history_empty = Not enough data yet. A point is added every 10 secon
 admin.stats_history_help = Kept in memory for 24 hours and starts over when the server restarts.
 perm.view_server_stats = View server statistics
 perm.view_server_stats_help = See how much traffic, storage and memory the server uses. Only counts and sizes, no content.
+
+# crates/client/src/home.rs: date lines between days (#718)
+chat.today = Today
+chat.yesterday = Yesterday
+chat.day_date = {month} {day}, {year}
+chat.months = January|February|March|April|May|June|July|August|September|October|November|December
+
+# crates/client/src/home.rs server rail order (#737)
+home.move_server_up = Move up
+home.move_server_down = Move down

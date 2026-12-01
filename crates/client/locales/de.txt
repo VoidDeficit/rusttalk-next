@@ -91,6 +91,8 @@ settings.clock_12h = 12 Stunden ({example})
 settings.clock_24h = 24 Stunden ({example})
 settings.motion = Bewegung
 settings.animated_emoji = Animierte Emoji
+settings.show_you = (du) hinter deinem Namen zeigen
+settings.show_you_help = In Mitgliederlisten, neben deinem eigenen Namen.
 settings.animated_emoji_help = Server-Emoji und Sticker, die sich bewegen. Beim Darüberfahren ist ruhiger und spart Strom.
 settings.always = Immer
 settings.on_hover = Beim Darüberfahren
@@ -825,6 +827,16 @@ call.show_cursor_help = Andere sehen deinen Mauszeiger
 call.choose_share = Wählen, was du teilst
 call.switch = Wechseln
 call.share = Teilen
+call.share_select = Auswählen
+call.stream_settings = Stream-Einstellungen
+call.stream_mode = Streaming-Modus
+call.mode_gaming = Gaming
+call.mode_gaming_help = Flüssige 60 FPS bis 1440p
+call.mode_text = Bildschirm teilen
+call.mode_text_help = Scharfer Text bis 1080p, 30 FPS
+call.mode_custom = Eigene
+call.mode_custom_help = Qualität und Bildrate selbst wählen
+call.nothing_to_share = Hier gibt es nichts zu teilen
 call.live_badge = LIVE
 call.devices = Geräte
 call.microphone = Mikrofon
@@ -2265,3 +2277,13 @@ admin.stats_history_empty = Noch zu wenig Daten. Alle 10 Sekunden kommt ein Punk
 admin.stats_history_help = Wird 24 Stunden im Arbeitsspeicher gehalten und beginnt nach einem Serverneustart von vorn.
 perm.view_server_stats = Serverstatistik ansehen
 perm.view_server_stats_help = Sehen, wie viel Datenverkehr, Speicher und Arbeitsspeicher der Server nutzt. Nur Anzahlen und Größen, keine Inhalte.
+
+# crates/client/src/home.rs: date lines between days (#718), machine translated
+chat.today = Heute
+chat.yesterday = Gestern
+chat.day_date = {day}. {month} {year}
+chat.months = Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember
+
+# crates/client/src/home.rs server rail order (#737)
+home.move_server_up = Nach oben verschieben
+home.move_server_down = Nach unten verschieben

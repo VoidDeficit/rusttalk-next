@@ -12,6 +12,19 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
+
+## v0.13.0 - 2026-12-01
+
+- What's new and Updates in Settings no longer show their title twice.
+- A setting under Appearance leaves out (you) after your own name in member lists.
+- In full screen a right click on the call buttons opens their own menu (mic and sound pick their device there too), and the buttons stay 3 seconds before hiding.
+- With the chat under a call on a wide window, the member list sits under the call beside the chat, so the call gets the whole width.
+- The voice panel shows small pictures of who is in the call, outlined while they talk; click one for their card, right-click for their menu.
+- Your picture at the bottom left no longer lights up while you talk; the voice panel's pictures show who is talking. On a phone held sideways, where the panel has no room for pictures, it still does.
+- Right-clicking someone in the DM list or on the Pokes page opens their menu, as in member lists.
+- A line with the date (or Today and Yesterday) sets apart messages from different days, and the first message of a day shows its sender again.
+- Drag servers in the left bar to put them in any order, or use Move up and Move down in a server's menu. The order is the same on all your devices.
+- The share your screen dialog shows windows and screens as pictures in tabs, with the stream's quality, frame rate, cursor and sound behind a gear next to Share.
 - Server settings > Statistics shows owners and admins who is connected, sign-ins, messages, traffic, storage, uptime and memory, refreshed every 2 seconds. Only counts and sizes, no content.
 - Server statistics also show who is in voice, audio and video streams, and traffic split into voice and video and the rest.
 - Server statistics have history charts of traffic and people for the last 5 minutes, hour, 6 hours or 24 hours.
