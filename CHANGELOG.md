@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- On a phone, the ➕ menu can take a photo with the camera. Photos you send lose their location, time and camera details unless you choose Keep under Settings → Privacy.
+
 ## v0.13.0 - 2026-12-01
 
 - What's new and Updates in Settings no longer show their title twice.

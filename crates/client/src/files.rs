@@ -56,6 +56,9 @@ pub(crate) fn export_label() -> Option<&'static str> {
     }
 }
 
+/// Whether the composer offers "Take photo": phones only (`Files::take_photo`).
+pub const TAKE_PHOTO: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
 /// Whether pictures can be copied: egui's phone clipboards take only text.
 pub const COPY_IMAGE: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 
@@ -618,6 +621,16 @@ impl Files {
 
     /// Open a file dialog on its own thread, so the window keeps drawing.
     pub fn ask(&mut self, ctx: &egui::Context, ask: Ask) {
+        self.dialog(ctx, ask, false);
+    }
+
+    /// Phones: take a photo with the camera to attach, answered like `ask`.
+    pub fn take_photo(&mut self, ctx: &egui::Context, ask: Ask) {
+        self.dialog(ctx, ask, true);
+    }
+
+    /// `ask`, or with `camera` the camera instead of the picker.
+    fn dialog(&mut self, ctx: &egui::Context, ask: Ask, camera: bool) {
         if self.asking {
             return;
         }
@@ -661,6 +674,8 @@ impl Files {
                     Vec::new()
                 }
                 #[cfg(target_os = "android")]
+                (None, None) if camera => crate::android::take_photo(),
+                #[cfg(target_os = "android")]
                 (None, None) => {
                     use crate::android::Pick;
                     let kind = if pictures {
@@ -679,6 +694,8 @@ impl Files {
                     Vec::new()
                 }
                 #[cfg(target_os = "ios")]
+                (None, None) if camera => crate::ios::take_photo(),
+                #[cfg(target_os = "ios")]
                 (None, None) => {
                     use crate::ios::Pick;
                     let what = match (pictures, zip) {
@@ -694,6 +711,9 @@ impl Files {
                     .save_file()
                     .into_iter()
                     .collect(),
+                // No camera here (`TAKE_PHOTO`).
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                (None, None) if camera => Vec::new(),
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 (None, None) if pictures => {
                     let dialog = rfd::FileDialog::new()

@@ -11,9 +11,9 @@ use eframe::egui::{self, Align, CursorIcon, Id as UiId, Rect, ScrollArea, Sense,
 use rusttalk_core::{client::MAX_TEXT_CHARS, messages::PollPart};
 
 use super::{
-    Dialog, Embeds, Home, Pick, To, View, add_picture, allow_previews, composer, composer_id,
-    empty, follow_invite, markdown, mentions, message, person, picker, poll_draft, polls,
-    preview_status, queue_preview, time, toast_line,
+    Attach, Dialog, Embeds, Home, Pick, To, View, add_picture, allow_previews, composer,
+    composer_id, empty, follow_invite, markdown, mentions, message, person, picker, poll_draft,
+    polls, preview_status, queue_preview, time, toast_line,
 };
 use crate::{
     files::{self, Ask},
@@ -982,10 +982,13 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
     match reply {
         (Some(Command::Send(draft)), _) => outgoing.push(draft),
         (Some(command), _) => server.send(command),
-        (None, Some(false)) => home
+        (None, Some(Attach::Upload)) => home
             .files
             .ask(ui.ctx(), Ask::Attach(address.clone(), channel)),
-        (None, Some(true)) => home
+        (None, Some(Attach::Photo)) => home
+            .files
+            .take_photo(ui.ctx(), Ask::Attach(address.clone(), channel)),
+        (None, Some(Attach::Live)) => home
             .files
             .ask(ui.ctx(), Ask::Live(address.clone(), channel)),
         (None, None) => {}

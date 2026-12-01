@@ -1087,12 +1087,7 @@ mod activity {
     /// in its own `files::temp_folder`, so `files::discard` removes only that one.
     /// Empty when cancelled or on failure.
     pub fn pick(kind: Pick, multiple: bool) -> Vec<PathBuf> {
-        let Some(app) = APP.get() else {
-            return Vec::new();
-        };
-        let (done, wait) = mpsc::channel();
-        *lock(&PICKED) = Some(done);
-        if let Err(error) = java(app, |env, activity| {
+        picked(|env, activity| {
             env.call_method(
                 activity,
                 jni_str!("pick"),
@@ -1100,7 +1095,28 @@ mod activity {
                 &[JValue::Int(kind as i32), JValue::Bool(multiple)],
             )?
             .v()
-        }) {
+        })
+    }
+
+    /// Take a photo with the camera app and wait for it, like `pick`
+    /// (`MainActivity.takePhoto`). Asks for the camera permission first if needed.
+    pub fn take_photo() -> Vec<PathBuf> {
+        picked(|env, activity| {
+            env.call_method(activity, jni_str!("takePhoto"), jni_sig!("()V"), &[])?
+                .v()
+        })
+    }
+
+    /// Start a pick with `open`, wait for `pickDone`, then copy what was picked.
+    fn picked(
+        open: impl FnOnce(&mut jni::Env, &JObject) -> jni::errors::Result<()>,
+    ) -> Vec<PathBuf> {
+        let Some(app) = APP.get() else {
+            return Vec::new();
+        };
+        let (done, wait) = mpsc::channel();
+        *lock(&PICKED) = Some(done);
+        if let Err(error) = java(app, open) {
             tracing::warn!(%error, "opening the file picker failed");
             return Vec::new();
         }

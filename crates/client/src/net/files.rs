@@ -867,7 +867,8 @@ async fn upload(
     Ok(())
 }
 
-/// A file to upload, refusing one bigger than the server's blob limit.
+/// A file to upload, refusing one bigger than the server's blob limit; photos lose
+/// their details (see `photo_details`).
 async fn read(path: PathBuf) -> Result<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
         let file = fs::File::open(&path)?;
@@ -880,7 +881,8 @@ async fn read(path: PathBuf) -> Result<Vec<u8>> {
         if bytes.len() as u64 > MAX_FILE {
             return Err(StoredFileTooLarge(bytes.len() as u64, file_name(&path)).into());
         }
-        Ok(bytes)
+        // Before encryption: photo details come off here, unless they are kept.
+        Ok(crate::photo_details::prepare(bytes))
     })
     .await?
 }

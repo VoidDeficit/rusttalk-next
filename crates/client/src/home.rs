@@ -4344,6 +4344,7 @@ pub fn privacy_tab(ui: &mut Ui, home: &mut Home, keystore: &mut crate::keystore:
         }
     }
     sensitive_media(ui, &mut settings.sensitive);
+    photo_details(ui, &mut settings.keep_photo_details);
     ui::page_section(ui, t!("previews.section"));
     for provider in previews::PROVIDERS {
         let mut on = settings.link_previews.get(provider.id()) == Some(&true);
@@ -4443,6 +4444,22 @@ fn sensitive_media(ui: &mut Ui, prefs: &mut crate::sensitive::Prefs) {
         &mut prefs.show_all,
         t!("sensitive.show_all"),
         t!("sensitive.show_all_help"),
+    );
+}
+
+/// Remove (default) or keep photos' location, time and camera when sending them
+/// (see `photo_details`).
+fn photo_details(ui: &mut Ui, keep: &mut bool) {
+    ui::page_section(ui, t!("home.photo_details"));
+    ui.label(ui::caption(t!("home.photo_details_help")));
+    ui.add_space(ui::SPACE_XS);
+    ui::segmented(
+        ui,
+        keep,
+        &[
+            (false, t!("home.photo_details_remove"), ""),
+            (true, t!("home.photo_details_keep"), ""),
+        ],
     );
 }
 
@@ -5811,18 +5828,19 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             attach
         })
         .inner;
+    let stored = |at: &At| match *at {
+        At::Channel(index, channel) => Ask::Attach(servers[index].address.clone(), channel),
+        At::Dm(peer) => Ask::AttachDm(peer),
+    };
     match (attach, at, live_at) {
-        (Some(false), At::Channel(index, channel), _) => {
-            files.ask(
-                ui.ctx(),
-                Ask::Attach(servers[index].address.clone(), channel),
-            );
-        }
-        (Some(false), At::Dm(peer), _) => files.ask(ui.ctx(), Ask::AttachDm(peer)),
-        (Some(true), _, Some((index, channel))) => {
+        (Some(Attach::Upload), at, _) => files.ask(ui.ctx(), stored(&at)),
+        (Some(Attach::Photo), at, _) => files.take_photo(ui.ctx(), stored(&at)),
+        (Some(Attach::Live), _, Some((index, channel))) => {
             files.ask(ui.ctx(), Ask::Live(servers[index].address.clone(), channel));
         }
-        (Some(true), _, None) => *toast = Some((t!("home.waiting_try_again").into(), now + 6.0)),
+        (Some(Attach::Live), _, None) => {
+            *toast = Some((t!("home.waiting_try_again").into(), now + 6.0));
+        }
         (None, ..) => {}
     }
     if online && hovered {
@@ -6597,7 +6615,18 @@ pub fn toast_line(ui: &mut Ui, toast: &mut Option<(String, f64)>) {
     }
 }
 
-/// Returns a message to send, and whether a file was chosen to attach: stored (`false`) or live.
+/// What the composer's ➕ menu chose to attach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Attach {
+    /// Stored files, from the picker.
+    Upload,
+    /// A file sent directly to people online now.
+    Live,
+    /// Phones: a photo taken with the camera, stored like an upload.
+    Photo,
+}
+
+/// Returns a message to send, and what was chosen to attach.
 #[allow(clippy::too_many_arguments)]
 fn composer(
     ui: &mut Ui,
@@ -6608,7 +6637,7 @@ fn composer(
     hint: &str,
     (emoji_picker, scope): (&mut Picker, &picker::Scope),
     (toast, now): (&mut Option<(String, f64)>, f64),
-) -> (Option<Command>, Option<bool>) {
+) -> (Option<Command>, Option<Attach>) {
     // Slow mode: after a new message here, the next waits (edits and reactions don't).
     let slow = slow_mode::wait(dir, &channel);
     let waiting = slow_mode::left(chat, now);
@@ -6704,13 +6733,19 @@ fn composer(
                         .hint(t!("home.upload_file_help"))
                         .enabled(files::PICKER && !new);
                     if m.add(upload).clicked() {
-                        attach = Some(false);
+                        attach = Some(Attach::Upload);
+                    }
+                    if files::TAKE_PHOTO {
+                        let photo = Item::new("📷", t!("home.take_photo")).enabled(!new);
+                        if m.add(photo).clicked() {
+                            attach = Some(Attach::Photo);
+                        }
                     }
                     let live = Item::new("📡", t!("home.send_live"))
                         .hint(t!("home.send_live_help"))
                         .enabled(files::PICKER && !new);
                     if m.add(live).on_hover_text(t!("call.direct_chat")).clicked() {
-                        attach = Some(true);
+                        attach = Some(Attach::Live);
                     }
                     let poll = Item::new("📊", t!("polls.create")).hint(t!("polls.create_help"));
                     if m.add(poll).clicked() {

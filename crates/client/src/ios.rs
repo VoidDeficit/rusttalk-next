@@ -19,7 +19,7 @@ pub mod callkit;
 pub mod picker;
 pub mod voice;
 
-pub use picker::{Pick, pick};
+pub use picker::{Pick, pick, take_photo};
 
 use std::{
     cell::{Cell, RefCell},

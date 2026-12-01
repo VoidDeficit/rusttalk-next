@@ -165,6 +165,9 @@ pub struct Settings {
     /// Make previews of other links when sending them (see `link_cards`): `None` asks
     /// each time until the person picks Always (`true`) or Never (`false`).
     pub create_link_previews: Option<bool>,
+    /// Send photos with their details (location, time, camera) rather than removing
+    /// them (see `photo_details`). This device only, never synced.
+    pub keep_photo_details: bool,
     /// Global shortcuts (see `hotkeys`). This device only: keyboards and desktops differ.
     pub hotkeys: crate::hotkeys::Bindings,
     /// Volumes and mutes per person and shared app, and the masters; this device only.
@@ -265,6 +268,7 @@ impl Default for Settings {
             emoji_on_hover: false,
             link_previews: Default::default(),
             create_link_previews: None,
+            keep_photo_details: false,
             hotkeys: Default::default(),
             mix: Default::default(),
             terminal_warned: false,
@@ -546,6 +550,7 @@ impl Audio {
             tracing::warn!(error = %format_args!("{error:#}"), "voice settings unreadable, using defaults");
             Settings::default()
         });
+        crate::photo_details::keep(settings.keep_photo_details);
         let off = AudioSourceOptions {
             echo_cancellation: false,
             noise_suppression: false,
@@ -675,6 +680,7 @@ impl Audio {
                 track.gain = settings.mix.gain(&track.stream);
             }
         }
+        crate::photo_details::keep(settings.keep_photo_details);
         *current = Arc::new(settings);
         drop(current);
         self.refresh();
