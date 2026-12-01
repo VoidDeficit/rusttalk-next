@@ -4871,6 +4871,9 @@ fn time(at: i64) -> String {
 
 /// How tall a voice channel's header is where it floats over the call.
 const FLOATING_HEADER: f32 = 44.0;
+/// The narrowest call the header floats over: its eight buttons take about 240
+/// points, and the channel's name needs some room too.
+const FLOATING_MIN_WIDTH: f32 = 360.0;
 
 /// A voice channel's header floating over its call, `fade` faded: a dark band along
 /// the call's top with the name, the files buttons and `controls`.
@@ -4948,9 +4951,14 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
                 .clicked()
         }
     };
-    // With the call shown on a wide window, the header floats over the call instead
-    // (`floating_header`); phones have no pointer to bring it back.
-    let floating = occupied && !split.stage_hidden && !home.layout.phone;
+    // Touch has no hover to bring the header and the chat button back, so they stay.
+    let touch = home.layout.phone || ui::TOUCH || ui.input(|i| i.has_touch_screen());
+    // With the call shown and wide enough, the header floats over the call instead
+    // (`floating_header`). The header only takes height, so the call's width is known.
+    let call_width = layout::split(ui.available_rect_before_wrap(), &split)
+        .0
+        .map_or(0.0, |call| call.width());
+    let floating = occupied && !split.stage_hidden && !touch && call_width >= FLOATING_MIN_WIDTH;
     if !floating {
         pane_title_with(ui, "room-title", &title, Some(channel), |ui| {
             join = controls(ui, home, &mut split);
@@ -5024,36 +5032,46 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
             );
         }
     }
-    // Over the call, only while the pointer is on it (or a menu of theirs is open):
-    // the header when it floats, and the chat button. Last, since what comes and goes
-    // shifts the IDs of what follows: an open profile card would lose its row.
+    // Over the call: the header when it floats, and the chat button. Shown while the
+    // pointer is on the call, a menu of theirs is open or one of them has keyboard
+    // focus; otherwise drawn faded out, so screen readers still find them. Last, so
+    // nothing of the call lies over them and takes their clicks.
     if let Some(rect) = stage {
         let ctx = ui.ctx().clone();
+        let size = Vec2::splat(ui::ICON_BUTTON);
+        let corner = Rect::from_min_size(
+            egui::pos2(
+                rect.left() + ui::SPACE_S,
+                rect.bottom() - ui::SPACE_S - size.y,
+            ),
+            size,
+        );
+        let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), FLOATING_HEADER));
+        let focused = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|focused| {
+                let at = focused.rect.center();
+                corner.contains(at) || (floating && band.contains(at))
+            });
         let on_call = ctx.pointer_hover_pos().is_some_and(|at| rect.contains(at))
-            || egui::Popup::is_any_open(&ctx);
-        let fade = if home.layout.phone {
+            || egui::Popup::is_any_open(&ctx)
+            || focused;
+        let fade = if touch {
             1.0
         } else {
             ctx.animate_bool_with_time(egui::Id::unique("call chrome"), on_call, ui::HOVER_SECONDS)
         };
         let mut split = home.layout.call_split();
-        if fade > 0.0 {
-            if floating {
-                floating_header(ui, home, rect, fade, &title, channel, |ui, home| {
-                    controls(ui, home, &mut split)
-                });
-            }
-            // Show or hide the chat, at the call's bottom left.
-            let size = Vec2::splat(ui::ICON_BUTTON);
-            let corner = egui::pos2(
-                rect.left() + ui::SPACE_S,
-                rect.bottom() - ui::SPACE_S - size.y,
-            );
-            let mut corner_ui =
-                ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(corner, size)));
-            corner_ui.multiply_opacity(fade);
-            layout::chat_button(&mut corner_ui, &mut split, size);
+        if floating {
+            floating_header(ui, home, rect, fade, &title, channel, |ui, home| {
+                controls(ui, home, &mut split)
+            });
         }
+        // Show or hide the chat, at the call's bottom left.
+        let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(corner));
+        corner_ui.multiply_opacity(fade);
+        layout::chat_button(&mut corner_ui, &mut split, size);
         home.layout.set_call_split(split);
     }
     home.layout.split_dragging = divider

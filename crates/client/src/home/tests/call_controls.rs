@@ -935,3 +935,45 @@ fn share_dialog_picks_from_pictures() {
         }
     }
 }
+
+/// Off the call the floating header is only faded out, so screen readers still
+/// find it, and it shows while one of its buttons has keyboard focus.
+#[test]
+fn the_floating_header_stays_for_keyboards_and_screen_readers() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = false;
+    h.hover_at(egui::pos2(5.0, size.y - 5.0));
+    h.run_steps(8);
+    assert!(h.query_by_label(t!("call.full_screen")).is_some());
+    assert!(h.query_by_label(t!("layout.hide_chat")).is_some());
+    capture(&mut h, size, true, "header-faded");
+    h.get_by_label(t!("call.full_screen")).focus();
+    h.run_steps(8);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    capture(&mut h, size, true, "header-focused");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(home(&h).voice.stage.whole);
+}
+
+/// A call too narrow for the floating header (a tablet with the chat beside a 20%
+/// call) gets the full-width header, with every button inside the window.
+#[test]
+fn a_narrow_call_keeps_the_full_header() {
+    let data = tempfile::tempdir().unwrap();
+    for dark in [true, false] {
+        let size = Vec2::new(820.0, 1180.0);
+        let mut h = in_call(dark, size, data.path());
+        let split = &mut h.state_mut().as_mut().unwrap().0.layout.split;
+        split.chat_hidden = false;
+        split.side_by_side = true;
+        split.ratio = 0.2;
+        h.run_steps(4);
+        let full = h.get_by_label(t!("call.full_screen")).rect();
+        assert!(full.right() <= size.x && full.left() >= 0.0, "{full:?}");
+        assert!(full.top() < 80.0, "in the header: {full:?}");
+        capture(&mut h, size, dark, "narrow-call");
+    }
+}
