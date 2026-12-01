@@ -1044,19 +1044,24 @@ fn known_pictures(
     Ok((pictures, missing, keys))
 }
 
-/// What the pictures step loaded beside the serve loop, for [`finish_pictures`]: those
+/// What the pictures step loaded beside the serve loop, for [`open_pictures`]: those
 /// from the disk cache, and the sealed ones fetched.
 pub(super) struct FoundPictures {
     cached: Pictures,
     fetched: Vec<(Missing, String)>,
-    store: Arc<Store>,
-    keys: HashSet<[u8; 32]>,
+}
+
+/// Pictures decoded beside the serve loop, for [`finish_pictures`]; `new` came from the
+/// server, the rest from the disk cache.
+pub(super) struct Decoded {
+    pictures: Pictures,
+    new: HashSet<[u8; 32]>,
 }
 
 /// Start loading the pictures the last directory went without, as work for a task of its
-/// own; [`finish_pictures`] then shows them. Only tried once per load: what fails waits
-/// for the next one. Also runs with none missing, so the disk cache drops pictures the
-/// directory no longer lists.
+/// own; [`open_pictures`] and [`finish_pictures`] then show them. Only tried once per
+/// load: what fails waits for the next one. Also runs with none missing, so the disk
+/// cache drops pictures the directory no longer lists.
 pub(super) fn start_pictures(
     client: &KeyClient<'_>,
     state: &mut State,
@@ -1065,7 +1070,7 @@ pub(super) fn start_pictures(
     let Some(sources) = &state.raw else {
         return Ok(None);
     };
-    let (_, missing, keys) = known_pictures(
+    let (_, missing, _) = known_pictures(
         client.space().id,
         &sources.members,
         &sources.space,
@@ -1074,7 +1079,7 @@ pub(super) fn start_pictures(
     )?;
     let store = state.cache.clone().expect("started server");
     let files = client.file_client();
-    Ok(Some(find_pictures(files, missing, store, keys)))
+    Ok(Some(find_pictures(files, missing, store)))
 }
 
 /// Load pictures from the encrypted disk cache, or else fetch them, at most
@@ -1083,14 +1088,12 @@ async fn find_pictures(
     files: FileClient,
     mut missing: Vec<Missing>,
     store: Arc<Store>,
-    keys: HashSet<[u8; 32]>,
 ) -> Result<FoundPictures> {
     // Disk reads and decoding block, so they run off the two network workers.
-    let disk = store.clone();
     let (cached, missing) = tokio::task::spawn_blocking(move || {
         let mut cached = HashMap::new();
         missing.retain(|m| {
-            let found = disk.picture(&m.key).and_then(|bytes| picture(&bytes));
+            let found = store.picture(&m.key).and_then(|bytes| picture(&bytes));
             found.map(|found| cached.insert(m.key, found)).is_none()
         });
         (cached, missing)
@@ -1119,63 +1122,86 @@ async fn find_pictures(
             }
         }
     }
-    Ok(FoundPictures {
-        cached,
-        fetched,
-        store,
-        keys,
-    })
+    Ok(FoundPictures { cached, fetched })
 }
 
-/// Decrypt and decode what [`start_pictures`] fetched, cache the new ones (the cache
-/// drops what isn't listed any more), then show the directory again with them.
+/// Decrypt what [`start_pictures`] fetched, which needs the keys but is quick, and decode
+/// it in a task of its own.
+pub(super) fn open_pictures(
+    client: &KeyClient<'_>,
+    found: FoundPictures,
+) -> impl Future<Output = Result<Decoded>> + Send + 'static {
+    let FoundPictures { cached, fetched } = found;
+    let opened: Vec<_> = (fetched.into_iter())
+        .filter_map(|(missing, ct)| {
+            match client.decrypt_metadata(missing.kind, &missing.id, &ct) {
+                Ok(bytes) => Some((missing.key, bytes)),
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "picture could not be decrypted");
+                    None
+                }
+            }
+        })
+        .collect();
+    async move {
+        Ok(tokio::task::spawn_blocking(move || {
+            let mut pictures = cached;
+            let mut new = HashSet::new();
+            for (key, bytes) in opened {
+                if let Some(picture) = picture(&bytes) {
+                    pictures.insert(key, picture);
+                    new.insert(key);
+                }
+            }
+            Decoded { pictures, new }
+        })
+        .await?)
+    }
+}
+
+/// Show the directory again with the pictures it still lists, and return the disk cache
+/// update for a task of its own: the new pictures saved, and what isn't listed dropped.
+/// A newer directory keeps what it lists too; its own pictures step loads only the rest.
 pub(super) async fn finish_pictures(
     ctx: &Ctx,
     url: &Url,
     client: &mut KeyClient<'_>,
     state: &mut State,
-    found: FoundPictures,
-) -> Result<()> {
-    // A newer directory came meanwhile; its own pictures step follows.
-    if state.pictures_pending {
-        return Ok(());
-    }
-    let FoundPictures {
-        mut cached,
-        fetched,
-        store,
-        keys,
-    } = found;
-    let mut new = Vec::new();
-    // Decrypted and decoded here, off the UI.
-    tokio::task::block_in_place(|| {
-        for (missing, ct) in fetched {
-            let bytes = match client.decrypt_metadata(missing.kind, &missing.id, &ct) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    tracing::warn!(error = %format_args!("{error:#}"), "picture could not be decrypted");
-                    continue;
-                }
-            };
-            if let Some(picture) = picture(&bytes) {
-                new.push((missing.key, picture.bytes.clone()));
-                cached.insert(missing.key, picture);
-            }
-        }
-    });
-    tokio::task::spawn_blocking(move || store.save_pictures(&new, &keys)).await?;
-    if cached.is_empty() {
-        return Ok(());
-    }
-    state.pictures.extend(cached);
-    let Some(sources) = state.raw.take() else {
-        return Ok(());
+    decoded: Decoded,
+) -> Result<Option<impl Future<Output = Result<()>> + Send + 'static>> {
+    let Some(sources) = &state.raw else {
+        return Ok(None);
     };
-    let calendar = state.last.as_ref().and_then(|dir| dir.calendar.clone());
-    let lockdown = state.last.as_ref().and_then(|dir| dir.lockdown.clone());
-    rebuild(ctx, url, client, state, sources, calendar, lockdown).await?;
-    state.pictures_pending = false;
-    Ok(())
+    let (_, _, keys) = known_pictures(
+        client.space().id,
+        &sources.members,
+        &sources.space,
+        &sources.emoji,
+        &state.pictures,
+    )?;
+    let Decoded { mut pictures, new } = decoded;
+    pictures.retain(|key, _| keys.contains(key));
+    let new: Vec<_> = (pictures.iter())
+        .filter(|(key, _)| new.contains(*key))
+        .map(|(key, picture)| (*key, picture.bytes.clone()))
+        .collect();
+    let store = state.cache.clone().expect("started server");
+    let save = async move {
+        tokio::task::spawn_blocking(move || store.save_pictures(&new, &keys)).await?;
+        Ok(())
+    };
+    if !pictures.is_empty() {
+        state.pictures.extend(pictures);
+        if let Some(sources) = state.raw.take() {
+            let calendar = state.last.as_ref().and_then(|dir| dir.calendar.clone());
+            let lockdown = state.last.as_ref().and_then(|dir| dir.lockdown.clone());
+            // Showing them again isn't a new directory: a pictures step still due stays due.
+            let pending = state.pictures_pending;
+            rebuild(ctx, url, client, state, sources, calendar, lockdown).await?;
+            state.pictures_pending = pending;
+        }
+    }
+    Ok(Some(save))
 }
 
 /// A decoded frame as an image and how long it shows, in ms.

@@ -1760,9 +1760,9 @@ impl Home {
                     self.arrived(ctx, index, channel, msg);
                 }
             }
-            Update::Latest(address, found) => {
+            Update::Latest(address, asked, found) => {
                 for (channel, at) in found {
-                    self.notify.arrived(&address, channel, at, false);
+                    self.notify.latest(&address, channel, at, asked);
                 }
             }
             Update::Deleted(address, channel, id) => {

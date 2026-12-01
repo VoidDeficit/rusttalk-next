@@ -360,7 +360,9 @@ impl<'a> KeyClient<'a> {
     async fn resume(&mut self, session: &Session, events: EventStream) -> Result<()> {
         let pins = (!self.pins_lost).then(|| self.dms.clone());
         let earlier = self.verified();
-        let next = Self::start(self.server, self.identity, session, pins, events, &earlier).await?;
+        let mut next =
+            Self::start(self.server, self.identity, session, pins, events, &earlier).await?;
+        next.defer_wraps = self.defer_wraps;
         *self = next;
         Ok(())
     }
@@ -478,9 +480,16 @@ impl<'a> KeyClient<'a> {
     /// are old and the other members had their turn.
     async fn sync_inner(&mut self, connecting: bool) -> Result<()> {
         // The deferred pause is over: this sync wraps right away.
-        let paused = (self.wrap_at)
-            .take_if(|at| *at <= std::time::Instant::now())
-            .is_some();
+        let paused = (self.wrap_at).is_some_and(|at| at <= std::time::Instant::now());
+        let result = self.reconcile(connecting, paused).await;
+        if paused {
+            // A failed sync tries the wraps again a little later, so they aren't lost.
+            self.wrap_at = (result.is_err()).then(|| std::time::Instant::now() + backoff(1));
+        }
+        result
+    }
+
+    async fn reconcile(&mut self, connecting: bool, paused: bool) -> Result<()> {
         let mut waited = false;
         let mut attempted = HashSet::new();
         loop {
@@ -800,6 +809,13 @@ impl<'a> KeyClient<'a> {
             );
         }
         self.apply_listed_devices(devices)?;
+        // A device that registered between the two replies: list the devices again.
+        let unlisted = (state.envelopes.iter().map(|wrapped| &wrapped.sender))
+            .chain(state.pending.iter().map(|need| &need.device))
+            .any(|device| !self.devices.contains_key(device));
+        if unlisted {
+            self.sync_devices().await?;
+        }
         self.apply_revocations(&state.revocations);
         Ok(state)
     }

@@ -459,8 +459,9 @@ pub enum Update {
     PageFailed(Url, Id, bool),
     /// A new message in any readable channel or DM, for unread marks and notifications.
     Arrived(Url, Id, Msg),
-    /// The newest message time from someone else per channel, after (re)connecting.
-    Latest(Url, Vec<(Id, i64)>),
+    /// The newest message time from someone else per channel, after (re)connecting, as
+    /// asked at that unix time.
+    Latest(Url, i64, Vec<(Id, i64)>),
     /// This person left the server; remove it here too.
     Left(Url),
     /// A member came online, went away or offline.
@@ -917,6 +918,11 @@ struct State {
     server_id: Id,
     /// Who the server says is in each voice channel.
     rooms: HashMap<Id, VoiceRoster>,
+    /// Voice channels whose roster changed since the warm-up asked for every roster.
+    rooms_touched: HashSet<Id>,
+    /// The API session was replaced while serving (voice recovery): warm-up still running
+    /// belongs to the old one.
+    session_replaced: bool,
     voice: Option<Live>,
     /// A voice join still connecting.
     joining: Option<voice::Joining>,
@@ -1785,6 +1791,10 @@ async fn serve(
                 if !recover_voice(ctx, url, client, state, commands, removals, queued).await {
                     return End::Quit;
                 }
+                if std::mem::take(&mut state.session_replaced) {
+                    // Dropping the old set stops its tasks; the warm-up starts over.
+                    warming = JoinSet::new();
+                }
                 if state.voice.as_ref().is_some_and(|live| live.transport_closed) {
                     stop_finished_shares(ctx, url, Some(client), state).await;
                     continue;
@@ -1798,7 +1808,7 @@ async fn serve(
                 voice_stats(ctx, url, client, state).await;
             }
             Some(done) = warming.join_next(), if !warming.is_empty() => match done {
-                Ok(done) => warmed(ctx, url, client, state, done).await,
+                Ok(done) => warmed(ctx, url, client, state, &mut warming, done).await,
                 Err(error) => tracing::warn!(%error, "a warm-up task failed"),
             },
             // Last, so anything else that is ready goes first.
@@ -2009,6 +2019,9 @@ async fn recover_voice(
     }
     let (api, session) = client.sync_peer();
     ctx.sync.set_peer(url, Some((api.clone(), session.clone())));
+    // Events between the two sessions were missed: load rosters and unread marks again.
+    state.session_replaced = true;
+    state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
     // An explicit leave or switch received during authorization wins.
     let wanted = state
         .voice
@@ -2488,11 +2501,13 @@ async fn reload_pages(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &
 
 /// Warm-up whose requests ran in a task of their own, for [`warmed`] to take in.
 enum Warmed {
-    /// Each voice channel's roster as it was when asked, and the server's answer.
-    Rooms(Vec<(Id, Option<VoiceRoster>, Result<VoiceRoster>)>),
-    /// Each channel's newest record, with the DM peer it must come from.
-    Latest(Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
+    /// Each voice channel's roster.
+    Rooms(Vec<(Id, Result<VoiceRoster>)>),
+    /// When asked, and each channel's newest record with the DM peer it must come from.
+    Latest(i64, Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
     Pictures(Result<directory::FoundPictures>),
+    Decoded(Result<directory::Decoded>),
+    Saved(Result<()>),
 }
 
 /// Start the next warm-up step in `tasks`, so commands and events go on while it loads.
@@ -2506,15 +2521,16 @@ fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<W
                 .flat_map(|dir| &dir.categories)
                 .flat_map(|category| &category.channels)
                 .filter(|channel| channel.voice)
-                .map(|channel| (channel.id, state.rooms.get(&channel.id).cloned()))
+                .map(|channel| channel.id)
                 .collect();
+            state.rooms_touched.clear();
             tasks.spawn(async move {
                 let files = &files;
                 Warmed::Rooms(
                     bounded(
                         (voice.into_iter())
-                            .map(|(channel, asked)| async move {
-                                (channel, asked, files.voice_participants(&channel).await)
+                            .map(|channel| async move {
+                                (channel, files.voice_participants(&channel).await)
                             })
                             .collect(),
                     )
@@ -2537,9 +2553,11 @@ fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<W
                 .map(|channel| (channel.id, None))
                 .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
                 .collect();
+            let asked = now();
             tasks.spawn(async move {
                 let files = &files;
                 Warmed::Latest(
+                    asked,
                     bounded(
                         (channels.into_iter())
                             .map(|(channel, peer)| async move {
@@ -2564,24 +2582,21 @@ fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<W
 }
 
 /// Take in a warm-up step [`start_warmup`] ran.
-async fn warmed(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &mut State, done: Warmed) {
+async fn warmed(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    tasks: &mut JoinSet<Warmed>,
+    done: Warmed,
+) {
     match done {
         Warmed::Rooms(rosters) => {
-            for (channel, asked, roster) in rosters {
-                match roster {
-                    // A roster that changed meanwhile came from a newer notice: kept.
-                    Ok(people) if state.rooms.get(&channel) == asked.as_ref() => {
-                        state.rooms.insert(channel, people);
-                        voice::send_room(ctx, url, client, state, channel);
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
-                    }
-                }
+            for channel in take_rosters(state, rosters) {
+                voice::send_room(ctx, url, client, state, channel);
             }
         }
-        Warmed::Latest(pages) => {
+        Warmed::Latest(asked, pages) => {
             let me = *client.identity.certificate.person_id();
             let mut found = Vec::new();
             for (channel, peer, page) in pages {
@@ -2612,18 +2627,47 @@ async fn warmed(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &mut St
                 }
             }
             // Unread marks only move forward, so a live message meanwhile stays newer.
-            ctx.send(Update::Latest(url.clone(), found));
+            ctx.send(Update::Latest(url.clone(), asked, found));
         }
-        Warmed::Pictures(found) => {
-            let shown = match found {
-                Ok(found) => directory::finish_pictures(ctx, url, client, state, found).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = shown {
-                tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+        Warmed::Pictures(Ok(found)) => {
+            let decode = directory::open_pictures(client, found);
+            tasks.spawn(async move { Warmed::Decoded(decode.await) });
+        }
+        Warmed::Decoded(Ok(decoded)) => {
+            match directory::finish_pictures(ctx, url, client, state, decoded).await {
+                Ok(Some(save)) => {
+                    tasks.spawn(async move { Warmed::Saved(save.await) });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+                }
+            }
+        }
+        Warmed::Saved(Ok(())) => {}
+        Warmed::Pictures(Err(error)) | Warmed::Decoded(Err(error)) | Warmed::Saved(Err(error)) => {
+            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+        }
+    }
+}
+
+/// Keep the warm-up's rosters but for rooms a notice changed meanwhile, which are newer.
+/// Returns the rooms to show again.
+fn take_rosters(state: &mut State, rosters: Vec<(Id, Result<VoiceRoster>)>) -> Vec<Id> {
+    let mut shown = Vec::new();
+    for (channel, roster) in rosters {
+        match roster {
+            Ok(_) if state.rooms_touched.contains(&channel) => {}
+            Ok(people) => {
+                state.rooms.insert(channel, people);
+                shown.push(channel);
+            }
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
             }
         }
     }
+    shown
 }
 
 /// Merge with this person's other devices and show the result.
@@ -2779,6 +2823,7 @@ async fn on_event(
             // Newer servers send the roster along; older ones are asked for it.
             match VoiceRoster::from_notice(people.as_deref(), unknown)? {
                 Some(roster) => {
+                    state.rooms_touched.insert(channel);
                     state.rooms.insert(channel, roster);
                     voice::send_room(ctx, url, client, state, channel);
                 }
@@ -3838,6 +3883,26 @@ fn now() -> i64 {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    #[test]
+    fn warm_up_rosters_skip_rooms_a_notice_changed_meanwhile() {
+        let (quiet, busy) = ([1; 32], [2; 32]);
+        let mut state = State::default();
+        // Someone joined and left `busy` while the warm-up asked: its roster is empty
+        // again, but newer than what the warm-up brings.
+        state.rooms_touched.insert(busy);
+        let roster = |people: Vec<Id>| Ok(VoiceRoster { people, unknown: 0 });
+        let shown = take_rosters(
+            &mut state,
+            vec![
+                (quiet, roster(vec![[7; 32]])),
+                (busy, roster(vec![[8; 32]])),
+            ],
+        );
+        assert_eq!(shown, [quiet]);
+        assert_eq!(state.rooms[&quiet].people, [[7; 32]]);
+        assert!(!state.rooms.contains_key(&busy));
+    }
 
     #[test]
     fn reconnect_waits_double_to_ten_seconds_with_jitter() {

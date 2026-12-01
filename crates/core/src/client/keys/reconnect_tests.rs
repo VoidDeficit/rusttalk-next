@@ -693,7 +693,7 @@ async fn wraps_skip_the_pause_on_connect_and_later_wait_for_next_step() -> Resul
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let socket = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
     let _peer = listener.accept().await?;
-    let events = EventStream::from_raw_socket(
+    let stream = EventStream::from_raw_socket(
         tokio_tungstenite::MaybeTlsStream::Plain(crate::route::RouteStream::Direct(socket)),
         tokio_tungstenite::tungstenite::protocol::Role::Client,
         None,
@@ -705,7 +705,7 @@ async fn wraps_skip_the_pause_on_connect_and_later_wait_for_next_step() -> Resul
         &me,
         &session(),
         Some(HashMap::new()),
-        events,
+        stream,
         &Verified::default(),
     )
     .await?;
@@ -718,7 +718,55 @@ async fn wraps_skip_the_pause_on_connect_and_later_wait_for_next_step() -> Resul
     assert!(started.elapsed() < Duration::from_secs(2), "paused inline");
     let step = tokio::time::timeout(Duration::from_secs(5), live.next_step()).await??;
     assert!(matches!(step, Some(Step::Sync)));
+
+    // A sync that fails after the pause keeps the wraps for a later try.
+    api.set("POST /v1/keys", vec![(500, "{}".into())]);
+    assert!(live.sync().await.is_err());
+    assert!(
+        live.wrap_at
+            .is_some_and(|at| at > std::time::Instant::now()),
+        "the wraps were dropped"
+    );
+    api.set("POST /v1/keys", vec![(200, "{}".into())]);
+    live.wrap_at = Some(std::time::Instant::now());
     live.sync_queued().await?;
-    assert_eq!(api.asked("POST /v1/keys"), 2, "not wrapped after the pause");
+    assert_eq!(api.asked("POST /v1/keys"), 3, "not wrapped after the pause");
+    assert!(live.wrap_at.is_none());
+
+    // A reconnect keeps deferring.
+    live.resume(&session(), events().await?).await?;
+    assert!(live.defer_wraps);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sender_missing_from_the_device_list_is_looked_up_again() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let api = Api::start().await?;
+    let server = api.server(profile.path(), SERVER);
+    let (words, me) = DeviceIdentity::create("reader")?;
+    let sibling = DeviceIdentity::add_device(&words, "sibling")?;
+    let key = keys::random_key()?;
+    let slot = (space(), 1);
+    let held = wrap(SERVER, slot, &key, plain(SERVER, slot, &key), &me, &sibling)?;
+    api.keys(&[state(&[slot], vec![held])]);
+    // The sibling registered between the device list and the key state.
+    let listed = |devices: &[&DeviceIdentity]| {
+        let rows: Vec<_> = (devices.iter())
+            .map(|device| {
+                let cert = &device.certificate;
+                json!({"person": encode(cert.person_id()),
+                    "certificate": encode(cert.public_bytes().unwrap())})
+            })
+            .collect();
+        (200, json!(rows).to_string())
+    };
+    api.set(
+        "GET /v1/member-devices",
+        vec![listed(&[&me]), listed(&[&me, &sibling])],
+    );
+    let live = connect(&server, &me, Some(HashMap::new()), &Verified::default()).await?;
+    assert!(live.key(space(), 1) == Some(&key), "the key was skipped");
+    assert_eq!(api.asked("GET /v1/member-devices"), 2);
     Ok(())
 }
