@@ -181,6 +181,25 @@ fn quick_switcher_opens_people_channels_and_servers() {
         h.key_press(Key::Escape);
         h.run_steps(3);
 
+        // Someone blocked while the box is open (on another device too) drops out,
+        // and Enter doesn't start a DM with them.
+        open(&mut h);
+        search(&mut h, "bob");
+        assert!(h.query_by_role_and_label(Role::Button, "Bob").is_some());
+        let friends = &mut h.state_mut().friends;
+        friends.act(BOB, crate::friends::Act::Block, "Bob", 1);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Button, "Bob").is_none());
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        while let Ok(command) = sent.try_recv() {
+            assert!(!matches!(command, Command::OpenDm(person) if person == BOB));
+        }
+        if h.state().switcher.open {
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+        }
+
         // Escape closes; so does Ctrl+K again.
         open(&mut h);
         h.key_press(Key::Escape);

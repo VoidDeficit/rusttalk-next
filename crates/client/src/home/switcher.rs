@@ -23,13 +23,13 @@ use crate::{
 const RECENT: usize = 5;
 /// Results per kind, so one kind can't push the others out of sight.
 const PER_KIND: usize = 6;
-const ROW: f32 = 36.0;
+/// A row, at least a finger's tap on a touch screen.
+const ROW: f32 = if ui::TOUCH { ui::TOUCH_TARGET } else { 36.0 };
 /// How wide the switcher grows on a roomy window.
 const WIDTH: f32 = 560.0;
 const PICTURE: f32 = 24.0;
-/// Seconds the results are kept while the box and the member lists stay the same,
-/// so a changed name, channel or DM still shows up soon.
-const REFRESH: f64 = 1.0;
+/// The most of a row a channel's server name takes, so the channel keeps its name.
+const DETAIL_SHARE: f32 = 0.4;
 
 #[derive(Default)]
 pub struct Switcher {
@@ -48,9 +48,8 @@ pub struct Switcher {
 struct Cache {
     query: String,
     recent: VecDeque<Target>,
-    /// Each server's member list generation: people and their names come from these.
-    members: Vec<u64>,
-    at: f64,
+    /// What the results were made from: see `made_from`.
+    made_from: u64,
     groups: Rc<[Group]>,
 }
 
@@ -66,15 +65,12 @@ impl Switcher {
 
     /// The results for what is typed: kept from an earlier frame while nothing they
     /// are made from changed, since a big server makes them slow to build.
-    fn results(&mut self, home: &Home, now: f64) -> Rc<[Group]> {
-        let members: Vec<u64> = (home.servers.iter())
-            .map(|server| server.dir.members.generation())
-            .collect();
+    fn results(&mut self, home: &Home) -> Rc<[Group]> {
+        let made_from = made_from(home);
         if let Some(cache) = &self.cache
             && cache.query == self.query
             && cache.recent == self.recent
-            && cache.members == members
-            && now - cache.at < REFRESH
+            && cache.made_from == made_from
         {
             return cache.groups.clone();
         }
@@ -82,12 +78,43 @@ impl Switcher {
         self.cache = Some(Cache {
             query: self.query.clone(),
             recent: self.recent.clone(),
-            members,
-            at: now,
+            made_from,
             groups: groups.clone(),
         });
         groups
     }
+}
+
+/// A hash of what the results are made from: the servers, their member lists
+/// and channels, the DMs and who is blocked. Cheap next to the results themselves,
+/// so a change (a block on another device too) shows on the next frame.
+fn made_from(home: &Home) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    for server in &home.servers {
+        server.address.hash(&mut hash);
+        server.name().hash(&mut hash);
+        server.dir.members.generation().hash(&mut hash);
+        server.names.len().hash(&mut hash);
+        for channel in server.dir.categories.iter().flat_map(|c| &c.channels) {
+            (
+                channel.id,
+                &channel.name,
+                channel.voice,
+                channel.page,
+                channel.forum,
+            )
+                .hash(&mut hash);
+        }
+    }
+    home.dm_split().hash(&mut hash);
+    for (person, _) in home.friends.contacts() {
+        home.friends
+            .is_blocked(person)
+            .then_some(person)
+            .hash(&mut hash);
+    }
+    hash.finish()
 }
 
 /// Where a result goes.
@@ -170,31 +197,31 @@ fn people(home: &Home, limit: Option<usize>, recent: &VecDeque<Target>) -> Vec<E
         .flat_map(|server| server.dir.members.iter())
         .filter(|member| home.friends.relation(&member.person) != Relation::Blocked)
         .map(|member| member.person);
-    let limit = limit.unwrap_or(usize::MAX);
-    let mut missing: Vec<Id> = (recent.iter())
-        .filter_map(|target| match target {
-            Target::Person(person) if limit != usize::MAX => Some(*person),
-            _ => None,
-        })
-        .collect();
+    let entry = |person: Id| Entry {
+        label: home.peer_name(&person),
+        detail: home.shared_names(&person),
+        target: Target::Person(person),
+        icon: "",
+    };
     let mut entries = Vec::new();
-    for person in (dms.into_iter().chain(requests).chain(members)).filter(|p| seen.insert(*p)) {
-        let found = missing.iter().position(|p| *p == person);
-        if let Some(at) = found {
-            missing.swap_remove(at);
-        }
-        if entries.len() < limit || found.is_some() {
-            entries.push(Entry {
-                label: home.peer_name(&person),
-                detail: home.shared_names(&person),
-                target: Target::Person(person),
-                icon: "",
-            });
-        }
-        if entries.len() >= limit && missing.is_empty() {
-            break;
+    if limit.is_some() {
+        // Looked up one by one: searching every member for someone who left or was
+        // blocked would read a whole big server.
+        for target in recent {
+            let Target::Person(person) = target else {
+                continue;
+            };
+            let known = dms.contains(person)
+                || requests.contains(person)
+                || home.servers.iter().any(|s| s.member(person).is_some());
+            if known && !home.friends.is_blocked(person) && seen.insert(*person) {
+                entries.push(entry(*person));
+            }
         }
     }
+    let more = limit.unwrap_or(usize::MAX);
+    let rest = (dms.iter().chain(&requests).copied().chain(members)).filter(|p| seen.insert(*p));
+    entries.extend(rest.take(more).map(entry));
     entries
 }
 
@@ -471,7 +498,11 @@ fn result_row(ui: &mut Ui, home: &Home, entry: &Entry) -> egui::Response {
         if let Some(detail) = right {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(ui::SPACE_S);
-                ui.add(Label::new(ui::caption(detail)).truncate());
+                let most = Vec2::new(ui.available_width() * DETAIL_SHARE, ROW);
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(most, right, |ui| {
+                    ui.add(Label::new(ui::caption(detail)).truncate());
+                });
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(Label::new(ui::bold(label)).truncate());
                 });
@@ -541,7 +572,7 @@ pub(super) fn show(ctx: &egui::Context, home: &mut Home) {
         if field.changed() {
             switcher.selected = 0;
         }
-        let groups = switcher.results(home, now);
+        let groups = switcher.results(home);
         let count: usize = groups.iter().map(|group| group.entries.len()).sum();
         if count > 0 {
             switcher.selected = (switcher.selected + count * up + down - up) % count;
@@ -656,6 +687,8 @@ fn picture(ui: &mut Ui, home: &Home, entry: &Entry) {
 /// yet), the channel on its server, the server, or the Settings page.
 fn go(home: &mut Home, target: &Target, now: f64) {
     match target {
+        // Blocked on another device while the switcher was open.
+        Target::Person(person) if home.friends.is_blocked(person) => {}
         Target::Person(person) => home.open_dm(*person, now),
         Target::Channel(address, channel) => {
             let Some(index) = home.index(address) else {
