@@ -200,6 +200,11 @@ impl<'a> Person<'a> {
         });
         ui.add_space(ui::SPACE_S);
         fingerprint_strip(ui, &self.person);
+        let now = unix_now();
+        if let Some(status) = member.and_then(|m| m.status.as_ref()?.live(now)) {
+            ui.add_space(ui::SPACE_S);
+            super::custom_status::card(ui, dir, status, now);
+        }
         let roles: Vec<_> = (dir.roles.iter())
             .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))
             .collect();
@@ -218,7 +223,7 @@ impl<'a> Person<'a> {
                 }
             });
         }
-        if let Some(until) = member.and_then(|m| m.timeout(unix_now())) {
+        if let Some(until) = member.and_then(|m| m.timeout(now)) {
             ui.add_space(ui::SPACE_S);
             let text = t!("timeout.card", time = admin::timeout::clock(until));
             ui.label(ui::caption(format!("⏳ {text}")));

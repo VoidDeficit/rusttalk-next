@@ -825,3 +825,103 @@ fn do_not_disturb_captures_screenshots() {
         }
     }
 }
+
+/// A custom status (#774): set from the status menu, shown in the bar, the member list
+/// and on Ann's card with the time left. Set `RUSTTALK_CUSTOM_STATUS_SCREENSHOTS` to a
+/// folder to save captures in both themes at desktop and phone size.
+#[test]
+fn a_custom_status_is_set_from_the_menu_and_shows_everywhere() {
+    use crate::profile::CustomStatus;
+    use egui_kittest::kittest::by;
+    let dir = std::env::var("RUSTTALK_CUSTOM_STATUS_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            let mut h = demo_window(size, dark);
+            let now = crate::notify::unix_now();
+            let tea = CustomStatus::new("Making tea 🍵", Some(now + 25 * 60));
+            for server in &mut home_mut(&mut h).servers {
+                let mut members = server.dir.members.edit();
+                for member in members.iter_mut() {
+                    if member.name.as_deref() == Some("Ann") {
+                        member.status = Some(tea.clone());
+                    }
+                }
+            }
+            h.run_steps(3);
+            let save = |h: &mut Harness<'static, Option<Screen>>, part: &str| {
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}{part}.png"))
+                        .unwrap();
+                }
+            };
+            let me = t!("status.button", name = "Alex", status = t!("status.online"));
+            h.get_by_label(&me).click();
+            h.run_steps(4);
+            save(&mut h, "-menu");
+            h.get_by_label(t!("custom_status.set")).click();
+            h.run_steps(4);
+            let field = by()
+                .role(egui::accesskit::Role::TextInput)
+                .label(t!("custom_status.label"));
+            h.get(field.clone()).focus();
+            h.run_steps(2);
+            h.get(field).type_text("Deep work 🎧");
+            h.run_steps(3);
+            save(&mut h, "-dialog");
+            h.get_by_label(t!("custom_status.save")).click();
+            h.run_steps(4);
+            let mine = home_mut(&mut h).voice.audio.settings().custom_status;
+            assert_eq!(mine.text, "Deep work 🎧");
+            assert!(mine.until.is_some_and(|until| until > now));
+            // Saving also syncs to my other devices, which these demo servers aren't
+            // registered for, so the rest is drawn in a fresh window as servers echo it back.
+            let mut h = demo_window(size, dark);
+            let home = home_mut(&mut h);
+            let mut settings = home.voice.audio.settings();
+            settings.custom_status = mine.clone();
+            home.voice.audio.set_settings(settings);
+            for server in &mut home.servers {
+                let mut members = server.dir.members.edit();
+                for member in members.iter_mut() {
+                    if member.name.as_deref() == Some("Alex") {
+                        member.status = Some(mine.clone());
+                    } else if member.name.as_deref() == Some("Ann") {
+                        member.status = Some(tea.clone());
+                    }
+                }
+            }
+            h.run_steps(4);
+            save(&mut h, "");
+            if size.x >= ui::DESKTOP_WIDTH {
+                let shown = h.query_all_by_label_contains("Deep work").count();
+                assert!(shown >= 2, "bar and member list");
+            }
+            h.query_all_by_role_and_label(egui::Role::Button, "Ann")
+                .min_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+                .expect("Ann")
+                .click();
+            h.run_steps(4);
+            assert!(
+                h.query_all_by_label_contains("Clears in").count() >= 1,
+                "time left on the card"
+            );
+            save(&mut h, "-card");
+        }
+    }
+}
