@@ -1,20 +1,232 @@
-//! Guestbooks (#786): short notes from others on the back of profile cards, one
-//! guestbook per server. Notes are loaded when a card wants them and again whenever
-//! the owner's guestbook changes (its `rev` moves).
+//! Guestbooks (#786): short notes from others, opened from a profile card, one
+//! guestbook per server. Notes are loaded when the window wants them and again
+//! whenever the owner's guestbook changes (its `rev` moves).
 
 use std::collections::HashMap;
 
-use rusttalk_core::guestbook::Mode;
+use eframe::egui::{self, Label, Ui};
+use rusttalk_core::guestbook::{Mode, NOTE_CHARS};
 use url::Url;
 
-use super::Home;
+use super::{Home, member_face};
 use crate::{
+    emoji,
     net::{
         Command,
         guestbook::{Change, Note},
     },
-    server::{Id, Status},
+    profile::{clean_note, note_problem},
+    server::{Id, Server, Status},
+    ui,
 };
+
+/// The open guestbook window: whose, on which server, and my draft.
+pub struct View {
+    index: usize,
+    owner: Id,
+    draft: String,
+    /// Changing my note that is already there.
+    editing: bool,
+}
+
+pub fn open(home: &mut Home, index: usize, owner: Id) {
+    home.guestbook_view = Some(View {
+        index,
+        owner,
+        draft: String::new(),
+        editing: false,
+    });
+}
+
+/// Whether a card shows its Guestbook button: on my own always, on others' while open.
+pub fn shown_on_card(state: Option<rusttalk_core::guestbook::State>, me: bool) -> bool {
+    state.is_some_and(|state| me || matches!(state.mode, Mode::Approve | Mode::Open))
+}
+
+fn when(at: i64) -> String {
+    chrono::DateTime::from_timestamp(at, 0)
+        .map(|at| crate::i18n::time(at.with_timezone(&chrono::Local), "time.day_clock"))
+        .unwrap_or_default()
+}
+
+/// One note: who wrote it and when, the text, and buttons for what I may do with it.
+fn note_row(
+    ui: &mut Ui,
+    server: &Server,
+    note: &Note,
+    actions: &[(&str, Change)],
+    changes: &mut Vec<Change>,
+) {
+    let name = server.member_name(&note.writer);
+    ui.horizontal(|ui| {
+        member_face(
+            ui,
+            server.member(&note.writer),
+            &note.writer,
+            &name,
+            32.0,
+            false,
+        );
+        ui.vertical(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+                ui.add(Label::new(ui::bold(&name)).truncate());
+                ui.label(ui::caption(when(note.written_at)));
+            });
+            let text = emoji::replace(&note.text, &server.dir.emoji).into_owned();
+            ui.add(Label::new(emoji::text(text)).wrap());
+            if !actions.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, change) in actions {
+                        if ui::secondary(ui, label).clicked() {
+                            changes.push(change.clone());
+                        }
+                    }
+                });
+            }
+        });
+    });
+    ui.add_space(ui::SPACE_S);
+}
+
+/// Writing in someone else's guestbook: my note as it stands, or the field to write it.
+fn write_part(
+    ui: &mut Ui,
+    view: &mut View,
+    (server, mode, name): (&Server, Mode, &str),
+    mine: Option<&Note>,
+    changes: &mut Vec<Change>,
+) {
+    let me = server.dir.me;
+    if let (Some(note), false) = (mine, view.editing) {
+        let mut actions = vec![(t!("common.edit"), Change::Write(String::new()))];
+        actions.push((t!("guestbook.withdraw"), Change::Remove(me)));
+        let mut picked = Vec::new();
+        note_row(ui, server, note, &actions, &mut picked);
+        if !note.approved {
+            ui.label(ui::caption(t!("guestbook.waiting_yours", name = name)));
+        }
+        for change in picked {
+            match change {
+                Change::Write(_) => {
+                    view.editing = true;
+                    view.draft.clone_from(&note.text);
+                }
+                other => changes.push(other),
+            }
+        }
+        return;
+    }
+    if !matches!(mode, Mode::Approve | Mode::Open) {
+        ui.label(ui::caption(t!("guestbook.closed")));
+        return;
+    }
+    let heading = ui.label(ui::bold(t!("guestbook.write")));
+    let field = ui::field(&mut view.draft)
+        .char_limit(NOTE_CHARS)
+        .hint_text(t!("guestbook.hint"))
+        .desired_width(f32::INFINITY);
+    ui.add(field).labelled_by(heading.id);
+    let note = clean_note(&view.draft);
+    let problem = note_problem(&note);
+    ui::error_text(ui, problem.as_deref());
+    if mode == Mode::Approve {
+        ui.label(ui::caption(t!("guestbook.approval_hint", name = name)));
+    }
+    ui.horizontal(|ui| {
+        let ok = !note.is_empty() && problem.is_none();
+        let save = ui.add_enabled_ui(ok, |ui| ui::primary(ui, t!("guestbook.save")));
+        if save.inner.clicked() {
+            changes.push(Change::Write(note.clone()));
+            view.editing = false;
+            view.draft.clear();
+        }
+        if view.editing && ui::secondary(ui, t!("common.cancel")).clicked() {
+            view.editing = false;
+            view.draft.clear();
+        }
+    });
+    ui.add_space(ui::SPACE_M);
+}
+
+/// The guestbook window, while one is open.
+pub fn dialog(ctx: &egui::Context, home: &mut Home) {
+    let Some(mut view) = home.guestbook_view.take() else {
+        return;
+    };
+    let state =
+        (home.servers.get(view.index)).and_then(|server| server.member(&view.owner)?.guestbook);
+    let Some(state) = state else {
+        return;
+    };
+    let notes = home.guestbook(view.index, view.owner).map(<[Note]>::to_vec);
+    let server = &home.servers[view.index];
+    let me = server.dir.me;
+    let own = view.owner == me;
+    let name = server.member_name(&view.owner);
+    let title = if own {
+        t!("guestbook.mine").to_string()
+    } else {
+        t!("guestbook.title", name = name).to_string()
+    };
+    let mut changes = Vec::new();
+    let mut close = false;
+    let ((), dismissed) = ui::dialog(ctx, "guestbook", &title, |ui| {
+        let Some(notes) = &notes else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(ui::caption(t!("guestbook.loading")));
+            });
+            return;
+        };
+        if own {
+            if !matches!(state.mode, Mode::Approve | Mode::Open) {
+                ui.label(ui::caption(t!("guestbook.mine_off")));
+                ui.add_space(ui::SPACE_S);
+            }
+            let waiting: Vec<_> = notes.iter().filter(|note| !note.approved).collect();
+            if !waiting.is_empty() {
+                ui::caption_label(ui, t!("guestbook.waiting"));
+                for note in waiting {
+                    let actions = [
+                        (
+                            t!("guestbook.approve"),
+                            Change::Approve(note.writer, note.signature.clone()),
+                        ),
+                        (t!("common.delete"), Change::Remove(note.writer)),
+                    ];
+                    note_row(ui, server, note, &actions, &mut changes);
+                }
+                ui.add_space(ui::SPACE_S);
+            }
+        } else {
+            let mine = notes.iter().find(|note| note.writer == me);
+            let about = (server, state.mode, name.as_str());
+            write_part(ui, &mut view, about, mine, &mut changes);
+        }
+        let shown: Vec<_> = (notes.iter())
+            .filter(|note| note.approved && (own || note.writer != me))
+            .collect();
+        ui::caption_label(ui, t!("guestbook.shown"));
+        if shown.is_empty() {
+            ui.label(ui::caption(t!("guestbook.empty")));
+        }
+        for note in shown {
+            let delete = [(t!("common.delete"), Change::Remove(note.writer))];
+            let actions: &[_] = if own { &delete } else { &[] };
+            note_row(ui, server, note, actions, &mut changes);
+        }
+        ui::footer(ui, |ui| {
+            close = ui::secondary(ui, t!("common.close")).clicked();
+        });
+    });
+    for change in changes {
+        home.change_guestbook(view.index, view.owner, change);
+    }
+    if !close && !dismissed {
+        home.guestbook_view = Some(view);
+    }
+}
 
 /// What I loaded of each guestbook, by server and owner.
 #[derive(Default)]

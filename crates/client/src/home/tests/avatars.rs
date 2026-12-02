@@ -1171,3 +1171,169 @@ fn a_guestbook_load_for_a_server_i_left_is_dropped() {
     home.guestbook_loaded(here.clone(), ANN, Some(vec![note]));
     assert!(home.guestbooks.holds(&here));
 }
+
+/// Guestbooks (#786): Ann's card opens her guestbook, where I write a note; my own
+/// shows notes waiting for me; Settings → Profile picks who may write. Set
+/// `RUSTTALK_GUESTBOOK_SCREENSHOTS` to a folder to save captures in both themes at
+/// desktop and phone size.
+#[test]
+fn a_guestbook_opens_from_the_card_and_takes_a_note() {
+    use crate::net::guestbook::{Change, Note};
+    use rusttalk_core::guestbook::{Mode, State};
+    const BO: Id = [0x31; 32];
+    const CY: Id = [0x32; 32];
+    let dir = std::env::var("RUSTTALK_GUESTBOOK_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    let now = crate::notify::unix_now();
+    let note = |writer: Id, text: &str, ago: i64, approved: bool| Note {
+        writer,
+        device: writer,
+        text: text.into(),
+        written_at: now - ago,
+        approved,
+        signature: String::new(),
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            let mut h = demo_window(size, dark);
+            h.run_steps(3);
+            let save = |h: &mut Harness<'static, Option<Screen>>, part: &str| {
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}-{part}.png"))
+                        .unwrap();
+                }
+            };
+            let home = home_mut(&mut h);
+            let me = home.servers[0].dir.me;
+            let (sent, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            for server in &mut home.servers {
+                server.commands = sent.clone();
+                let mut members = server.dir.members.edit();
+                let ann = members.iter().find(|m| m.person == ANN).unwrap().clone();
+                for (person, name) in [(BO, "Bo"), (CY, "Cy")] {
+                    members.push(Member {
+                        person,
+                        name: Some(name.into()),
+                        ..ann.clone()
+                    });
+                }
+                for member in members.iter_mut() {
+                    if member.person == ANN {
+                        member.guestbook = Some(State {
+                            mode: Mode::Approve,
+                            shown: 2,
+                            rev: 1,
+                        });
+                    } else if member.person == me {
+                        member.guestbook = Some(State {
+                            mode: Mode::Approve,
+                            shown: 1,
+                            rev: 1,
+                        });
+                    }
+                }
+            }
+            for index in 0..home.servers.len() {
+                let address = home.servers[index].address.clone();
+                let anns = vec![
+                    note(
+                        BO,
+                        "Great call yesterday, thanks for the help! 👋",
+                        3600,
+                        true,
+                    ),
+                    note(CY, "Welcome to the server 🎉", 86_400 * 3, true),
+                ];
+                home.guestbook_loaded(address.clone(), ANN, Some(anns));
+                let mine = vec![
+                    note(CY, "Your talk on Rust async was the best one", 600, false),
+                    note(ANN, "Thanks for organising the game night!", 7200, false),
+                    note(BO, "Always fun in voice with you", 86_400, true),
+                ];
+                home.guestbook_loaded(address, me, Some(mine));
+            }
+            h.run_steps(2);
+            h.query_all_by_role_and_label(egui::Role::Button, "Ann")
+                .min_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+                .expect("Ann")
+                .click();
+            h.run_steps(4);
+            save(&mut h, "card");
+            let button = t!("guestbook.button", count = 2);
+            h.get_by_label(&button).click();
+            h.run_steps(4);
+            let field = egui_kittest::kittest::by()
+                .role(egui::accesskit::Role::TextInput)
+                .label(t!("guestbook.write"));
+            h.get(field.clone()).focus();
+            h.run_steps(2);
+            h.get(field).type_text("Loved the playlist last night 🎶");
+            h.run_steps(3);
+            save(&mut h, "write");
+            h.get_by_label(t!("guestbook.save")).click();
+            h.run_steps(3);
+            let written = std::iter::from_fn(|| commands.try_recv().ok()).find_map(|c| match c {
+                Command::Guestbook(owner, Change::Write(text)) => Some((owner, text)),
+                _ => None,
+            });
+            assert_eq!(
+                written,
+                Some((ANN, "Loved the playlist last night 🎶".to_owned()))
+            );
+
+            // My own guestbook: two notes wait for me, one shows.
+            let home = home_mut(&mut h);
+            home.guestbook_view = None;
+            crate::home::guestbook::open(home, 0, me);
+            h.run_steps(4);
+            save(&mut h, "mine");
+            (h.query_all_by_label(t!("guestbook.approve")).next())
+                .expect("Approve")
+                .click();
+            h.run_steps(2);
+            let approved = std::iter::from_fn(|| commands.try_recv().ok()).any(
+                |c| matches!(c, Command::Guestbook(owner, Change::Approve(..)) if owner == me),
+            );
+            assert!(approved);
+            home_mut(&mut h).guestbook_view = None;
+
+            // Settings → Profile: who may write, and where notes wait.
+            home_mut(&mut h).settings = Some(Tab::Profile);
+            h.run_steps(4);
+            let off = || {
+                egui_kittest::kittest::by()
+                    .role(egui::Role::RadioButton)
+                    .label(t!("settings.guestbook_off"))
+            };
+            if h.query(off()).is_none() {
+                h.query_all_by_label(t!("settings.my_account"))
+                    .next()
+                    .expect("My account")
+                    .click();
+                h.run_steps(4);
+            }
+            h.get(off()).scroll_to_me();
+            h.run_steps(3);
+            save(&mut h, "settings");
+            h.get(off()).click();
+            h.run_steps(3);
+            let mode = home_mut(&mut h).voice.audio.settings().guestbook_mode;
+            assert_eq!(mode, Mode::Off);
+        }
+    }
+}

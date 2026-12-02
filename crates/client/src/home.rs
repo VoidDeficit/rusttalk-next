@@ -197,6 +197,7 @@ pub struct Home {
     /// The open banner editor (#782).
     banner_editor: Option<banner_editor::Dialog>,
     guestbooks: guestbook::Cache,
+    guestbook_view: Option<guestbook::View>,
     /// The crop step for a picked profile picture or server icon.
     pub(crate) crop: Option<crate::crop::Crop>,
     /// My account: the default name being edited, and the bio as typed, unsaved.
@@ -525,6 +526,7 @@ impl Home {
             custom_status: None,
             banner_editor: None,
             guestbooks: Default::default(),
+            guestbook_view: None,
             crop: None,
             name_draft: None,
             bio_draft: None,
@@ -2890,6 +2892,7 @@ pub fn show(
     admin::timeout::dialog(ui.ctx(), home);
     custom_status::dialog(ui.ctx(), home);
     banner_editor::dialog(ui.ctx(), home);
+    guestbook::dialog(ui.ctx(), home);
     switcher::show(ui.ctx(), home);
     action
 }
