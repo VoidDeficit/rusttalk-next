@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - On a phone, the ➕ menu can take a photo with the camera. Photos you send lose their location, time and camera details unless you choose Keep under Settings → Privacy.
+- Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 
 ## v0.13.0 - 2026-12-01
 

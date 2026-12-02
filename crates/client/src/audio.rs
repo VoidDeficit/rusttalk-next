@@ -1514,6 +1514,11 @@ fn save(shared: &Shared) {
 
 /// Devices to pick from; speaker monitors are hidden from the microphones.
 fn list(host: &Host) -> (Vec<DeviceInfo>, Vec<DeviceInfo>) {
+    // Unit tests list none: real devices differ per machine and arrive frames later,
+    // moving the items of a menu that is open (a click then misses).
+    if cfg!(test) {
+        return Default::default();
+    }
     let list = |devices: Result<_, cpal::Error>| -> Vec<DeviceInfo> {
         let devices: Vec<Device> = devices.map(Iterator::collect).unwrap_or_else(|error| {
             tracing::warn!(%error, "listing audio devices failed");
