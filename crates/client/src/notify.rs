@@ -868,7 +868,7 @@ fn popup(
 ) -> notify_rust::error::Result<notify_rust::NotificationHandle> {
     use notify_rust::Hint;
     let mut note = notify_rust::Notification::new();
-    note.appname("RustTalk")
+    note.appname("RustTalk Experimental")
         .summary(title)
         .body(body)
         .icon("rusttalk")
@@ -889,7 +889,9 @@ fn popup(
     sound: bool,
 ) -> notify_rust::error::Result<notify_rust::NotificationHandle> {
     let mut note = notify_rust::Notification::new();
-    note.appname("RustTalk").summary(title).body(body);
+    note.appname("RustTalk Experimental")
+        .summary(title)
+        .body(body);
     if sound {
         note.sound_name("Default");
     }

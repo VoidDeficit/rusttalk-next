@@ -299,7 +299,7 @@ fn sign_in(client_id: &str, stopped: &std::sync::mpsc::Receiver<()>) -> Result<S
         let refused = query_value(&request, "error").unwrap_or_else(|| "no answer".into());
         anyhow!("Spotify did not allow it: {refused}")
     })?;
-    let page = "<!doctype html><meta charset=utf-8><title>RustTalk</title>\
+    let page = "<!doctype html><meta charset=utf-8><title>RustTalk Experimental</title>\
                 <p style=\"font:16px system-ui;padding:2rem\">Fertig. Du kannst dieses Fenster schließen.\
                 </p>";
     let reply = format!(
@@ -424,7 +424,9 @@ pub fn set_service(service: &str) {
 }
 
 fn entry() -> Result<Entry> {
-    let service = SERVICE.get().map_or("RustTalk", String::as_str);
+    let service = SERVICE
+        .get()
+        .map_or("RustTalk Experimental", String::as_str);
     Entry::new(service, ENTRY).context("open the Spotify keychain entry")
 }
 

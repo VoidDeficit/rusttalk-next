@@ -21,7 +21,9 @@ pub fn set_service(service: &str) {
 }
 
 fn entry() -> Result<Entry> {
-    let service = SERVICE.get().map_or("RustTalk", String::as_str);
+    let service = SERVICE
+        .get()
+        .map_or("RustTalk Experimental", String::as_str);
     Entry::new(service, ENTRY).context("open OS keychain entry")
 }
 

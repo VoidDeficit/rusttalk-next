@@ -175,7 +175,7 @@ fn start(android: Option<Android>) -> ExitCode {
         let message = startup_message(log_path.as_deref(), &error);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let shown = rfd::MessageDialog::new()
-            .set_title("RustTalk")
+            .set_title("RustTalk Experimental")
             .set_level(rfd::MessageLevel::Error)
             .set_description(&message)
             .show()
@@ -205,7 +205,10 @@ fn run(
     android: Option<Android>,
 ) -> Result<()> {
     let (config, service) = match env::var_os("RUSTTALK_PROFILE") {
-        None => (settings_folder(android.as_ref())?, "RustTalk".to_owned()),
+        None => (
+            settings_folder(android.as_ref())?,
+            "RustTalk Experimental".to_owned(),
+        ),
         Some(profile) => {
             let [letter @ b'a'..=b'z'] = profile.as_encoded_bytes() else {
                 bail!("RUSTTALK_PROFILE must be one lowercase letter (a-z)");
@@ -288,7 +291,7 @@ fn run(
     #[cfg(target_os = "android")]
     android::run(options, creator).context("run window")?;
     #[cfg(not(target_os = "android"))]
-    eframe::run_native("RustTalk", options, creator)
+    eframe::run_native("RustTalk Experimental", options, creator)
         .map_err(|error| anyhow!("run window: {error}"))?;
     window_started.set(true);
     update::restart_if_requested()
@@ -360,7 +363,7 @@ fn settings_folder(_: Option<&Android>) -> Result<PathBuf> {
     Ok(choose_native_strategy()
         .context("find settings folder")?
         .config_dir()
-        .join("RustTalk"))
+        .join("RustTalk Experimental"))
 }
 
 /// iOS: Application Support in the app's sandbox, never shown to the person.
@@ -370,7 +373,7 @@ fn settings_folder(_: Option<&Android>) -> Result<PathBuf> {
     Ok(choose_native_strategy()
         .context("find settings folder")?
         .data_dir()
-        .join("RustTalk"))
+        .join("RustTalk Experimental"))
 }
 
 /// iOS backs up Application Support to iCloud and computers; the key file must not go

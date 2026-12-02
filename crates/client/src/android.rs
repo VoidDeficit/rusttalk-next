@@ -778,7 +778,7 @@ mod activity {
         let event_loop = EventLoop::<UserEvent>::with_user_event()
             .with_android_app(app.clone())
             .build()?;
-        let eframe = eframe::create_native("RustTalk", options, creator, &event_loop);
+        let eframe = eframe::create_native("RustTalk Experimental", options, creator, &event_loop);
         event_loop.run_app(&mut UntilDestroyed { eframe, app })?;
         Ok(())
     }

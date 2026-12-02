@@ -343,7 +343,7 @@ mod system {
                         &[JValue::Object(&service)],
                     )?
                     .l()?;
-                let label = env.new_string("RustTalk")?;
+                let label = env.new_string("RustTalk Experimental")?;
                 let text = env.new_string(&*text)?;
                 let clip = env
                     .call_static_method(

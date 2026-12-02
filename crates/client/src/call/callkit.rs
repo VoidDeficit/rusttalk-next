@@ -166,7 +166,7 @@ pub fn want(home: &Home) -> Option<Want> {
             Some((name, _)) => format!("{name} / {}", server.name()),
             None => server.name().to_owned(),
         },
-        None => "RustTalk".to_owned(),
+        None => "RustTalk Experimental".to_owned(),
     };
     let audio = &home.voice.audio;
     Some(Want {

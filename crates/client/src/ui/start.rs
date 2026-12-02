@@ -149,7 +149,7 @@ pub fn logo(ui: &mut Ui, size: f32) -> Response {
             texture
         }
     };
-    ui.add(Image::new((texture.id(), Vec2::splat(size))).alt_text("RustTalk"))
+    ui.add(Image::new((texture.id(), Vec2::splat(size))).alt_text("RustTalk Experimental"))
 }
 
 fn logo_image() -> ColorImage {
