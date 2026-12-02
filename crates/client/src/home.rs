@@ -1725,7 +1725,9 @@ impl Home {
                 let Some(index) = self.index(&server) else {
                     return;
                 };
-                if !older {
+                // Only a loaded page: one live message comes after `Arrived`, which
+                // already counted it as it should.
+                if !older && page.is_some() {
                     self.count_newest_page(index, channel, &items);
                 }
                 if let Some(peer) = self.dm_peer(index, &channel) {

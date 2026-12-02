@@ -547,6 +547,7 @@ impl State {
     }
 
     pub fn deleted(&mut self, ctx: &Ctx, url: &Url, channel: Id, id: Id) {
+        self.deleted_meanwhile.insert(id);
         self.store().history().delete(channel, id);
         if let Some(ids) = self.waiting.get_mut(&channel) {
             ids.remove(&id);

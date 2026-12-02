@@ -36,7 +36,7 @@ fn a_late_unread_check_neither_unmarks_new_messages_nor_marks_shown_ones() {
         channel: PROJECTS,
         items: vec![text(20, ANN, shown)],
         older: false,
-        page: None,
+        page: Some((true, None)),
     };
     home.apply(&ctx, page, 1.0);
     home.notify.mark_read(&address, &PROJECTS);
@@ -79,7 +79,7 @@ fn a_channel_opened_during_the_unread_check_stays_read() {
         channel: PROJECTS,
         items: vec![text(20, ANN, shown - 5), text(22, ANN, shown)],
         older: false,
-        page: None,
+        page: Some((true, None)),
     };
     home.apply(&ctx, page, 1.0);
     home.notify.mark_read(&address, &PROJECTS);
@@ -89,5 +89,34 @@ fn a_channel_opened_during_the_unread_check_stays_read() {
         Update::Latest(address.clone(), vec![(PROJECTS, shown, [22; 32], false)]),
         1.0,
     );
+    assert!(!home.notify.unread(&address, &PROJECTS));
+}
+
+#[test]
+fn a_live_edit_or_vote_does_not_mark_a_channel_unread() {
+    let (mut h, _sent) = files_harness(true);
+    let ctx = h.ctx.clone();
+    let home = h.state_mut().as_mut().unwrap();
+    let address = home.servers[0].address.clone();
+    let at = crate::notify::unix_now() + 100;
+    let mut edit = text(23, ANN, at);
+    edit.edit_of = Some([20; 32]);
+    let mut vote = text(24, ANN, at + 1);
+    vote.body = Body::PollPart(rusttalk_core::messages::PollPart::Vote {
+        poll: [20; 32],
+        sent: 1,
+        choices: vec![0],
+    });
+    for msg in [edit, vote] {
+        // A live message comes alone, not as a page.
+        let live = Update::Messages {
+            server: address.clone(),
+            channel: PROJECTS,
+            items: vec![msg],
+            older: false,
+            page: None,
+        };
+        home.apply(&ctx, live, 1.0);
+    }
     assert!(!home.notify.unread(&address, &PROJECTS));
 }

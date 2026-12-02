@@ -920,6 +920,8 @@ struct State {
     rooms: HashMap<Id, VoiceRoster>,
     /// Voice channels whose roster changed since the warm-up asked for every roster.
     rooms_touched: HashSet<Id>,
+    /// Messages deleted since the warm-up asked for each channel's newest.
+    deleted_meanwhile: HashSet<Id>,
     /// The API session was replaced while serving (voice recovery): warm-up still running
     /// belongs to the old one.
     session_replaced: bool,
@@ -2573,6 +2575,7 @@ fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<W
                 .map(|channel| (channel.id, None))
                 .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
                 .collect();
+            state.deleted_meanwhile.clear();
             tasks.spawn(async move {
                 let files = &files;
                 Warmed::Latest(
@@ -2639,8 +2642,9 @@ async fn warmed(
                     // shortcut: opening, and reading back past what isn't shown, still
                     // runs here, as it needs the keys.
                     Some(peer) => {
+                        let gone = &state.deleted_meanwhile;
                         if let Some((at, id, mine)) =
-                            newest_shown(client, &channel, peer, records).await
+                            newest_shown(client, &channel, peer, records, gone).await
                         {
                             found.push((channel, at, id, mine));
                         }
@@ -2730,29 +2734,32 @@ async fn newest_shown(
     channel: &Id,
     peer: Id,
     records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let me = *client.identity.certificate.person_id();
     let mut history = Dm {
         client,
         channel: *channel,
     };
-    newest_in(&mut history, me, peer, records).await
+    newest_in(&mut history, me, peer, records, gone).await
 }
 
 /// The newest record shown in the chat, by either of us: time, ID and whether it is
 /// mine. `records` is the newest page; older ones are read until one counts, the history
-/// starts or `LOOK_BACK` records were read.
+/// starts or `LOOK_BACK` records were read. Those in `gone` were deleted since the
+/// pages were read.
 async fn newest_in(
     history: &mut impl History,
     me: Id,
     peer: Id,
     mut records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let mut read = 0;
     loop {
         for record in &records {
             let mine = record.person == me;
-            if record.backfilled || !(mine || record.person == peer) {
+            if record.backfilled || !(mine || record.person == peer) || gone.contains(&record.id) {
                 continue;
             }
             if history.shown(record).await {
@@ -4202,7 +4209,7 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        let found = newest_in(&mut history, me, peer, first).await;
+        let found = newest_in(&mut history, me, peer, first, &HashSet::new()).await;
         assert_eq!(found, Some((all[121].at, text, true)));
         assert_eq!(history.pages, 2);
 
@@ -4213,7 +4220,10 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         // The last page was full, so one more (empty) page shows the start.
         assert_eq!(history.pages, 4);
 
@@ -4225,8 +4235,22 @@ mod protocol_tests {
             pages: 0,
         };
         let first = stranger[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         assert_eq!(history.pages, LOOK_BACK / PAGE as usize - 1);
+
+        // A message deleted since the page was read is passed over.
+        let all = records(10, |_| peer);
+        let mut history = Pokes {
+            shown: all.iter().map(|r| r.id).collect(),
+            records: all.clone(),
+            pages: 0,
+        };
+        let gone = HashSet::from([all[0].id]);
+        let found = newest_in(&mut history, me, peer, all.clone(), &gone).await;
+        assert_eq!(found, Some((all[1].at, all[1].id, false)));
     }
 
     #[tokio::test]
