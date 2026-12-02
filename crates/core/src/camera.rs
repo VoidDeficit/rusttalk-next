@@ -19,13 +19,19 @@ use livekit::webrtc::{
     video_source::{VideoResolution, native::NativeVideoSource},
 };
 use nokhwa::{
-    Buffer, Camera,
+    Buffer,
     pixel_format::RgbAFormat,
-    utils::{
-        ApiBackend, CameraFormat, CameraIndex, CameraInfo, FrameFormat, RequestedFormat,
-        RequestedFormatType,
-    },
+    utils::{ApiBackend, CameraFormat, CameraIndex, CameraInfo, FrameFormat},
 };
+#[cfg(not(target_os = "linux"))]
+use nokhwa::{
+    Camera,
+    utils::{RequestedFormat, RequestedFormatType},
+};
+
+#[cfg(target_os = "linux")]
+#[path = "camera/linux.rs"]
+mod linux;
 
 /// Resolution choices offered to people. The camera's closest mode is used.
 pub const HEIGHTS: [u32; 3] = [480, 720, 1080];
@@ -112,25 +118,151 @@ pub fn list_cameras() -> Result<Vec<CameraDevice>> {
     })
     .join()
     .map_err(|_| anyhow!("camera listing panicked"))??;
-    Ok(group(found, |info| node_id(info.index(), &info.misc())))
+    Ok(group(found, node_id))
 }
 
 /// The physical device behind a node. Windows and macOS give each device a unique ID;
 /// V4L2 gives none, so Linux uses the sysfs device the node belongs to, which a webcam's
-/// video and metadata nodes share.
-fn node_id(index: &CameraIndex, misc: &str) -> String {
+/// video and metadata nodes share (`sysfs_id`). Without one (a virtual camera), its
+/// place and name, so at least a camera of another name never passes for it.
+fn node_id(info: &CameraInfo) -> String {
     #[cfg(target_os = "linux")]
-    if let Ok(n) = index.as_index()
+    if let Ok(n) = info.index().as_index()
         && let Ok(path) = std::fs::canonicalize(format!("/sys/class/video4linux/video{n}/device"))
     {
-        return path.to_string_lossy().into_owned();
+        return sysfs_id(&path);
     }
     #[cfg(not(target_os = "linux"))]
-    if !misc.is_empty() {
-        return misc.to_owned();
+    if !info.misc().is_empty() {
+        return info.misc();
     }
-    let _ = misc;
-    index.to_string()
+    format!("{} {}", info.index(), info.human_name())
+}
+
+/// A device's sysfs interface `path` is its place on the bus, which another device
+/// plugged into the same port takes over. So the USB device's vendor, product and,
+/// where it has one, serial number go with it: a different model, or the same model
+/// with another serial, is never taken for this one.
+#[cfg(any(target_os = "linux", test))]
+fn sysfs_id(path: &std::path::Path) -> String {
+    let mut id = path.to_string_lossy().into_owned();
+    let usb = path.parent();
+    for file in ["idVendor", "idProduct", "serial"] {
+        let value = usb.and_then(|usb| std::fs::read_to_string(usb.join(file)).ok());
+        if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            id.push('#');
+            id.push_str(value);
+        }
+    }
+    id
+}
+
+/// How long one wait for a frame lasts before checking whether to stop.
+#[cfg(target_os = "linux")]
+const FRAME_WAIT: Duration = Duration::from_millis(250);
+
+/// An opened camera node. On Linux it is a V4L2 stream whose read has a timeout;
+/// elsewhere nokhwa's blocking read, with the device hold released on Stop so a
+/// stuck read can be abandoned.
+enum Node {
+    #[cfg(target_os = "linux")]
+    V4l2(linux::LinuxCamera),
+    #[cfg(not(target_os = "linux"))]
+    Nokhwa(Camera),
+}
+
+impl Node {
+    fn open(index: CameraIndex) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        return Ok(Self::V4l2(linux::LinuxCamera::new(&index)?));
+        #[cfg(not(target_os = "linux"))]
+        return Ok(Self::Nokhwa(Camera::new(
+            index,
+            RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST),
+        )?));
+    }
+
+    fn info(&self) -> &CameraInfo {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.info(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => camera.info(),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn formats(&mut self) -> Result<Vec<CameraFormat>> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.formats(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => Ok(camera.compatible_camera_formats()?),
+        }
+    }
+
+    fn format(&self) -> CameraFormat {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.format(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => camera.camera_format(),
+        }
+    }
+
+    fn set_format(&mut self, format: CameraFormat) -> Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.set_format(format),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => {
+                camera.set_camera_requset(RequestedFormat::with_formats(
+                    RequestedFormatType::Exact(format),
+                    &[format.format()],
+                ))?;
+                Ok(())
+            }
+        }
+    }
+
+    fn open_stream(&mut self) -> Result<()> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.open_stream(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => Ok(camera.open_stream()?),
+        }
+    }
+
+    /// The next frame, or `None` once stopped. On Linux a read that times out
+    /// returns here so the stop flag is checked even when no frame arrives.
+    fn frame(&mut self, stopped: &AtomicBool) -> Result<Option<Buffer>> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.frame(stopped),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => {
+                if stopped.load(Ordering::Relaxed) {
+                    Ok(None)
+                } else {
+                    Ok(Some(camera.frame()?))
+                }
+            }
+        }
+    }
+
+    fn stop_stream(&mut self) {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::V4l2(camera) => camera.stop_stream(),
+            #[cfg(not(target_os = "linux"))]
+            Self::Nokhwa(camera) => {
+                if let Err(error) = camera.stop_stream() {
+                    tracing::warn!(%error, "could not stop camera");
+                }
+            }
+        }
+    }
 }
 
 fn group(mut found: Vec<CameraInfo>, id_of: impl Fn(&CameraInfo) -> String) -> Vec<CameraDevice> {
@@ -152,6 +284,16 @@ fn group(mut found: Vec<CameraInfo>, id_of: impl Fn(&CameraInfo) -> String) -> V
                 id,
                 indexes: vec![index],
             }),
+        }
+    }
+    // Two identical cards would look the same in a list, and a pick saved by name
+    // would open the first: number the others.
+    let mut seen: Vec<String> = Vec::new();
+    for camera in &mut cameras {
+        let same = seen.iter().filter(|name| **name == camera.name).count();
+        seen.push(camera.name.clone());
+        if same > 0 {
+            camera.name = format!("{} ({})", camera.name, same + 1);
         }
     }
     cameras
@@ -199,6 +341,45 @@ impl Drop for Hold {
     }
 }
 
+/// The worker's hold, released by the stop side too. A read that never returns
+/// (nokhwa on Windows and macOS) then cannot keep the next open waiting for it.
+#[derive(Default)]
+struct HoldSlot {
+    hold: Mutex<Option<Hold>>,
+    released: AtomicBool,
+}
+
+impl HoldSlot {
+    fn put(&self, hold: Hold) {
+        let mut slot = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.released.load(Ordering::Relaxed) {
+            return;
+        }
+        *slot = Some(hold);
+    }
+
+    fn release(&self) {
+        self.released.store(true, Ordering::Relaxed);
+        let mut slot = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.take();
+    }
+}
+
+impl Drop for HoldSlot {
+    fn drop(&mut self) {
+        self.hold.get_mut().expect("hold lock").take();
+    }
+}
+
+/// Releases the device hold when the capture worker ends, however it ends.
+struct ReleaseHold<'a>(&'a HoldSlot);
+
+impl Drop for ReleaseHold<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 impl CameraDevice {
     /// Open in this app and not being stopped, such as the camera on in the call.
     pub fn in_use(&self) -> bool {
@@ -214,22 +395,19 @@ fn open_node(
     device: &str,
     index: CameraIndex,
     wanted: CameraOptions,
-) -> Result<(Camera, Vec<CameraFormat>)> {
+) -> Result<(Node, Vec<CameraFormat>)> {
     #[cfg(target_os = "macos")]
     let formats =
         settable(nokhwa_bindings_macos::AVCaptureDevice::new(&index)?.supported_formats()?);
-    let mut camera = Camera::new(index, RequestedFormat::new::<RgbAFormat>(FIRST_REQUEST))?;
+    let mut camera = Node::open(index)?;
     ensure!(
-        node_id(camera.index(), &camera.info().misc()) == device,
+        node_id(camera.info()) == device,
         "another device took this one's place"
     );
     #[cfg(not(target_os = "macos"))]
-    let formats = camera.compatible_camera_formats()?;
+    let formats = camera.formats()?;
     let format = pick(&formats, wanted).context("device offers no usable mode")?;
-    camera.set_camera_requset(RequestedFormat::with_formats(
-        RequestedFormatType::Exact(format),
-        &[format.format()],
-    ))?;
+    camera.set_format(format)?;
     camera.open_stream()?;
     Ok((camera, formats))
 }
@@ -242,7 +420,7 @@ fn open_node(
 // with direct AVFoundation calls if a camera still misbehaves.
 #[cfg(target_os = "macos")]
 const FIRST_REQUEST: RequestedFormatType = RequestedFormatType::AbsoluteHighestFrameRate;
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), not(target_os = "linux")))]
 const FIRST_REQUEST: RequestedFormatType = RequestedFormatType::None;
 
 /// The fastest rate of each size and pixel format: the top of its range, which is the only
@@ -308,6 +486,7 @@ pub struct CameraCapture {
     pub heights: Vec<u32>,
     preview: Arc<Mutex<Option<RgbaImage>>>,
     stop: Arc<AtomicBool>,
+    hold: Arc<HoldSlot>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -316,10 +495,12 @@ impl CameraCapture {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Stop capture without waiting. The handle finishes once the device is released;
-    /// join it before opening the camera again.
+    /// Stop capture without waiting. The device hold is released now, so a stuck
+    /// read on Windows or macOS cannot keep the next open waiting for it. On Linux
+    /// the worker also ends within one frame timeout.
     pub fn stop(mut self) -> JoinHandle<()> {
         self.stop.store(true, Ordering::Relaxed);
+        self.hold.release();
         self.thread.take().expect("capture thread")
     }
 
@@ -333,6 +514,7 @@ impl Drop for CameraCapture {
     fn drop(&mut self) {
         // The thread exits after its current frame; joining would block the caller.
         self.stop.store(true, Ordering::Relaxed);
+        self.hold.release();
     }
 }
 
@@ -351,26 +533,36 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
     let stopped = stop.clone();
     let preview = Arc::new(Mutex::new(None));
     let latest = preview.clone();
+    let hold = Arc::new(HoldSlot::default());
+    let slot = hold.clone();
     let thread = std::thread::Builder::new()
         .name("camera".into())
         .spawn(move || {
             init_com();
-            let _hold = match Hold::take(&device.id, &stopped) {
+            let held = match Hold::take(&device.id, &stopped) {
                 Ok(hold) => hold,
                 Err(error) => {
                     let _ = ready.send(Err(error));
                     return;
                 }
             };
-            let open = |index: CameraIndex| -> Result<(Camera, I420Buffer, Opened)> {
+            slot.put(held);
+            let _release = ReleaseHold(&slot);
+            if stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            let open = |index: CameraIndex| -> Result<(Node, I420Buffer, Opened)> {
                 let (mut camera, formats) = open_node(&device.id, index, options)?;
-                let (first, rgba) = to_i420(&camera.frame()?)?;
+                let Some(first) = camera.frame(&stopped)? else {
+                    anyhow::bail!("stopped before the first camera frame");
+                };
+                let (first, rgba) = to_i420(&first)?;
                 *latest.lock().expect("preview lock") = Some(rgba);
                 let size = VideoResolution {
                     width: first.width(),
                     height: first.height(),
                 };
-                let format = camera.camera_format();
+                let format = camera.format();
                 let heights = HEIGHTS
                     .into_iter()
                     .filter(|h| formats.iter().any(|f| f.resolution().height_y == *h))
@@ -406,12 +598,21 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
             };
             source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, first));
             let mut failures = 0;
-            while !stopped.load(Ordering::Relaxed) {
-                match camera
-                    .frame()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|f| to_i420(&f))
-                {
+            loop {
+                let frame = match camera.frame(&stopped) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(error) if failures < 30 => {
+                        failures += 1;
+                        tracing::debug!(%error, "skipped camera frame");
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "camera capture ended");
+                        break;
+                    }
+                };
+                match to_i420(&frame) {
                     Ok((frame, rgba)) => {
                         failures = 0;
                         source
@@ -431,9 +632,7 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
                     }
                 }
             }
-            if let Err(error) = camera.stop_stream() {
-                tracing::warn!(%error, "could not stop camera");
-            }
+            camera.stop_stream();
         })?;
     let (size, mode, heights) = match opened.recv_timeout(Duration::from_secs(8)) {
         Ok(opened) => opened?,
@@ -442,6 +641,7 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
         }
         Err(mpsc::RecvTimeoutError::Timeout) => {
             stop.store(true, Ordering::Relaxed);
+            hold.release();
             anyhow::bail!("timed out waiting for the first camera frame")
         }
     };
@@ -453,6 +653,7 @@ pub fn start(device: CameraDevice, options: CameraOptions) -> Result<CameraCaptu
         heights,
         preview,
         stop,
+        hold,
         thread: Some(thread),
     })
 }
@@ -471,12 +672,14 @@ impl CameraDevice {
 /// A camera or capture card shared as a screen: its thread, stopped when dropped.
 pub(crate) struct DeviceShare {
     stop: Arc<AtomicBool>,
+    hold: Arc<HoldSlot>,
     thread: JoinHandle<()>,
     last_frame: Arc<Mutex<Instant>>,
 }
 
-/// A device that sends no frame for this long ends its share: a read can't time out,
-/// so a capture card that lost its signal would otherwise look live forever.
+/// A device that sends no frame for this long ends its share: on Windows and macOS
+/// a read can't time out, so a capture card that lost its signal would otherwise
+/// look live forever.
 const STALL: Duration = Duration::from_secs(10);
 
 impl DeviceShare {
@@ -491,9 +694,10 @@ impl DeviceShare {
 
 impl Drop for DeviceShare {
     fn drop(&mut self) {
-        // The thread closes the device once its current read returns; opening the
-        // device again waits for that.
+        // Release the hold now; on Windows and macOS the worker may stay in its read
+        // until that device returns, but it no longer keeps the next open waiting.
         self.stop.store(true, Ordering::Relaxed);
+        self.hold.release();
     }
 }
 
@@ -518,18 +722,25 @@ pub(crate) fn share_as_screen(
     let stopped = stop.clone();
     let last_frame = Arc::new(Mutex::new(Instant::now()));
     let latest = last_frame.clone();
+    let hold = Arc::new(HoldSlot::default());
+    let slot = hold.clone();
     let name = device.name.clone();
     let thread = std::thread::Builder::new()
         .name("device share".into())
         .spawn(move || {
             init_com();
-            let _hold = match Hold::take(&device.id, &stopped) {
+            let held = match Hold::take(&device.id, &stopped) {
                 Ok(hold) => hold,
                 Err(error) => {
                     tracing::warn!(error = %format_args!("{error:#}"), "could not open the device to share");
                     return;
                 }
             };
+            slot.put(held);
+            let _release = ReleaseHold(&slot);
+            if stopped.load(Ordering::Relaxed) {
+                return;
+            }
             let mut camera = None;
             let mut last = None;
             for index in device.indexes {
@@ -550,12 +761,24 @@ pub(crate) fn share_as_screen(
                 return;
             };
             let mut failures = 0;
-            while !stopped.load(Ordering::Relaxed) && !output.is_closed() {
-                match camera
-                    .frame()
-                    .map_err(anyhow::Error::from)
-                    .and_then(|f| to_rgba(&f))
-                {
+            loop {
+                if output.is_closed() {
+                    break;
+                }
+                let frame = match camera.frame(&stopped) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(error) if failures < 30 => {
+                        failures += 1;
+                        tracing::debug!(%error, "skipped device frame");
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "device share ended");
+                        break;
+                    }
+                };
+                match to_rgba(&frame) {
                     Ok(rgba) => {
                         failures = 0;
                         if let Ok(mut last) = latest.lock() {
@@ -578,15 +801,14 @@ pub(crate) fn share_as_screen(
                     }
                 }
             }
-            if let Err(error) = camera.stop_stream() {
-                tracing::warn!(%error, "could not stop the shared device");
-            }
+            camera.stop_stream();
         })?;
     Ok((
         name,
         frames,
         DeviceShare {
             stop,
+            hold,
             thread,
             last_frame,
         },
@@ -626,9 +848,37 @@ mod tests {
             [
                 ("Cam", vec![index(0), index(3)]),
                 ("Other", vec![index(2)]),
-                ("Cam", vec![index(5)])
+                ("Cam (2)", vec![index(5)])
             ]
         );
+    }
+
+    /// Two cameras swapped on one USB port share a sysfs place; their serial numbers,
+    /// or a different model, still tell them apart.
+    #[test]
+    fn a_camera_on_the_same_port_is_told_apart() {
+        let root = std::env::temp_dir().join(format!("rusttalk-sysfs-{}", std::process::id()));
+        let usb = root.join("1-2");
+        let interface = usb.join("1-2:1.0");
+        std::fs::create_dir_all(&interface).unwrap();
+        let plug = |vendor: &str, product: &str, serial: Option<&str>| {
+            std::fs::write(usb.join("idVendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(usb.join("idProduct"), format!("{product}\n")).unwrap();
+            match serial {
+                Some(serial) => std::fs::write(usb.join("serial"), serial).unwrap(),
+                None => drop(std::fs::remove_file(usb.join("serial"))),
+            }
+            sysfs_id(&interface)
+        };
+        let first = plug("046d", "085e", Some("A1"));
+        assert_eq!(
+            first,
+            plug("046d", "085e", Some("A1")),
+            "the same camera again"
+        );
+        assert_ne!(first, plug("046d", "085e", Some("B2")), "another serial");
+        assert_ne!(first, plug("1e4e", "0110", None), "another model");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -652,6 +902,36 @@ mod tests {
         assert!(device.in_use());
         drop(second);
         assert!(!device.in_use());
+    }
+
+    /// A worker stuck in a read that never returns still lets go on Stop: its hold
+    /// lives in the shared slot the stop side can release.
+    #[test]
+    fn a_stalled_worker_lets_go_on_stop() {
+        let id = "stalled test device";
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let slot = Arc::new(HoldSlot::default());
+        let worker_slot = slot.clone();
+        let (blocked, is_blocked) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let hold = Hold::take(id, &stopped).unwrap();
+            worker_slot.put(hold);
+            blocked.send(()).unwrap();
+            // Stands in for a frame read that never returns.
+            let _ = resumed.recv();
+        });
+        is_blocked.recv().unwrap();
+        assert!(CameraDevice::named(id).in_use());
+        stop.store(true, Ordering::Relaxed);
+        slot.release();
+        let started = Instant::now();
+        let again = Hold::take(id, &Arc::default());
+        assert!(again.is_ok(), "the stalled worker let go");
+        assert!(started.elapsed() < Duration::from_millis(500));
+        resume.send(()).unwrap();
+        worker.join().unwrap();
     }
 
     #[test]
