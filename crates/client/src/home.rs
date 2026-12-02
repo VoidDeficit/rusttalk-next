@@ -1307,7 +1307,7 @@ impl Home {
                 }
                 To::Dm(peer) => {
                     let targets: Vec<usize> = (self.shared(&peer).into_iter())
-                        .filter(|index| self.servers[*index].status == Status::Online)
+                        .filter(|index| self.servers[*index].status.takes_messages())
                         .collect();
                     let me = *self.identity.certificate.person_id();
                     let chat = &mut self.threads.entry(peer).or_default().chat;
@@ -2111,14 +2111,22 @@ impl Home {
             Update::Uploading(address, channel, what) => {
                 if let Some(index) = self.index(&address) {
                     let chat = self.chat(index, channel);
-                    chat.uploading = match (what, chat.uploading.take()) {
+                    match (what, chat.uploads.remove(&address)) {
                         // The same upload asked again after a route change: its bar
                         // waits where it was rather than dropping back.
                         (Some((file, done)), Some((shown, before))) if file == shown => {
-                            Some((file, done.max(before)))
+                            chat.uploads.insert(address, (file, done.max(before)));
                         }
-                        (what, _) => what,
-                    };
+                        (Some(what), _) => {
+                            chat.uploads.insert(address, what);
+                        }
+                        (None, _) => {}
+                    }
+                    // A DM going to several servers shows the slowest, so the bar
+                    // doesn't drop back when the fastest is done.
+                    chat.uploading = (chat.uploads.values())
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .cloned();
                 }
             }
             Update::SlowDown(address, channel, waiting) => {

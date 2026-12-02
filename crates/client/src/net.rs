@@ -1025,6 +1025,8 @@ async fn run(
     let mut retries = retry::Retries::default();
     // Until when a dropped session shows as reconnecting, keeping what is asked meanwhile.
     let mut grace = None;
+    // The session a dropped connection had, to reconnect with.
+    let mut kept: Option<Kept> = None;
     // Once an attempt fails, or the session dropped over RECONNECT_GRACE ago, stay Offline
     // until recovery.
     ctx.send(Update::Status(url.clone(), Status::Connecting));
@@ -1035,6 +1037,7 @@ async fn run(
             for command in retries.stopped(state.jobs.stop()) {
                 refuse(&ctx, &url, command);
             }
+            kept = None;
         }
         if !route_snap.status.is_active() {
             api = None;
@@ -1079,6 +1082,11 @@ async fn run(
         }
         let expected_generation = route_snap.generation;
         retries.requeue(&mut queued);
+        let reuse = (kept.as_ref())
+            .and_then(|kept| kept.usable(now()))
+            .filter(|_| api.is_some() && admission.is_none());
+        let reusing = reuse.is_some();
+        let features = (state.dm_backfill, state.max_files);
         let connecting = {
             let (ctx, server, api, admission, route_rx, verified) = (
                 &ctx,
@@ -1090,8 +1098,10 @@ async fn run(
             );
             async move {
                 let attempt = async {
-                    let (api, session, features) =
-                        session(ctx, server, api, admission.as_ref()).await?;
+                    let (api, session, features) = match reuse {
+                        Some(session) => (api.as_ref().expect("checked"), session, features),
+                        None => session(ctx, server, api, admission.as_ref()).await?,
+                    };
                     if admission.take().is_some() {
                         tracing::info!(server = %fingerprint(&server.server_id), "joined server");
                         let joined = vec![Edit::Join(api.known_server().clone())];
@@ -1157,6 +1167,7 @@ async fn run(
                 state.pins_saved = pins.unwrap_or_default();
                 match connected {
                     Ok(mut client) => {
+                        kept = None;
                         state.order_unavailable = false;
                         tracing::info!(server = %fingerprint(&server.server_id), "connected to server");
                         let mut resumed = false;
@@ -1174,6 +1185,7 @@ async fn run(
                         )
                         .await;
                         backoff.after_session(resumed);
+                        let had = client.sync_peer().1.clone();
                         if resumed {
                             grace = None;
                         }
@@ -1235,6 +1247,9 @@ async fn run(
                                 dropped = true;
                             }
                         }
+                        if dropped {
+                            kept = Some(Kept::new(had));
+                        }
                         // It was online: show it as reconnecting for a while, not offline.
                         if dropped && resumed {
                             grace = Some(tokio::time::Instant::now() + RECONNECT_GRACE);
@@ -1242,7 +1257,10 @@ async fn run(
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(error = %format_args!("{error:#}"), "opening the event stream failed")
+                        tracing::warn!(error = %format_args!("{error:#}"), "opening the event stream failed");
+                        if reusing && let Some(reused) = &mut kept {
+                            reused.failed(&error);
+                        }
                     }
                 }
             }
@@ -1314,6 +1332,48 @@ async fn run(
             api = None;
             backoff.reset();
         }
+    }
+}
+
+/// The session a dropped connection had. Reconnecting with it, rather than signing in
+/// again, keeps file transfers still running on its token working: a sign-in ends the
+/// device's earlier sessions on the server.
+struct Kept {
+    session: Session,
+    failures: u32,
+}
+
+/// Reconnects tried with a kept session before signing in again anyway.
+const KEPT_TRIES: u32 = 3;
+
+impl Kept {
+    fn new(session: Session) -> Self {
+        Self {
+            session,
+            failures: 0,
+        }
+    }
+
+    /// The session to reconnect with, while it is well before its refresh is due.
+    fn usable(&self, now: i64) -> Option<Session> {
+        (self.failures < KEPT_TRIES && self.session.expires_at - 600 > now)
+            .then(|| self.session.clone())
+    }
+
+    /// A reconnect with it failed: one the server turned away ends it at once.
+    fn failed(&mut self, error: &anyhow::Error) {
+        let refused = error.chain().any(|cause| {
+            (cause.downcast_ref::<reqwest::Error>())
+                .and_then(reqwest::Error::status)
+                .is_some_and(|status| status == StatusCode::UNAUTHORIZED)
+                // The event stream's upgrade answer, from tungstenite.
+                || cause.to_string().contains("401")
+        });
+        self.failures = if refused {
+            KEPT_TRIES
+        } else {
+            self.failures + 1
+        };
     }
 }
 
@@ -1439,12 +1499,27 @@ async fn offline<T>(
                 }
                 ctx.send(Update::Status(url.clone(), Status::Offline));
             }
-            Some(message) = state.jobs.next_offline(&mut state.image_originals), if down && state.jobs.running() => {
-                let files::Message { draft, upload, waiting, .. } = *message;
-                ctx.send(Update::Unsent(url.clone(), draft));
-                if upload.is_none() {
-                    ctx.send(Update::Failed(t!("admin.failed").into()));
-                }
+            Some(failed) = state.jobs.next_offline(&mut state.image_originals), if down && state.jobs.running() => {
+                let waiting = match failed {
+                    files::Finished::Message(message) => {
+                        let files::Message { draft, upload, waiting, .. } = *message;
+                        ctx.send(Update::Unsent(url.clone(), draft));
+                        if upload.is_none() {
+                            ctx.send(Update::Failed(t!("admin.failed").into()));
+                        }
+                        waiting
+                    }
+                    // The files after it in the share aren't shared either, as online.
+                    files::Finished::Share(stored) => {
+                        let error = match stored.file {
+                            Some(Err(error)) => error,
+                            _ => anyhow::anyhow!("the upload task stopped"),
+                        };
+                        tracing::warn!(error = %format_args!("{error:#}"), "sharing a file failed");
+                        ctx.send(Update::Failed(files::upload_problem(&error)));
+                        stored.waiting
+                    }
+                };
                 // What waited behind it goes first once connected, or is turned down.
                 let waiting: Vec<Command> = waiting.into_iter().map(Command::from).collect();
                 match queued.as_deref_mut() {
@@ -3038,9 +3113,8 @@ async fn on_command(
         Command::Save(file, path) => {
             let again = files::Download::Save(file.clone(), path.clone());
             let (ctx, blobs) = (ctx.clone(), client.file_client());
-            (state.jobs).download(again, async move {
-                files::save(&ctx, &blobs, file, path).await;
-                None
+            (state.jobs).save(again, |writing| async move {
+                files::save(&ctx, &blobs, file, path, writing).await;
             });
         }
         Command::SharedFiles(channel) => files::shared(ctx, url, client, channel).await,
@@ -3962,6 +4036,29 @@ mod protocol_tests {
         backoff.reset();
         assert_eq!(backoff.next_wait(u16::MAX), Duration::from_secs(1));
         assert_eq!(backoff.next_wait(u16::MAX), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_kept_session_is_reused_until_refused_or_tried_out() {
+        let session = |expires_at| Session {
+            token: "t".into(),
+            expires_at,
+        };
+        // Not when its refresh is due soon.
+        assert!(Kept::new(session(1_000)).usable(500).is_none());
+        let mut kept = Kept::new(session(10_000));
+        // A network failure leaves it for a few more tries.
+        let offline = anyhow::anyhow!("TCP connection failed");
+        for _ in 1..KEPT_TRIES {
+            kept.failed(&offline);
+            assert!(kept.usable(0).is_some());
+        }
+        kept.failed(&offline);
+        assert!(kept.usable(0).is_none());
+        // The server turning it away ends it at once.
+        let mut kept = Kept::new(session(10_000));
+        kept.failed(&anyhow::anyhow!("HTTP error: 401 Unauthorized"));
+        assert!(kept.usable(0).is_none());
     }
 
     #[test]

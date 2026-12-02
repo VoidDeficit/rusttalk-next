@@ -169,3 +169,46 @@ fn an_upload_asked_again_keeps_its_progress() {
     assert_eq!(shown(Some(("a.png", 0.1))), Some(("a.png".into(), 0.1)));
     assert_eq!(shown(Some(("b.png", 0.0))), Some(("b.png".into(), 0.0)));
 }
+
+/// A DM uploads once per shared server into one bar: it shows the slowest copy, so it
+/// doesn't drop back when the fastest is done.
+#[test]
+fn a_dm_upload_shows_its_slowest_copy() {
+    let (mut h, _commands) = files_harness(true);
+    let ctx = h.ctx.clone();
+    let home = h.state_mut().as_mut().unwrap();
+    let known = KnownServer {
+        address: "https://second.example.org/".parse().unwrap(),
+        server_id: [3; 32],
+        tls_fingerprint: None,
+    };
+    let (commands, _sent) = tokio::sync::mpsc::unbounded_channel();
+    home.servers.push(new_server(known, "Second", commands));
+    let copies = [([8; 32], 0), ([9; 32], 1)];
+    for (channel, index) in copies {
+        let dm = crate::server::Dm { channel, peer: ANN };
+        home.servers[index].dir.dms.push(dm);
+    }
+    let addresses: Vec<_> = (home.servers.iter()).map(|s| s.address.clone()).collect();
+    let mut shown = |index: usize, done: Option<f32>| {
+        let what = done.map(|done| ("a.png".to_string(), done));
+        let channel = copies[index].0;
+        home.apply(
+            &ctx,
+            Update::Uploading(addresses[index].clone(), channel, what),
+            0.,
+        );
+        home.threads[&ANN]
+            .chat
+            .uploading
+            .as_ref()
+            .map(|(_, done)| *done)
+    };
+    assert_eq!(shown(0, Some(0.0)), Some(0.0));
+    assert_eq!(shown(1, Some(0.0)), Some(0.0));
+    assert_eq!(shown(0, Some(1.0)), Some(0.0));
+    assert_eq!(shown(1, Some(0.3)), Some(0.3));
+    assert_eq!(shown(0, None), Some(0.3), "the fast copy is done");
+    assert_eq!(shown(1, Some(0.5)), Some(0.5));
+    assert_eq!(shown(1, None), None);
+}

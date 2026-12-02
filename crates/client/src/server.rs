@@ -1073,6 +1073,8 @@ pub struct Chat {
     pub foreign: Vec<CustomEmoji>,
     /// What is uploading now and how far (0 to 1), shown above the composer.
     pub uploading: Option<(String, f32)>,
+    /// Each server's upload here: a DM's copies upload one per shared server.
+    pub uploads: HashMap<Url, (String, f32)>,
     /// The server asked to slow down and a message here waits to go again.
     pub slow_down: bool,
     /// The channel's shared files, newest first; `None` until loaded.
