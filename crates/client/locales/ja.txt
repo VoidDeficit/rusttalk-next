@@ -2361,3 +2361,10 @@ rail.move_to_folder = フォルダーに移動
 rail.new_folder = 新しいフォルダー
 rail.remove_from_folder = フォルダーから外す
 rail.remove_folder = フォルダーを解除
+
+# crates/client/src/net/guestbook.rs, home/guestbook.rs (#786), machine translated
+guestbook.closed = このゲストブックは閉じられています。
+guestbook.failed = ゲストブックを変更できませんでした。もう一度お試しください。
+guestbook.full = このゲストブックはいっぱいです。
+guestbook.no_links = メッセージにリンクは含められません。
+guestbook.timed_out = タイムアウト中はメッセージを書けません。

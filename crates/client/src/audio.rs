@@ -189,6 +189,8 @@ pub struct Settings {
     pub local_time: crate::profile::LocalTime,
     /// My generated banner, or the default from my key (#782). Synced.
     pub banner: crate::banner::Mine,
+    /// Who may write in my guestbook on every server (#786). Synced.
+    pub guestbook_mode: rusttalk_core::guestbook::Mode,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
     /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
@@ -292,6 +294,7 @@ impl Default for Settings {
             custom_status: Default::default(),
             local_time: Default::default(),
             banner: Default::default(),
+            guestbook_mode: Default::default(),
             name_overrides: Vec::new(),
             server_order: Vec::new(),
             server_folders: Vec::new(),

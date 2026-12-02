@@ -2361,3 +2361,10 @@ rail.move_to_folder = Naar map verplaatsen
 rail.new_folder = Nieuwe map
 rail.remove_from_folder = Uit map halen
 rail.remove_folder = Map opheffen
+
+# crates/client/src/net/guestbook.rs, home/guestbook.rs (#786), machine translated
+guestbook.closed = Dit gastenboek is gesloten.
+guestbook.failed = Het gastenboek kon niet worden gewijzigd. Probeer het opnieuw.
+guestbook.full = Dit gastenboek is vol.
+guestbook.no_links = Berichten mogen geen links bevatten.
+guestbook.timed_out = Tijdens een time-out kun je geen berichten schrijven.

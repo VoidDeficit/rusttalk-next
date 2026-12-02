@@ -2361,3 +2361,10 @@ rail.move_to_folder = In Ordner verschieben
 rail.new_folder = Neuer Ordner
 rail.remove_from_folder = Aus Ordner entfernen
 rail.remove_folder = Ordner auflösen
+
+# crates/client/src/net/guestbook.rs, home/guestbook.rs (#786)
+guestbook.closed = Dieses Gästebuch ist geschlossen.
+guestbook.failed = Das Gästebuch konnte nicht geändert werden. Versuch es noch mal.
+guestbook.full = Dieses Gästebuch ist voll.
+guestbook.no_links = Einträge dürfen keine Links enthalten.
+guestbook.timed_out = Während einer Auszeit kannst du keine Einträge schreiben.

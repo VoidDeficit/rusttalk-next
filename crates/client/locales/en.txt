@@ -2365,3 +2365,10 @@ rail.move_to_folder = Move to folder
 rail.new_folder = New folder
 rail.remove_from_folder = Remove from folder
 rail.remove_folder = Remove folder
+
+# crates/client/src/net/guestbook.rs, home/guestbook.rs (#786)
+guestbook.closed = This guestbook is closed.
+guestbook.failed = Couldn't change the guestbook. Try again.
+guestbook.full = This guestbook is full.
+guestbook.no_links = Notes can't contain links.
+guestbook.timed_out = You can't write notes during a timeout.

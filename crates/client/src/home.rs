@@ -116,6 +116,7 @@ pub(crate) mod focus;
 pub(crate) mod forum;
 mod friends;
 mod gallery;
+pub(crate) mod guestbook;
 pub mod layout;
 mod markdown;
 pub mod mentions;
@@ -195,6 +196,7 @@ pub struct Home {
     custom_status: Option<custom_status::Dialog>,
     /// The open banner editor (#782).
     banner_editor: Option<banner_editor::Dialog>,
+    guestbooks: guestbook::Cache,
     /// The crop step for a picked profile picture or server icon.
     pub(crate) crop: Option<crate::crop::Crop>,
     /// My account: the default name being edited, and the bio as typed, unsaved.
@@ -522,6 +524,7 @@ impl Home {
             timeout: None,
             custom_status: None,
             banner_editor: None,
+            guestbooks: Default::default(),
             crop: None,
             name_draft: None,
             bio_draft: None,
@@ -982,6 +985,10 @@ impl Home {
             let stored = server.dir.banners;
             if let Some(banner) = settings.reported_banner(&server.address, mine.banner, stored) {
                 server.send(Command::SetBanner(banner));
+            }
+            let theirs = mine.guestbook.map(|state| state.mode);
+            if let Some(mode) = settings.reported_guestbook_mode(&server.address, theirs) {
+                server.send(Command::SetGuestbookMode(mode));
             }
         }
         self.voice.audio.set_settings(settings);
@@ -1808,6 +1815,7 @@ impl Home {
                 }
             }
             Update::Left(address) => {
+                self.guestbooks.forget(&address);
                 if let Some(index) = self.index(&address) {
                     self.leave_server(index);
                 }
@@ -2264,6 +2272,9 @@ impl Home {
                     self.voice.link.push(&stats);
                     call.stats = stats;
                 }
+            }
+            Update::Guestbook(address, owner, notes) => {
+                self.guestbook_loaded(address, owner, notes);
             }
             Update::SharedFiles(address, channel, list) => {
                 if let Some(index) = self.index(&address) {
@@ -6035,6 +6046,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 status: None,
                 local_time: None,
                 banner: None,
+                guestbook: None,
                 voice_muted: false,
                 timeout_until: None,
             })
@@ -9023,6 +9035,7 @@ mod tests {
                         status: None,
                         local_time: None,
                         banner: None,
+                        guestbook: None,
                         voice_muted: false,
                         timeout_until: None,
                     }]
@@ -9111,6 +9124,7 @@ mod tests {
                 status: None,
                 local_time: None,
                 banner: None,
+                guestbook: None,
                 voice_muted: false,
                 timeout_until: None,
             }]
@@ -9325,6 +9339,7 @@ mod tests {
             status: None,
             local_time: None,
             banner: None,
+            guestbook: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -10101,6 +10116,7 @@ mod tests {
             status: None,
             local_time: None,
             banner: None,
+            guestbook: None,
             voice_muted: false,
             timeout_until: None,
         }]
