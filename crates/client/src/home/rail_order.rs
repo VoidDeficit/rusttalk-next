@@ -36,13 +36,22 @@ impl Home {
     /// Show the rail like this here and on the other devices.
     pub(super) fn save_rail(&mut self, entries: &[Entry]) {
         let mut settings = self.voice.audio.settings();
-        let (order, folders) = rail::save(entries, &self.addresses(), &settings.server_folders);
+        let saved = (&settings.server_order[..], &settings.server_folders[..]);
+        let (order, folders) = rail::save(entries, &self.addresses(), saved);
         if settings.server_order == order && settings.server_folders == folders {
             return;
         }
         (settings.server_order, settings.server_folders) = (order, folders);
         self.voice.audio.set_settings(settings);
         self.publish_settings();
+    }
+
+    /// Whether a new folder fits, so making one never pushes out a folder this device
+    /// doesn't show.
+    pub(super) fn folder_room(&self, entries: &[Entry]) -> bool {
+        let settings = self.voice.audio.snapshot();
+        let saved = (&settings.server_order[..], &settings.server_folders[..]);
+        rail::folder_room(entries, &self.addresses(), saved)
     }
 
     /// Move a server or folder one place up or down.
@@ -265,6 +274,7 @@ pub(super) fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
             _ => None,
         })
         .collect();
+    let room = home.folder_room(&entries);
     let picked = m.submenu("🗀", t!("rail.move_to_folder"), |m| {
         let mut picked = None;
         for (id, name) in &others {
@@ -272,7 +282,7 @@ pub(super) fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
                 picked = Some(Some(id.clone()));
             }
         }
-        if m.item("+", t!("rail.new_folder")).clicked() {
+        if room && m.item("+", t!("rail.new_folder")).clicked() {
             picked = Some(None);
         }
         picked
@@ -374,6 +384,8 @@ pub(super) fn drag(ui: &Ui, home: &mut Home, rows: &[(Row, Response)]) {
     let spans: Vec<(Row, f32, f32)> = (others.iter())
         .map(|(row, rect)| (row.clone(), rect.top(), rect.bottom()))
         .collect();
+    // A merge makes a folder; its real ID is picked on release.
+    let new_id = home.folder_room(&home.rail()).then_some("");
     let pointer = ui.ctx().pointer_interact_pos();
     // Let go outside the rail, as over the chat, nothing moves.
     let inside = pointer.filter(|at| ui.clip_rect().contains(*at));
@@ -382,7 +394,7 @@ pub(super) fn drag(ui: &Ui, home: &mut Home, rows: &[(Row, Response)]) {
         let Some(at) = inside else {
             return;
         };
-        let (place, _) = rail::place_at(&spans, &item, at.y, "");
+        let (place, _) = rail::place_at(&spans, &item, at.y, new_id);
         let place = match place {
             Place::Merge(target, _) => Place::Merge(target, new_folder_id()),
             place => place,
@@ -393,7 +405,7 @@ pub(super) fn drag(ui: &Ui, home: &mut Home, rows: &[(Row, Response)]) {
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     let accent = ui::accent(ui).base;
     let stroke = Stroke::new(3.0, accent);
-    let mark = inside.map(|at| rail::place_at(&spans, &item, at.y, "").1);
+    let mark = inside.map(|at| rail::place_at(&spans, &item, at.y, new_id).1);
     match mark {
         None => {}
         Some(Mark::Line(y)) => {

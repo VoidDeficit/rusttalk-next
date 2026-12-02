@@ -104,11 +104,30 @@ pub fn layout(servers: &[&str], order: &[String], folders: &[Folder]) -> Vec<Ent
     entries
 }
 
-/// The settings for this rail: the order and the folders. A folder keeps servers this
-/// device doesn't have, so a device that hasn't synced every server yet loses none. For
-/// the same reason the `saved` folders with none of this device's servers, which it
+/// The order to save once this device shows its servers as `shown`. Servers this device
+/// doesn't know (joined on another one) keep their saved places; the slots of the known
+/// ones take `shown` in turn, and known servers not saved yet go last.
+pub fn merged(saved: &[String], shown: &[String]) -> Vec<String> {
+    let mut next = shown.iter();
+    let mut order: Vec<String> = (saved.iter().take(MAX_SAVED))
+        .filter_map(|address| match shown.contains(address) {
+            true => next.next().cloned(),
+            false => Some(address.clone()),
+        })
+        .collect();
+    order.extend(next.cloned());
+    order
+}
+
+/// The settings for this rail: the order and the folders. A device that hasn't synced
+/// every server yet loses none: their addresses keep their places in the `saved` order
+/// and in their folders, and saved folders with none of this device's servers, which it
 /// doesn't show, stay as they are.
-pub fn save(entries: &[Entry], servers: &[&str], saved: &[Folder]) -> (Vec<String>, Vec<Folder>) {
+pub fn save(
+    entries: &[Entry],
+    servers: &[&str],
+    (saved_order, saved_folders): (&[String], &[Folder]),
+) -> (Vec<String>, Vec<Folder>) {
     let (mut order, mut folders) = (Vec::new(), Vec::new());
     for entry in entries {
         match entry {
@@ -129,13 +148,18 @@ pub fn save(entries: &[Entry], servers: &[&str], saved: &[Folder]) -> (Vec<Strin
             }
         }
     }
-    let unseen = (saved.iter().take(MAX_FOLDERS)).filter(|folder| {
+    let unseen = (saved_folders.iter().take(MAX_FOLDERS)).filter(|folder| {
         let known = |address: &String| servers.contains(&address.as_str());
         !folder.servers.iter().take(MAX_SAVED).any(known)
     });
     let room = MAX_FOLDERS.saturating_sub(folders.len());
     folders.extend(unseen.take(room).cloned());
-    (order, folders)
+    (merged(saved_order, &order), folders)
+}
+
+/// Whether one more folder fits, counting the saved ones this device doesn't show.
+pub fn folder_room(entries: &[Entry], servers: &[&str], saved: (&[String], &[Folder])) -> bool {
+    save(entries, servers, saved).1.len() < MAX_FOLDERS
 }
 
 fn top(entries: &[Entry], item: &Item) -> Option<usize> {
@@ -288,8 +312,14 @@ pub fn ungroup(entries: &[Entry], id: &str) -> Vec<Entry> {
 
 /// Where the dragged item lands with the pointer at `y`, given the other rows as shown
 /// (not the dragged one, nor a dragged folder's servers) with their top and bottom.
-/// A server over the middle of another server at the top, or of a folder, goes into it.
-pub fn place_at(rows: &[(Row, f32, f32)], item: &Item, y: f32, new_id: &str) -> (Place, Mark) {
+/// A server over the middle of another server at the top, or of a folder, goes into it;
+/// onto a server only with a `new_id` (none when no more folders fit).
+pub fn place_at(
+    rows: &[(Row, f32, f32)],
+    item: &Item,
+    y: f32,
+    new_id: Option<&str>,
+) -> (Place, Mark) {
     let server = matches!(item, Item::Server(_));
     let rows: Vec<(usize, &(Row, f32, f32))> = (rows.iter().enumerate())
         .filter(|(_, (row, ..))| server || !matches!(row, Row::Member(..)))
@@ -300,10 +330,14 @@ pub fn place_at(rows: &[(Row, f32, f32)], item: &Item, y: f32, new_id: &str) -> 
             if y < top + quarter || y > bottom - quarter {
                 continue;
             }
-            match row {
-                Row::Top(target) => return (Place::Merge(*target, new_id.into()), Mark::Onto(*at)),
-                Row::Header(id) => return (Place::InFolder(id.clone(), None), Mark::Onto(*at)),
-                Row::Member(..) => {}
+            match (row, new_id) {
+                (Row::Top(target), Some(id)) => {
+                    return (Place::Merge(*target, id.into()), Mark::Onto(*at));
+                }
+                (Row::Header(id), _) => {
+                    return (Place::InFolder(id.clone(), None), Mark::Onto(*at));
+                }
+                _ => {}
             }
         }
     }
@@ -387,7 +421,7 @@ mod tests {
         let mut kept = folder("f", &[1, 4]);
         kept.servers.push("https://elsewhere/".into());
         let rail = layout(&SERVERS, &order, &[kept]);
-        let (order, folders) = save(&rail, &SERVERS, &[]);
+        let (order, folders) = save(&rail, &SERVERS, (&[], &[]));
         assert_eq!(
             order,
             [
@@ -437,7 +471,7 @@ mod tests {
         let rail = apply(&rail, &Item::Server(3), &Place::Before(None));
         let rail = apply(&rail, &Item::Server(2), &Place::Before(None));
         assert_eq!(shape(&rail), "b g[ae] f[] d c");
-        let (_, folders) = save(&rail, &SERVERS, &[folder("f", &[1, 2])]);
+        let (_, folders) = save(&rail, &SERVERS, (&[], &[folder("f", &[1, 2])]));
         assert_eq!(folders.len(), 1);
     }
 
@@ -452,12 +486,69 @@ mod tests {
         let rail = layout(&SERVERS, &[], &saved);
         assert_eq!(shape(&rail), "a f[bc] d e");
         let rail = apply(&rail, &Item::Server(4), &Place::Before(None));
-        let (_, folders) = save(&rail, &SERVERS, &saved);
+        let (_, folders) = save(&rail, &SERVERS, (&[], &saved));
         assert_eq!(folders, [saved[0].clone(), elsewhere.clone()]);
         // Removing a folder of known servers still removes it.
         let rail = ungroup(&rail, "f");
-        let (_, folders) = save(&rail, &SERVERS, &saved);
+        let (_, folders) = save(&rail, &SERVERS, (&[], &saved));
         assert_eq!(folders, [elsewhere]);
+    }
+
+    /// X sits alone in a folder between A and B. A device without X saves its rail, and
+    /// the device with X still shows that folder between them.
+    #[test]
+    fn a_folder_of_servers_this_device_lacks_keeps_its_place() {
+        let with_x = ["https://a/", "https://x/", "https://b/"];
+        let order: Vec<String> = with_x.map(String::from).into();
+        let folders = [Folder {
+            id: "f".into(),
+            servers: vec!["https://x/".into()],
+            ..Folder::default()
+        }];
+        let without_x = ["https://a/", "https://b/"];
+        let rail = layout(&without_x, &order, &folders);
+        assert_eq!(rail, [Entry::Server(0), Entry::Server(1)]);
+        let (order, folders) = save(&rail, &without_x, (&order, &folders));
+        assert_eq!(order, with_x);
+        let rail = layout(&with_x, &order, &folders);
+        assert_eq!(
+            rail,
+            [
+                Entry::Server(0),
+                Entry::Folder(folders[0].clone(), vec![1]),
+                Entry::Server(2)
+            ]
+        );
+    }
+
+    /// With one folder short of the cap shown and one more this device can't show, there
+    /// is no room for a new folder, which would push the hidden one out.
+    #[test]
+    fn at_the_cap_hidden_folders_leave_no_room_for_a_new_one() {
+        let addresses: Vec<String> = (0..MAX_FOLDERS).map(|i| format!("https://s{i}/")).collect();
+        let servers: Vec<&str> = addresses.iter().map(String::as_str).collect();
+        let one = |id: String, address: &str| Folder {
+            id,
+            servers: vec![address.into()],
+            ..Folder::default()
+        };
+        let mut folders: Vec<Folder> = (servers.iter().take(MAX_FOLDERS - 2).enumerate())
+            .map(|(i, address)| one(i.to_string(), address))
+            .collect();
+        folders.push(one("hidden".into(), "https://elsewhere/"));
+        let rail = layout(&servers, &[], &folders);
+        assert!(folder_room(&rail, &servers, (&[], &folders)));
+        let at = folders.len() - 1;
+        folders.insert(at, one("last".into(), servers[MAX_FOLDERS - 2]));
+        let rail = layout(&servers, &[], &folders);
+        assert!(!folder_room(&rail, &servers, (&[], &folders)));
+        // A drop onto a server then lands beside it instead of making a folder.
+        let rows = [(Row::Top(0), 0.0, 40.0), (Row::Top(1), 50.0, 90.0)];
+        let server = Item::Server(2);
+        assert_eq!(
+            place_at(&rows, &server, 25.0, None).0,
+            Place::Before(Some(Item::Server(1)))
+        );
     }
 
     #[test]
@@ -489,7 +580,7 @@ mod tests {
             (Row::Top(3), 200.0, 240.0),
         ];
         let server = Item::Server(4);
-        let at = |y| place_at(&rows, &server, y, "new");
+        let at = |y| place_at(&rows, &server, y, Some("new"));
         assert_eq!(
             at(-5.0),
             (Place::Before(Some(Item::Server(0))), Mark::Line(-2.0))
@@ -507,11 +598,11 @@ mod tests {
         // A folder only lands between the top places.
         let folder = Item::Folder("g".into());
         assert_eq!(
-            place_at(&rows, &folder, 30.0, "new").0,
+            place_at(&rows, &folder, 30.0, Some("new")).0,
             Place::Before(Some(Item::Folder("f".into())))
         );
         assert_eq!(
-            place_at(&rows, &folder, 120.0, "new").0,
+            place_at(&rows, &folder, 120.0, Some("new")).0,
             Place::Before(Some(Item::Server(3)))
         );
     }
