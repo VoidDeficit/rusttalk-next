@@ -52,7 +52,8 @@ const HEADER_HEIGHT: f32 = 56.0;
 const CONTENT_BOTTOM: f32 = 48.0;
 const REPOSITORY: &str = "https://github.com/rusttalkcrew/rusttalk-next";
 /// Where a phone gets a newer app: it has no in-app updater.
-pub const DOWNLOAD_PAGE: &str = "https://github.com/rusttalkcrew/rusttalk-next/releases/latest";
+pub const DOWNLOAD_PAGE: &str =
+    "https://github.com/VoidDeficit/rusttalk-next/releases/tag/experimental-clients";
 /// Phones update through their download page or app store, never in the app, and
 /// have no keyboard shortcuts to set.
 pub const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));

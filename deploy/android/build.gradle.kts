@@ -6,7 +6,7 @@ android {
     namespace = "io.github.rusttalkcrew.rusttalk"
     compileSdk = 36
     defaultConfig {
-        applicationId = "io.github.rusttalkcrew.rusttalk"
+        applicationId = "io.github.rusttalkcrew.rusttalk.experimental"
         // AAudio, which cpal plays and records through, came in Android 8.0.
         minSdk = 26
         targetSdk = 36
@@ -15,7 +15,7 @@ android {
         require(major in 0..2099 && minor in 0..999 && patch in 0..999)
         versionCode = major * 1_000_000 + minor * 1_000 + patch + 1
         versionName = version
-        manifestPlaceholders["appLabel"] = "RustTalk"
+        manifestPlaceholders["appLabel"] = "RustTalk Experimental"
     }
     // R8 strips GameTextInput logging in both release and test packages.
     buildTypes.getByName("release") {
@@ -28,7 +28,7 @@ android {
             // when it only remains in another profile, so test builds get their own.
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
-            manifestPlaceholders["appLabel"] = "RustTalk Test"
+            manifestPlaceholders["appLabel"] = "RustTalk Experimental Test"
         }
     }
     // build.sh already stripped the debug info; function names stay for panic backtraces.

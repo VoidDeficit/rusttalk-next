@@ -252,7 +252,7 @@ fn run(
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id(app_id)
-            .with_title("RustTalk")
+            .with_title("RustTalk Experimental")
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../assets/rusttalk.png"))
                     .expect("bundled app icon is a valid PNG"),

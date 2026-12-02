@@ -1,9 +1,9 @@
 [Setup]
-AppId=RustTalk
-AppName=RustTalk
+AppId=RustTalkExperimental
+AppName=RustTalk Experimental
 AppVersion={#Version}
-DefaultDirName={localappdata}\Programs\RustTalk
-DefaultGroupName=RustTalk
+DefaultDirName={localappdata}\Programs\RustTalk Experimental
+DefaultGroupName=RustTalk Experimental
 DisableProgramGroupPage=yes
 OutputBaseFilename=rusttalk-{#Version}-windows-{#Arch}
 #if Arch == "aarch64"
@@ -16,7 +16,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 CloseApplications=force
 RestartApplications=no
-SetupMutex=RustTalkSetup
+SetupMutex=RustTalkExperimentalSetup
 SetupIconFile=..\..\crates\client\assets\rusttalk.ico
 UninstallDisplayIcon={app}\rusttalk-client.exe
 
@@ -27,10 +27,10 @@ Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignor
 Source: "..\..\NOTICE"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\RustTalk"; Filename: "{app}\rusttalk-client.exe"
+Name: "{group}\RustTalk Experimental"; Filename: "{app}\rusttalk-client.exe"
 
 [Registry]
-Root: HKCU; Subkey: "Software\RustTalk\Installer"; ValueType: string; ValueName: "Version"; ValueData: "{#Version}.0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\RustTalkExperimental\Installer"; ValueType: string; ValueName: "Version"; ValueData: "{#Version}.0"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\rusttalk-client.exe"; Flags: nowait; Check: IsUpdate
@@ -47,8 +47,8 @@ var
   OldVersion, NewVersion: Int64;
 begin
   Result := '';
-  if RegQueryStringValue(HKCU, 'Software\RustTalk\Installer', 'Version', Installed) then
+  if RegQueryStringValue(HKCU, 'Software\RustTalkExperimental\Installer', 'Version', Installed) then
     if StrToVersion(Installed, OldVersion) and StrToVersion('{#Version}.0', NewVersion) then
       if ComparePackedVersion(NewVersion, OldVersion) < 0 then
-        Result := 'A newer version of RustTalk is already installed.';
+        Result := 'A newer version of RustTalk Experimental is already installed.';
 end;
