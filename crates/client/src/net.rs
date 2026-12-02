@@ -1167,7 +1167,8 @@ async fn run(
                 state.pins_saved = pins.unwrap_or_default();
                 match connected {
                     Ok(mut client) => {
-                        kept = None;
+                        // What the session is kept as depends on how it ends.
+                        let previous = kept.take();
                         state.order_unavailable = false;
                         tracing::info!(server = %fingerprint(&server.server_id), "connected to server");
                         let mut resumed = false;
@@ -1185,7 +1186,7 @@ async fn run(
                         )
                         .await;
                         backoff.after_session(resumed);
-                        let had = client.sync_peer().1.clone();
+                        let had = Kept::after(previous, client.sync_peer().1, &end, resumed);
                         if resumed {
                             grace = None;
                         }
@@ -1248,7 +1249,7 @@ async fn run(
                             }
                         }
                         if dropped {
-                            kept = Some(Kept::new(had));
+                            kept = had;
                         }
                         // It was online: show it as reconnecting for a while, not offline.
                         if dropped && resumed {
@@ -1347,17 +1348,29 @@ struct Kept {
 const KEPT_TRIES: u32 = 3;
 
 impl Kept {
-    fn new(session: Session) -> Self {
-        Self {
-            session,
-            failures: 0,
-        }
-    }
-
     /// The session to reconnect with, while it is well before its refresh is due.
     fn usable(&self, now: i64) -> Option<Session> {
         (self.failures < KEPT_TRIES && self.session.expires_at - 600 > now)
             .then(|| self.session.clone())
+    }
+
+    /// What to keep after a session that ended with `end`. One the server ended is
+    /// dead. One whose state never loaded counts as a failed try, so a session that keeps
+    /// failing that way is given up.
+    fn after(previous: Option<Kept>, session: &Session, end: &End, resumed: bool) -> Option<Kept> {
+        if let End::Closed(Some(reason)) = end
+            && matches!(reason.as_str(), "session_replaced" | "token_expired")
+        {
+            return None;
+        }
+        let failures = match resumed {
+            true => 0,
+            false => previous.map_or(0, |kept| kept.failures) + 1,
+        };
+        Some(Kept {
+            session: session.clone(),
+            failures,
+        })
     }
 
     /// A reconnect with it failed: one the server turned away ends it at once.
@@ -1366,8 +1379,7 @@ impl Kept {
             (cause.downcast_ref::<reqwest::Error>())
                 .and_then(reqwest::Error::status)
                 .is_some_and(|status| status == StatusCode::UNAUTHORIZED)
-                // The event stream's upgrade answer, from tungstenite.
-                || cause.to_string().contains("401")
+                || rusttalk_core::pinned_tls::is_unauthorized(cause)
         });
         self.failures = if refused {
             KEPT_TRIES
@@ -1516,6 +1528,7 @@ async fn offline<T>(
                             _ => anyhow::anyhow!("the upload task stopped"),
                         };
                         tracing::warn!(error = %format_args!("{error:#}"), "sharing a file failed");
+                        ctx.send(Update::Uploading(url.clone(), stored.channel, None));
                         ctx.send(Update::Failed(files::upload_problem(&error)));
                         stored.waiting
                     }
@@ -3835,7 +3848,8 @@ mod grace_tests {
     use super::*;
 
     /// A connect that ends after the grace period: what waited for it is turned down
-    /// once, the server shows as offline, and the connection still goes on.
+    /// once, the server shows as offline, and the connection still goes on. A share
+    /// that failed meanwhile clears its bar.
     #[test]
     fn a_connect_outlasting_the_grace_period_turns_down_what_waited() -> Result<()> {
         let data = tempfile::tempdir()?;
@@ -3851,6 +3865,10 @@ mod grace_tests {
         let (ctx, url): (_, Url) = (net.ctx.clone(), "https://example.test/".parse()?);
         let (queued, grace, connected) = net.runtime.as_ref().context("runtime")?.block_on(async {
             let mut state = State::default();
+            // A shared file whose upload fails while away.
+            let start = (PathBuf::from("a"), VecDeque::new());
+            let failing = async { Err(anyhow::anyhow!("stalled")) };
+            state.jobs.store([7; 32], start, VecDeque::new(), failing);
             let (_asking, mut commands) = tokio::sync::mpsc::unbounded_channel();
             let (_removing, mut removals) = tokio::sync::watch::channel(());
             let card = Command::LinkCard(rusttalk_core::client::BlobRef::for_tests([1; 32]));
@@ -3871,10 +3889,14 @@ mod grace_tests {
             (queued.len(), grace, connected.is_some())
         });
         assert_eq!((queued, grace, connected), (0, None, true));
-        let offline = (net.updates.try_iter())
+        let updates: Vec<_> = net.updates.try_iter().collect();
+        let offline = (updates.iter())
             .filter(|update| matches!(update, Update::Status(_, Status::Offline)))
             .count();
         assert_eq!(offline, 1);
+        let cleared =
+            (updates.iter()).any(|update| matches!(update, Update::Uploading(_, [7, ..], None)));
+        assert!(cleared, "the failed share shows no more");
         Ok(())
     }
 }
@@ -4045,8 +4067,18 @@ mod protocol_tests {
             expires_at,
         };
         // Not when its refresh is due soon.
-        assert!(Kept::new(session(1_000)).usable(500).is_none());
-        let mut kept = Kept::new(session(10_000));
+        assert!(
+            Kept {
+                session: session(1_000),
+                failures: 0,
+            }
+            .usable(500)
+            .is_none()
+        );
+        let mut kept = Kept {
+            session: session(10_000),
+            failures: 0,
+        };
         // A network failure leaves it for a few more tries.
         let offline = anyhow::anyhow!("TCP connection failed");
         for _ in 1..KEPT_TRIES {
@@ -4055,10 +4087,20 @@ mod protocol_tests {
         }
         kept.failed(&offline);
         assert!(kept.usable(0).is_none());
-        // The server turning it away ends it at once.
-        let mut kept = Kept::new(session(10_000));
-        kept.failed(&anyhow::anyhow!("HTTP error: 401 Unauthorized"));
-        assert!(kept.usable(0).is_none());
+        // A session whose state keeps failing to load is given up too.
+        let mut kept = None;
+        for _ in 0..KEPT_TRIES {
+            assert!(kept.as_ref().is_none_or(|k: &Kept| k.usable(0).is_some()));
+            kept = Kept::after(kept, &session(10_000), &End::Error, false);
+        }
+        assert!(kept.is_some_and(|k| k.usable(0).is_none()));
+        // One that loaded starts its tries over; one the server ended isn't kept.
+        let kept = Kept::after(None, &session(10_000), &End::Closed(None), true);
+        assert!(kept.is_some_and(|k| k.failures == 0));
+        for reason in ["session_replaced", "token_expired"] {
+            let end = End::Closed(Some(reason.into()));
+            assert!(Kept::after(None, &session(10_000), &end, true).is_none());
+        }
     }
 
     #[test]

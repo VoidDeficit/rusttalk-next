@@ -303,12 +303,7 @@ impl Jobs {
     ) -> Option<Finished> {
         loop {
             let (task, done) = self.join().await?;
-            let uploaded = match &done {
-                Some(Done::Uploaded(upload)) => upload.1.is_some(),
-                Some(Done::Stored(file)) => file.is_ok(),
-                _ => false,
-            };
-            if self.fetching.contains_key(&task) || !uploaded {
+            if self.fetching.contains_key(&task) || !uploaded(&done) {
                 if let Some(finished) = self.finish(task, done, originals) {
                     return Some(finished);
                 }
@@ -384,7 +379,8 @@ impl Jobs {
                 Ok((task, done)) => (task, Some(done)),
                 Err(error) => (error.id(), None),
             };
-            if self.fetching.remove(&task).is_none() {
+            // A failed upload is asked again, as one still running is.
+            if self.fetching.remove(&task).is_none() && uploaded(&done) {
                 self.parked.push_back((task, done));
             }
         }
@@ -420,6 +416,15 @@ impl Jobs {
             again.extend(waiting.into_iter().map(Command::from));
         }
         again
+    }
+}
+
+/// Whether a task's upload finished, to go over the next connection.
+fn uploaded(done: &Option<Done>) -> bool {
+    match done {
+        Some(Done::Uploaded(upload)) => upload.1.is_some(),
+        Some(Done::Stored(file)) => file.is_ok(),
+        _ => false,
     }
 }
 
@@ -941,20 +946,26 @@ pub(super) async fn save(
     writing: Arc<AtomicBool>,
 ) {
     let id = file.id;
-    let saved = async {
-        let shown = ctx.clone();
-        let progress = Arc::new(move |done: u64, total: u64| {
-            shown.send(Update::SaveProgress(id, done as f32 / total.max(1) as f32));
-        });
-        let bytes = client.download_file(&file, Some(progress)).await?;
-        writing.store(true, Ordering::Relaxed);
-        tokio::task::spawn_blocking(move || save_file(&path, &bytes)).await?
-    };
-    let saved = saved.await.map_err(|error| {
+    let failed = |error: anyhow::Error| {
         tracing::warn!(error = %format_args!("{error:#}"), "saving a file failed");
         gone(&error)
+    };
+    let shown = ctx.clone();
+    let progress = Arc::new(move |done: u64, total: u64| {
+        shown.send(Update::SaveProgress(id, done as f32 / total.max(1) as f32));
     });
-    ctx.send(Update::Saved(id, saved));
+    let bytes = match client.download_file(&file, Some(progress)).await {
+        Ok(bytes) => bytes,
+        Err(error) => return ctx.send(Update::Saved(id, Err(failed(error)))),
+    };
+    // The write owns the file from here and says how it went, also when this task is
+    // stopped meanwhile.
+    writing.store(true, Ordering::Relaxed);
+    let ctx = ctx.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        ctx.send(Update::Saved(id, save_file(&path, &bytes).map_err(failed)));
+    })
+    .await;
 }
 
 /// The largest file that still fits the server's 32 MiB blob limit with its
@@ -1509,6 +1520,17 @@ mod tests {
         let finished = message(jobs.next(&mut ImageOriginals::default()).await.unwrap());
         assert!(finished.upload.is_some());
         assert_eq!(texts(&waiting(finished.waiting)), ["after", "later"]);
+
+        // One that failed is asked again, as if still running.
+        jobs.upload(
+            picture.clone(),
+            Queued::default(),
+            target(&picture),
+            async { (MessageBody::default(), None) },
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(texts(&jobs.stop()), ["picture"]);
+        assert!(!jobs.busy());
     }
 
     /// A shared file that failed to upload while the connection is down comes back at

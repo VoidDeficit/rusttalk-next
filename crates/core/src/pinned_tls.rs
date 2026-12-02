@@ -56,6 +56,15 @@ pub fn is_pin_mismatch(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+/// Whether an error is the event stream's upgrade answered with 401 Unauthorized: the
+/// session it used is gone.
+#[cfg(feature = "client")]
+pub fn is_unauthorized(error: &(dyn std::error::Error + 'static)) -> bool {
+    use tokio_tungstenite::tungstenite::{Error as Socket, http::StatusCode};
+    matches!(error.downcast_ref::<Socket>(), Some(Socket::Http(response))
+        if response.status() == StatusCode::UNAUTHORIZED)
+}
+
 /// Build an HTTPS-only client using the configured trust roots or an explicit leaf certificate pin.
 #[cfg(feature = "https-client")]
 pub fn https_client(
@@ -210,6 +219,22 @@ impl ServerCertVerifier for PinnedCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "client")]
+    #[test]
+    fn only_a_401_upgrade_answer_counts_as_unauthorized() {
+        use tokio_tungstenite::tungstenite::{Error as Socket, http::Response};
+        let answer = |status: u16| {
+            let response = Response::builder().status(status).body(None).unwrap();
+            let error: Box<dyn std::error::Error + Send + Sync> =
+                Box::new(Socket::Http(response.into()));
+            error
+        };
+        assert!(is_unauthorized(answer(401).as_ref()));
+        assert!(!is_unauthorized(answer(403).as_ref()));
+        let refused = std::io::Error::other("connect to 10.0.40.1:4010 failed");
+        assert!(!is_unauthorized(&refused));
+    }
 
     #[test]
     fn accepts_only_the_pinned_leaf_even_for_another_hostname() {

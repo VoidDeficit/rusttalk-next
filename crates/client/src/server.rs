@@ -167,6 +167,28 @@ pub enum Status {
     Stopped(String),
 }
 
+impl Chat {
+    /// Show `server`'s upload here, or none from it. A DM going to several servers shows
+    /// the slowest copy, so the bar doesn't drop back when the fastest is done.
+    pub fn upload(&mut self, server: &Url, what: Option<(String, f32)>) {
+        match (what, self.uploads.remove(server)) {
+            // The same upload asked again after a route change: its bar waits where it
+            // was rather than dropping back.
+            (Some((file, done)), Some((shown, before))) if file == shown => {
+                self.uploads
+                    .insert(server.clone(), (file, done.max(before)));
+            }
+            (Some(what), _) => {
+                self.uploads.insert(server.clone(), what);
+            }
+            (None, _) => {}
+        }
+        self.uploading = (self.uploads.values())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .cloned();
+    }
+}
+
 impl Status {
     /// Whether messages can be written for this server: it is online, or reconnecting
     /// and keeps them until it is back.

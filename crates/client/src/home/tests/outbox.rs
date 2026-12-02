@@ -211,4 +211,37 @@ fn a_dm_upload_shows_its_slowest_copy() {
     assert_eq!(shown(0, None), Some(0.3), "the fast copy is done");
     assert_eq!(shown(1, Some(0.5)), Some(0.5));
     assert_eq!(shown(1, None), None);
+
+    // A server left, or a draft that didn't go, shows no upload any more.
+    assert_eq!(shown(0, Some(0.2)), Some(0.2));
+    assert_eq!(shown(1, Some(0.4)), Some(0.2));
+    home.threads.get_mut(&ANN).unwrap().forget(&addresses[0]);
+    let thread = &home.threads[&ANN];
+    assert_eq!(
+        thread.chat.uploading.as_ref().map(|(_, done)| *done),
+        Some(0.4)
+    );
+    let draft = crate::net::Draft {
+        forum_post: false,
+        id: [0; 32],
+        channel: copies[1].0,
+        peer: Some(ANN),
+        text: String::new(),
+        reply_to: None,
+        edit_of: None,
+        revision: 0,
+        files: vec![std::path::PathBuf::from("a.png")],
+        sensitive: false,
+        keep: Vec::new(),
+        sticker: None,
+        friend: None,
+        poke: false,
+        poll: None,
+        voice_request: None,
+        preview: None,
+        inline: Vec::new(),
+        queued: Default::default(),
+    };
+    home.apply(&ctx, Update::Unsent(addresses[1].clone(), draft), 0.);
+    assert!(home.threads[&ANN].chat.uploading.is_none());
 }

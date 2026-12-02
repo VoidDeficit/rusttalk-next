@@ -2110,23 +2110,7 @@ impl Home {
             }
             Update::Uploading(address, channel, what) => {
                 if let Some(index) = self.index(&address) {
-                    let chat = self.chat(index, channel);
-                    match (what, chat.uploads.remove(&address)) {
-                        // The same upload asked again after a route change: its bar
-                        // waits where it was rather than dropping back.
-                        (Some((file, done)), Some((shown, before))) if file == shown => {
-                            chat.uploads.insert(address, (file, done.max(before)));
-                        }
-                        (Some(what), _) => {
-                            chat.uploads.insert(address, what);
-                        }
-                        (None, _) => {}
-                    }
-                    // A DM going to several servers shows the slowest, so the bar
-                    // doesn't drop back when the fastest is done.
-                    chat.uploading = (chat.uploads.values())
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
-                        .cloned();
+                    self.chat(index, channel).upload(&address, what);
                 }
             }
             Update::SlowDown(address, channel, waiting) => {
@@ -2247,6 +2231,10 @@ impl Home {
                     Some(peer) => &mut self.threads.entry(peer).or_default().chat,
                     None => server.chats.entry(draft.channel).or_default(),
                 };
+                // Its upload, stopped or turned down, shows no more.
+                if !draft.files.is_empty() {
+                    chat.upload(&address, None);
+                }
                 // Shown in the chat while sending: it stays there, marked failed.
                 let Some(draft) = chat.unsent(draft) else {
                     return;
