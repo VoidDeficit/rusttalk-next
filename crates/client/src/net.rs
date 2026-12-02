@@ -1716,6 +1716,23 @@ async fn serve(
                         return End::Error;
                     }
                 }
+                // Only wraps for other devices wait on this: a failure is tried again
+                // later, and keys it learned apply right away.
+                Ok(Some(Step::Wrap)) => {
+                    let synced = client.sync().await;
+                    apply_keys(ctx, url, client, state);
+                    match synced {
+                        Ok(()) => {
+                            save_pins(ctx, url, client, state);
+                            if let Err(error) = retry_messages(ctx, url, client, state).await {
+                                tracing::warn!(%error, "retrying messages after wrapping keys failed");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %format_args!("{error:#}"), "wrapping keys failed; trying again later");
+                        }
+                    }
+                }
                 Ok(Some(Step::Update(Pushed::Presence(PresenceEvent::PresenceChanged { person_id, status, chosen })))) => {
                     directory::presence_changed(state, &person_id, status);
                     // Picked here or on another of my devices.
@@ -1792,8 +1809,10 @@ async fn serve(
                     return End::Quit;
                 }
                 if std::mem::take(&mut state.session_replaced) {
-                    // Dropping the old set stops its tasks; the warm-up starts over.
+                    // Dropping the old set stops its tasks; the warm-up starts over, also
+                    // a pictures step that was running.
                     warming = JoinSet::new();
+                    state.pictures_pending = true;
                 }
                 if state.voice.as_ref().is_some_and(|live| live.transport_closed) {
                     stop_finished_shares(ctx, url, Some(client), state).await;

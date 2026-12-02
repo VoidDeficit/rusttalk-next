@@ -717,7 +717,7 @@ async fn wraps_skip_the_pause_on_connect_and_later_wait_for_next_step() -> Resul
     assert_eq!(api.asked("POST /v1/keys"), 1, "wrapped without the pause");
     assert!(started.elapsed() < Duration::from_secs(2), "paused inline");
     let step = tokio::time::timeout(Duration::from_secs(5), live.next_step()).await??;
-    assert!(matches!(step, Some(Step::Sync)));
+    assert!(matches!(step, Some(Step::Wrap)));
 
     // A sync that fails after the pause keeps the wraps for a later try.
     api.set("POST /v1/keys", vec![(500, "{}".into())]);

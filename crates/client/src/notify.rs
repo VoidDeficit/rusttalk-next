@@ -666,11 +666,14 @@ impl Notify {
     }
 
     /// The newest message from someone else as `asked` at that time, in a check after
-    /// connecting. A channel on screen since then already showed it.
+    /// connecting. A channel on screen since then already showed it, so it is read.
     pub fn latest(&mut self, server: &Url, channel: Id, at: i64, asked: i64) {
         let key = (server.clone(), channel);
-        if self.activity.get(&key).is_none_or(|a| a.viewed < asked) {
-            self.arrived(server, channel, at, false);
+        let seen = self.activity.get(&key).is_some_and(|a| a.viewed >= asked);
+        self.arrived(server, channel, at, false);
+        if seen && at > self.read_until(server, &channel) {
+            self.saved.read.insert(read_key(server, &channel), at);
+            self.save_later();
         }
     }
 
@@ -1160,6 +1163,13 @@ mod tests {
         notify.latest(&url(), other, NOW + 5, asked);
         assert!(!notify.unread(&url(), &read));
         assert!(notify.unread(&url(), &other));
+        // ...and stays read for the next check, and on other devices.
+        notify.latest(&url(), read, NOW + 5, unix_now() + 10);
+        assert!(!notify.unread(&url(), &read));
+        assert_eq!(
+            notify.saved.read.get(&read_key(&url(), &read)),
+            Some(&(NOW + 5))
+        );
         // Asked after it was on screen: counts.
         notify.latest(&url(), read, NOW + 6, unix_now() + 10);
         assert!(notify.unread(&url(), &read));

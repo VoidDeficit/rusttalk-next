@@ -67,6 +67,10 @@ pub enum Step {
     Update(Update),
     /// Call `sync_queued`, then ask again.
     Sync,
+    /// The pause before wrapping keys for other devices is over (see `defer_wraps`):
+    /// call `sync`, then ask again. Nothing queued waits on it, so a failure needn't end
+    /// the connection; the wraps are tried again later.
+    Wrap,
 }
 
 type HistoricalDevice = ([u8; 32], [u8; 32], [u8; 32]);
@@ -230,7 +234,7 @@ impl<'a> KeyClient<'a> {
     }
 
     /// From now on, wrapping keys for other devices waits for a timer `next_step` returns
-    /// `Step::Sync` for, instead of pausing inside `sync`, so a loop polling `next_step`
+    /// `Step::Wrap` for, instead of pausing inside `sync`, so a loop polling `next_step`
     /// keeps handling everything else meanwhile.
     pub fn defer_wraps(&mut self) {
         self.defer_wraps = true;
@@ -714,9 +718,7 @@ impl<'a> KeyClient<'a> {
                     })
             });
             if !pending.is_empty() && !connecting && !paused {
-                // Every online member sees the same need; a random pause lets one wrap and the rest skip.
-                let [a, b, ..] = *keys::random_key()?;
-                let pause = Duration::from_millis(u64::from(u16::from_le_bytes([a, b])) % 3001);
+                let pause = wrap_pause()?;
                 if self.defer_wraps {
                     // The sync after the pause fetches the needs again.
                     (self.wrap_at).get_or_insert(std::time::Instant::now() + pause);
@@ -1445,6 +1447,11 @@ impl<'a> KeyClient<'a> {
             match self.next_step().await? {
                 Some(Step::Update(update)) => return Ok(Some(update)),
                 Some(Step::Sync) => self.sync_queued().await?,
+                Some(Step::Wrap) => {
+                    if let Err(error) = self.sync().await {
+                        tracing::warn!(error = %format_args!("{error:#}"), "wrapping keys failed");
+                    }
+                }
                 None => return Ok(None),
             }
         }
@@ -1473,7 +1480,7 @@ impl<'a> KeyClient<'a> {
             // The only await on the stream: a frame is either returned whole or left in it.
             let frame = tokio::select! {
                 frame = next_frame(&mut self.events, &mut self.keepalive) => frame?,
-                () = wrap_due => return Ok(Some(Step::Sync)),
+                () = wrap_due => return Ok(Some(Step::Wrap)),
             };
             let Some(frame) = frame else {
                 return Ok(None);
@@ -1864,6 +1871,16 @@ fn delay_due(
 }
 
 /// The wait before the next recovery attempt: 15 s, doubling up to 16 min.
+/// How long to wait before wrapping. Every online member sees the same need; a random
+/// pause lets one wrap and the rest skip. With `defer_wraps` it only sets when the
+/// deferred sync runs, so a smarter order (say, per device) can replace it here.
+fn wrap_pause() -> Result<Duration> {
+    let [a, b, ..] = *keys::random_key()?;
+    Ok(Duration::from_millis(
+        u64::from(u16::from_le_bytes([a, b])) % 3001,
+    ))
+}
+
 fn backoff(tries: u32) -> Duration {
     Duration::from_secs(15 << tries.saturating_sub(1).min(6))
 }

@@ -592,6 +592,10 @@ impl State {
         if let Some(dir) = &mut self.last {
             dir.discard_channels(&ids);
         }
+        // Also from what the next rebuild (say, once pictures load) starts from.
+        if let Some(raw) = &mut self.raw {
+            raw.discard_channels(&ids);
+        }
         match self.store().read::<Listing>("directory") {
             Ok(Some(mut listing)) => {
                 listing.dms.retain(|dm| !ids.contains(&dm.channel));

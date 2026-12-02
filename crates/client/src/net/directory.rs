@@ -195,6 +195,14 @@ pub(super) struct Sources {
     emoji: Value,
 }
 
+impl Sources {
+    pub(super) fn discard_channels(&mut self, ids: &HashSet<Id>) {
+        self.catalog
+            .channels
+            .retain(|channel| !ids.contains(&channel.id));
+    }
+}
+
 /// Who this app shows as the owner and as holding `review_reports`, from the last member
 /// list and roles: the only people a report may go to (see `KeyClient::report`). `None`
 /// before any directory loaded.
@@ -1400,6 +1408,40 @@ mod tests {
             &roles
         ));
         assert!(!manages_channels(&Value::Null, &roles));
+    }
+
+    #[test]
+    fn a_denied_channel_leaves_what_the_next_rebuild_starts_from() {
+        let channel = |id: u8| WireChannel {
+            id: [id; 32],
+            kind: "text".into(),
+            category_id: None,
+            position: 0,
+            name_ct: None,
+            topic_ct: None,
+            peer: None,
+            audio_kbps: None,
+            member_limit: None,
+            focus_until: None,
+            slow_mode_secs: None,
+            nsfw: false,
+            flags: Vec::new(),
+        };
+        let mut sources = Sources {
+            catalog: Catalog {
+                channels: vec![channel(1), channel(2)],
+                categories: Vec::new(),
+            },
+            members: Value::Null,
+            me: Value::Null,
+            roles: Value::Null,
+            space: Value::Null,
+            emoji: Value::Null,
+        };
+        // A picture that finishes later rebuilds from these: the denied one stays out.
+        sources.discard_channels(&HashSet::from([[2; 32]]));
+        let left: Vec<_> = sources.catalog.channels.iter().map(|c| c.id).collect();
+        assert_eq!(left, [[1; 32]]);
     }
 
     #[test]
