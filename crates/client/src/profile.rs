@@ -230,7 +230,6 @@ impl Settings {
     }
 
     /// The person chose a banner or went back to the default: every server gets it.
-    #[allow(dead_code, reason = "the banner editor (#785) calls it")]
     pub fn set_banner<'a>(
         &mut self,
         mine: crate::banner::Mine,
