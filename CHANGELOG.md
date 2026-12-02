@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Sending, opening a channel and scrolling back no longer wait behind loading in the background, connecting takes fewer round trips, older messages load before you reach the top, and more pictures download at once.
+- Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 
 ## v0.13.0 - 2026-12-01
 

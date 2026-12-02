@@ -834,6 +834,9 @@ impl Home {
         }
         if let Some(thread) = self.threads.get_mut(&peer) {
             thread.deleted(&me, &id);
+        }
+        self.dm_message_gone(peer, id);
+        if let Some(thread) = self.threads.get_mut(&peer) {
             let chat = &mut thread.chat;
             if chat.reply_to == Some((me, id)) {
                 chat.reply_to = None;
@@ -1108,6 +1111,11 @@ impl Home {
         let me = *self.identity.certificate.person_id();
         if let Some(peer) = self.dm_peer(index, &channel) {
             self.wrote_to(peer, &msg);
+            // Shown messages move the DM up, mine from any device too.
+            if msg.moves_dm() {
+                let address = self.servers[index].address.clone();
+                self.notify.touched(&address, channel, msg.at, msg.id);
+            }
         }
         if msg.person == me
             || msg.edit_of.is_some()
@@ -1198,19 +1206,20 @@ impl Home {
     /// A channel's newest page came. Its newest record counts like the unread check after
     /// connecting counts it, so the read mark covers it once on screen, and a late check
     /// result for it can't mark it unread again.
-    fn newest_shown(&mut self, index: usize, channel: Id, items: &[Msg]) {
-        let Some(newest) = items.iter().max_by_key(|msg| msg.at) else {
+    fn count_newest_page(&mut self, index: usize, channel: Id, items: &[Msg]) {
+        let me = *self.identity.certificate.person_id();
+        let newest = match self.dm_peer(index, &channel) {
+            // In a DM, what the check counts: the newest that moves it, by either of us.
+            Some(peer) => (items.iter())
+                .filter(|msg| !msg.backfilled && (msg.person == me || msg.person == peer))
+                .filter(|msg| msg.moves_dm())
+                .max_by_key(|msg| msg.at),
+            None => items.iter().max_by_key(|msg| msg.at),
+        };
+        let Some(newest) = newest else {
             return;
         };
-        let me = *self.identity.certificate.person_id();
         if newest.person == me || self.is_blocked(&newest.person) {
-            return;
-        }
-        if let Some(peer) = self.dm_peer(index, &channel)
-            && (newest.backfilled
-                || newest.person != peer
-                || matches!(newest.body, Body::Poke(_) | Body::VoiceRequest(_)))
-        {
             return;
         }
         let address = self.servers[index].address.clone();
@@ -1717,7 +1726,7 @@ impl Home {
                     return;
                 };
                 if !older {
-                    self.newest_shown(index, channel, &items);
+                    self.count_newest_page(index, channel, &items);
                 }
                 if let Some(peer) = self.dm_peer(index, &channel) {
                     for msg in &items {
@@ -1786,8 +1795,11 @@ impl Home {
                 }
             }
             Update::Latest(address, found) => {
-                for (channel, at) in found {
-                    self.notify.arrived(&address, channel, at, false);
+                for (channel, at, id, mine) in found {
+                    if !mine {
+                        self.notify.arrived(&address, channel, at, false);
+                    }
+                    self.notify.touched(&address, channel, at, id);
                 }
             }
             Update::Deleted(address, channel, id) => {
@@ -1800,11 +1812,14 @@ impl Home {
                 if dm.is_some() && self.dm_deleted.contains(&id) {
                     self.servers[index].send(Command::CheckGone(channel, id));
                 }
-                let chat = match dm {
-                    Some(peer) => self.threads.get_mut(&peer).map(|thread| {
+                if let Some(peer) = dm {
+                    if let Some(thread) = self.threads.get_mut(&peer) {
                         thread.remove(&address, &id);
-                        &mut thread.chat
-                    }),
+                    }
+                    self.dm_message_gone(peer, id);
+                }
+                let chat = match dm {
+                    Some(peer) => self.threads.get_mut(&peer).map(|thread| &mut thread.chat),
                     None => self.servers[index].chats.get_mut(&channel),
                 };
                 if let Some(chat) = chat {
@@ -2185,6 +2200,10 @@ impl Home {
                     if !self.dm_deleted.contains(id) {
                         for thread in self.threads.values_mut() {
                             thread.deleted(&me, id);
+                        }
+                        let peers: Vec<Id> = self.threads.keys().copied().collect();
+                        for peer in peers {
+                            self.dm_message_gone(peer, *id);
                         }
                     }
                 }
@@ -3269,11 +3288,14 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     }
     pokes::nav_row(ui, home);
     ui.add_space(ui::SPACE_XS);
-    let (shown, requests) = home.dm_split();
+    let (mut shown, mut requests) = home.dm_split();
+    hold_order(ui, "dm-order", &mut shown);
+    hold_order(ui, "dm-request-order", &mut requests);
     ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        // Keyed by the person: a row that goes away mid-click doesn't hand the click on.
         for peer in &shown {
-            dm_row(ui, home, peer, false);
+            ui.push_id(peer, |ui| dm_row(ui, home, peer, false));
         }
         if !requests.is_empty() {
             CollapsingHeader::new(t!("friends.message_requests", number = requests.len()))
@@ -3281,7 +3303,7 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
                 .default_open(false)
                 .show(ui, |ui| {
                     for peer in &requests {
-                        dm_row(ui, home, peer, true);
+                        ui.push_id(peer, |ui| dm_row(ui, home, peer, true));
                     }
                 });
         }
@@ -3289,6 +3311,30 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
     if shown.is_empty() && requests.is_empty() {
         ui.weak(t!("home.no_chats"));
     }
+}
+
+/// Keep last frame's order while a button is held and on the frame it is let go,
+/// when the click lands: rows are clicked by position, so a message arriving
+/// mid-click would otherwise open another DM.
+fn hold_order(ui: &Ui, salt: &str, peers: &mut [Id]) {
+    let id = UiId::unique(salt);
+    if ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        if let Some(previous) = ui.data(|d| d.get_temp::<Vec<Id>>(id)) {
+            keep_order(&previous, peers);
+        }
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, peers.to_vec()));
+    }
+}
+
+/// Sort `peers` like `previous`; new ones go last, in their own order.
+fn keep_order(previous: &[Id], peers: &mut [Id]) {
+    peers.sort_by_key(|peer| {
+        previous
+            .iter()
+            .position(|p| p == peer)
+            .unwrap_or(usize::MAX)
+    });
 }
 
 /// A DM in the list: picture, name and the servers it goes over. A message request
@@ -8772,6 +8818,7 @@ mod tests {
     mod diagram;
     mod dialogs;
     mod directory_reports;
+    mod dm_order;
     mod emoji;
     mod empty_categories;
     mod file_limits;

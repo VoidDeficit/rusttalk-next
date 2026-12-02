@@ -46,7 +46,10 @@ fn a_late_unread_check_neither_unmarks_new_messages_nor_marks_shown_ones() {
     // The check's late answer names Bob's message: still unread.
     home.apply(
         &ctx,
-        Update::Latest(address.clone(), vec![(PROJECTS, shown + 3)]),
+        Update::Latest(
+            address.clone(),
+            vec![(PROJECTS, shown + 3, [21; 32], false)],
+        ),
         1.0,
     );
     assert!(home.notify.unread(&address, &PROJECTS));
@@ -55,7 +58,10 @@ fn a_late_unread_check_neither_unmarks_new_messages_nor_marks_shown_ones() {
     home.notify.mark_read(&address, &PROJECTS);
     home.apply(
         &ctx,
-        Update::Latest(address.clone(), vec![(PROJECTS, shown + 3)]),
+        Update::Latest(
+            address.clone(),
+            vec![(PROJECTS, shown + 3, [21; 32], false)],
+        ),
         1.0,
     );
     assert!(!home.notify.unread(&address, &PROJECTS));
@@ -80,7 +86,7 @@ fn a_channel_opened_during_the_unread_check_stays_read() {
     // Switched away before the check's answer came.
     home.apply(
         &ctx,
-        Update::Latest(address.clone(), vec![(PROJECTS, shown)]),
+        Update::Latest(address.clone(), vec![(PROJECTS, shown, [22; 32], false)]),
         1.0,
     );
     assert!(!home.notify.unread(&address, &PROJECTS));
