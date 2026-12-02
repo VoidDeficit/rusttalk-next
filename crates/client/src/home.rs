@@ -975,6 +975,10 @@ impl Home {
             {
                 server.send(Command::SetLocalTime(offset));
             }
+            let stored = server.dir.banners;
+            if let Some(banner) = settings.reported_banner(&server.address, mine.banner, stored) {
+                server.send(Command::SetBanner(banner));
+            }
         }
         self.voice.audio.set_settings(settings);
         self.publish_settings();
@@ -1012,6 +1016,17 @@ impl Home {
             _ => {}
         }
         self.follow_device_offset();
+    }
+
+    /// Choose my banner, or go back to the default from my key, on every server and my
+    /// other devices.
+    pub fn set_banner(&mut self, mine: crate::banner::Mine) {
+        self.change_profile(|settings, servers| {
+            let banner = settings.set_banner(mine, servers.iter());
+            (servers.into_iter())
+                .map(|server| (server, Command::SetBanner(banner)))
+                .collect()
+        });
     }
 
     /// Show my local time or not, or pick its offset, on every server and my other devices.
@@ -6014,6 +6029,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 bio: None,
                 status: None,
                 local_time: None,
+                banner: None,
                 voice_muted: false,
                 timeout_until: None,
             })
@@ -9001,6 +9017,7 @@ mod tests {
                         bio: None,
                         status: None,
                         local_time: None,
+                        banner: None,
                         voice_muted: false,
                         timeout_until: None,
                     }]
@@ -9088,6 +9105,7 @@ mod tests {
                 bio: None,
                 status: None,
                 local_time: None,
+                banner: None,
                 voice_muted: false,
                 timeout_until: None,
             }]
@@ -9301,6 +9319,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -10076,6 +10095,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         }]

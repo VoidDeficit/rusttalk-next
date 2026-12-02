@@ -103,6 +103,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 bio: None,
                 status: None,
                 local_time: None,
+                banner: None,
                 voice_muted: false,
                 timeout_until: None,
             },
@@ -117,6 +118,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 bio: None,
                 status: None,
                 local_time: None,
+                banner: None,
                 voice_muted: false,
                 timeout_until: None,
             },
@@ -1005,6 +1007,73 @@ fn a_local_time_shows_on_the_card_and_in_settings() {
             h.run_steps(3);
             assert!(h.query_all_by_label(t!("settings.time_zone")).count() >= 1);
             save(&mut h, "-settings");
+        }
+    }
+}
+
+/// Generated banners (#782): Ann's card with the default from her key, then with each
+/// style. Set `RUSTTALK_BANNER_SCREENSHOTS` to a folder to save captures in both themes
+/// at desktop and phone size.
+#[test]
+fn a_banner_tops_every_profile_card() {
+    use crate::banner::{Banner, STYLES};
+    let dir = std::env::var("RUSTTALK_BANNER_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    let set_ann = |h: &mut Harness<'static, Option<Screen>>, banner: Option<Banner>| {
+        for server in &mut home_mut(h).servers {
+            let mut members = server.dir.members.edit();
+            for member in members.iter_mut() {
+                if member.name.as_deref() == Some("Ann") {
+                    member.banner = banner;
+                }
+            }
+        }
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            let mut h = demo_window(size, dark);
+            h.run_steps(3);
+            let save = |h: &mut Harness<'static, Option<Screen>>, part: &str| {
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}-{part}.png"))
+                        .unwrap();
+                }
+            };
+            h.query_all_by_role_and_label(egui::Role::Button, "Ann")
+                .min_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+                .expect("Ann")
+                .click();
+            h.run_steps(4);
+            save(&mut h, "default");
+            for (index, style) in STYLES.into_iter().enumerate() {
+                let banner = Banner {
+                    style,
+                    palette: index as u8 + 1,
+                    seed: 42,
+                    wild: 70,
+                    coarse: 40,
+                };
+                set_ann(&mut h, Some(banner));
+                h.run_steps(2);
+                save(&mut h, &format!("{style:?}").to_lowercase());
+            }
+            // The card stays open while the banner changes.
+            assert!(h.query_all_by_label(t!("home.message")).count() >= 1);
         }
     }
 }

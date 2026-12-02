@@ -424,6 +424,7 @@ fn patch_profile(sources: &mut Sources, person: &str, profile: &MemberProfile, o
     row["bio_ct"] = json!(profile.bio_ct);
     set_newer_field(row, "status_ct", &profile.status_ct);
     set_newer_field(row, "local_time_ct", &profile.local_time_ct);
+    set_newer_field(row, "banner_ct", &profile.banner_ct);
     row["hide_offline"] = json!(profile.hide_offline);
     row["avatar_initialized"] = json!(profile.avatar_initialized);
     row["voice_muted"] = json!(profile.voice_muted);
@@ -890,6 +891,8 @@ fn build(
                 .and_then(|clear| crate::profile::CustomStatus::received(&clear)),
             local_time: bytes(Metadata::LocalTime, &person, row["local_time_ct"].as_str())
                 .and_then(|clear| crate::profile::received_offset(&clear)),
+            banner: bytes(Metadata::Banner, &person, row["banner_ct"].as_str())
+                .and_then(|clear| crate::banner::Banner::received(&clear)),
             voice_muted: row["voice_muted"].as_bool().unwrap_or_default(),
             timeout_until: row["timeout_until"].as_i64(),
         });
@@ -973,6 +976,8 @@ fn build(
             .any(|row| row.get("status_ct").is_some()),
         local_times: (members.as_array().into_iter().flatten())
             .any(|row| row.get("local_time_ct").is_some()),
+        banners: (members.as_array().into_iter().flatten())
+            .any(|row| row.get("banner_ct").is_some()),
         me: *client.identity.certificate.person_id(),
         perms,
         categories,
@@ -1376,7 +1381,7 @@ mod tests {
     fn a_profile_notice_updates_only_that_member() {
         let row = |id: &str, name: &str| {
             json!({"person_id": id, "presence": "online", "display_name_ct": name,
-                "avatar_hash": "h1", "avatar_initialized": true, "bio_ct": null, "status_ct": null, "local_time_ct": null,
+                "avatar_hash": "h1", "avatar_initialized": true, "bio_ct": null, "status_ct": null, "local_time_ct": null, "banner_ct": null,
                 "role_ids": ["member"], "hide_offline": false})
         };
         let mut sources = Sources {
@@ -1448,6 +1453,7 @@ mod tests {
         assert!(patch_profile(&mut sources, "a", &profile, false));
         assert!(sources.members[0].get("status_ct").is_none());
         assert!(sources.members[0].get("local_time_ct").is_none());
+        assert!(sources.members[0].get("banner_ct").is_none());
         // A server that sends the field stores it, and clearing it keeps the key.
         profile.status_ct = Some("ct".into());
         assert!(patch_profile(&mut sources, "a", &profile, false));
@@ -1590,6 +1596,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         }

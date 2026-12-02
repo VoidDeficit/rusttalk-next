@@ -341,6 +341,8 @@ pub struct Directory {
     pub statuses: bool,
     /// The server stores local times (#779).
     pub local_times: bool,
+    /// The server stores banners (#782).
+    pub banners: bool,
     /// This person has a name here this device can't read yet (no key for its
     /// epoch), so it must not be taken for having no name.
     pub my_name_hidden: bool,
@@ -740,6 +742,8 @@ pub struct Member {
     pub status: Option<crate::profile::CustomStatus>,
     /// Their UTC offset in minutes, if they show their local time (#779).
     pub local_time: Option<i16>,
+    /// Their generated banner; `None` draws the default from their key (#782).
+    pub banner: Option<crate::banner::Banner>,
     /// A moderator muted them in every voice channel.
     pub voice_muted: bool,
     /// While a moderator has them in a timeout: when it ends, in unix seconds.
@@ -1824,6 +1828,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -2193,6 +2198,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         }

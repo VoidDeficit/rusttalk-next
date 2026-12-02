@@ -1201,6 +1201,7 @@ net.name_failed = 名前を変更できませんでした。もう一度お試�
 net.bio_failed = 自己紹介を保存できませんでした。もう一度お試しください。
 net.status_failed = ステータスを保存できませんでした。もう一度お試しください。
 net.local_time_failed = 現地時刻を保存できませんでした。もう一度お試しください。
+net.banner_failed = バナーを保存できませんでした。もう一度お試しください。
 
 # crates/client/src/emoji/picker.rs
 picker.recent = よく使う
