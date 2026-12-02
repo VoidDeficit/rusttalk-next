@@ -115,8 +115,7 @@ pub(super) fn dispatch(
         let id = draft.id;
         // Refused (a role preview): what showed at once goes back.
         if !crate::server::Server::sends_in_parts(view_as, commands, Command::Send(draft)) {
-            chat.unvote(me, &id);
-            chat.unedit(&id);
+            chat.refused(me, &id);
         }
         return;
     }
@@ -124,17 +123,21 @@ pub(super) fn dispatch(
     if let Some(post) = chat.submissions.iter_mut().find(|p| p.text.id == draft.id) {
         post.text = draft;
         let next = post.next().clone();
-        send_part(chat, commands, next);
+        send_part(chat, (view_as, commands), next);
     }
 }
 
+/// `server` is its role preview, if any, and its command sender.
 pub(super) fn send_part(
     chat: &mut Chat,
-    commands: &tokio::sync::mpsc::UnboundedSender<Command>,
+    (view_as, commands): (
+        Option<&super::view_as::ViewAs>,
+        &tokio::sync::mpsc::UnboundedSender<Command>,
+    ),
     draft: Draft,
 ) {
     let id = draft.id;
-    if !crate::server::Server::send_to(commands, Command::Send(draft)) {
+    if !crate::server::Server::sends_in_parts(view_as, commands, Command::Send(draft)) {
         failed(chat, id);
     }
 }
@@ -981,7 +984,7 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
         chat.submissions.remove(i);
     }
     if let Some(draft) = retry {
-        send_part(chat, &server.commands, draft);
+        send_part(chat, (server.view_as.as_ref(), &server.commands), draft);
     }
     if let Some(written) = sent
         && let Some(post) = Submission::prepare(&new, written, channel, chat, me)

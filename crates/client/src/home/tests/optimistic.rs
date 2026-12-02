@@ -541,3 +541,55 @@ fn preview_as_member(server: &mut crate::server::Server) {
     }
     crate::home::view_as::show_as(server, vec!["member".into()]);
 }
+
+/// A failed older edit doesn't come back to the composer over a newer one, whether that
+/// one is confirmed or still on its way.
+#[test]
+fn a_failed_older_edit_stays_out_of_the_composer() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap();
+    let (one, two) = (edit_draft(60, "one"), edit_draft(61, "two"));
+    chat.outgoing(me, &one);
+    chat.outgoing(me, &two);
+    assert!(chat.unsent(one.clone()).is_none(), "two is on its way");
+    let (three, four) = (edit_draft(62, "three"), edit_draft(63, "four"));
+    chat.outgoing(me, &three);
+    chat.outgoing(me, &four);
+    chat.merge(vec![edit_record(&four, me, 1_700_000_010)], false);
+    assert!(chat.unsent(three).is_none(), "four is confirmed");
+}
+
+/// The next edit's revision goes above my edits still on their way, also when the
+/// clock stepped back.
+#[test]
+fn the_next_revision_goes_above_edits_on_their_way() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap();
+    chat.outgoing(me, &edit_draft(60, "one"));
+    assert_eq!(chat.next_revision(me, TARGET, 10), 61);
+    assert_eq!(chat.next_revision(me, TARGET, 1000), 1000);
+}
+
+/// A message waiting for its link preview, refused by a role preview once ready, shows
+/// "Not sent" rather than sending forever; a forum post's part isn't sent either.
+#[test]
+fn a_queued_message_refused_by_a_role_preview_is_not_sent() {
+    let (mut h, mut sent, me) = harness(Some(ANN));
+    let server = &mut h.state_mut().as_mut().unwrap().servers[0];
+    preview_as_member(server);
+    let mut draft = edit_draft(70, "https://example.org");
+    draft.edit_of = None;
+    let chat = server.chats.get_mut(&PROJECTS).unwrap();
+    chat.outgoing(me, &draft);
+    let parts = (server.view_as.as_ref(), &server.commands);
+    super::forum::dispatch(chat, parts, me, draft.clone());
+    assert!(chat.outbox[0].failed);
+    super::forum::send_part(chat, parts, draft);
+    assert!(sent_drafts(&mut sent).is_empty());
+}

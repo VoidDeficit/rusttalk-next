@@ -1044,6 +1044,15 @@ struct SentEdit {
     left: usize,
 }
 
+/// A pending edit's rank, as `rank` gives its record once confirmed.
+fn edit_rank(sent: &SentEdit) -> Rank {
+    (
+        true,
+        i64::try_from(sent.revision).unwrap_or(i64::MAX),
+        sent.id,
+    )
+}
+
 /// One of my votes or reactions on its way, as its record, and how many servers have
 /// yet to answer.
 struct Voting {
@@ -1184,20 +1193,23 @@ impl Chat {
     /// of what the server has.
     /// One that a newer confirmed edit outranks no longer shows.
     pub fn edit_sending(&self, msg: &Msg) -> Option<&str> {
-        let rank = |sent: &SentEdit| {
-            (
-                true,
-                i64::try_from(sent.revision).unwrap_or(i64::MAX),
-                sent.id,
-            )
-        };
         let newest = (self.sent_edits.iter())
             .filter(|sent| sent.original == msg.id && sent.person == msg.person)
-            .max_by_key(|sent| rank(sent))?;
+            .max_by_key(|sent| edit_rank(sent))?;
         let confirmed = self.edited.get(&(msg.person, msg.id));
         confirmed
-            .is_none_or(|shown| *shown < rank(newest))
+            .is_none_or(|shown| *shown < edit_rank(newest))
             .then_some(newest.text.as_str())
+    }
+
+    /// Mark a send a role preview refused: a vote or edit goes back, a message shows
+    /// "Not sent".
+    pub fn refused(&mut self, person: Id, id: &Id) {
+        self.unvote(person, id);
+        self.unedit(id);
+        if let Some(out) = self.outbox.iter_mut().find(|out| out.draft.id == *id) {
+            out.failed = true;
+        }
     }
 
     /// A send that went to `servers` servers (a DM's copies): it is taken back only
@@ -1311,9 +1323,19 @@ impl Chat {
     /// retry. Returns the draft when it wasn't shown here.
     pub fn unsent(&mut self, draft: crate::net::Draft) -> Option<crate::net::Draft> {
         // An edit comes back only when no server took it nor may still take it.
+        // Nor when a newer edit of mine was confirmed or is on its way: sent again, it
+        // would overwrite that one.
         if let Some(original) = draft.edit_of {
             let taken = (self.revisions.get(&original)).is_some_and(|ids| ids.contains(&draft.id));
-            return (!self.unedit(&draft.id) && !taken).then_some(draft);
+            let failed = (self.sent_edits.iter()).find(|sent| sent.id == draft.id);
+            let outranked = failed.is_some_and(|failed| {
+                let key = (failed.person, original);
+                let rank = edit_rank(failed);
+                self.edited.get(&key).is_some_and(|shown| *shown > rank)
+                    || (self.sent_edits.iter())
+                        .any(|sent| (sent.person, sent.original) == key && edit_rank(sent) > rank)
+            });
+            return (!self.unedit(&draft.id) && !taken && !outranked).then_some(draft);
         }
         let Some(out) = (self.outbox.iter_mut()).find(|out| out.draft.id == draft.id) else {
             return Some(draft);
@@ -1531,10 +1553,18 @@ impl Chat {
 
     /// The revision for this person's next edit of a message: their clock in
     /// milliseconds, but always above the edit shown now.
+    /// Also above my edits of it still on their way.
     pub fn next_revision(&self, person: Id, original: Id, now_ms: u64) -> u64 {
-        match self.edited.get(&(person, original)) {
-            Some((true, shown, _)) => now_ms.max((*shown as u64).saturating_add(1)),
-            _ => now_ms,
+        let shown = match self.edited.get(&(person, original)) {
+            Some((true, shown, _)) => Some(*shown as u64),
+            _ => None,
+        };
+        let sending = (self.sent_edits.iter())
+            .filter(|sent| sent.person == person && sent.original == original)
+            .map(|sent| sent.revision);
+        match sending.chain(shown).max() {
+            Some(last) => now_ms.max(last.saturating_add(1)),
+            None => now_ms,
         }
     }
 

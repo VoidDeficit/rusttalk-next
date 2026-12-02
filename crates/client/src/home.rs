@@ -2210,7 +2210,7 @@ impl Home {
                     && let Some(chat) = server.chats.get_mut(&channel)
                     && let Some(next) = forum::confirmed(chat, id)
                 {
-                    forum::send_part(chat, &server.commands, next);
+                    forum::send_part(chat, (server.view_as.as_ref(), &server.commands), next);
                 }
             }
             Update::Unsent(address, draft) => {
@@ -5837,8 +5837,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                     if !servers[index].sends(command)
                         && let Some(id) = id
                     {
-                        chat.unvote(me, &id);
-                        chat.unedit(&id);
+                        chat.refused(me, &id);
                     }
                 }
                 (At::Dm(_), Some(_)) | (_, None) => {}
