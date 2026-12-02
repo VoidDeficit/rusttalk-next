@@ -176,7 +176,8 @@ enum Kind {
     Png,
     Webp,
     Heif,
-    /// TIFF, and the camera RAW files built on it (DNG, NEF, ARW, …): refused.
+    /// TIFF, the camera RAW files built on it (DNG, CR2, NEF, ARW, …) and CR3:
+    /// refused.
     Raw,
     Other,
 }
@@ -217,19 +218,23 @@ fn kind(start: &[u8], size: u64) -> Option<Kind> {
     let body = start.get(header..end)?;
     // The main brand, the minor version, then compatible brands.
     let (brands, _) = body.as_chunks::<4>();
-    let mut named = brands.iter().take(1).chain(brands.iter().skip(2));
-    Some(if named.any(|brand| HEIF_BRANDS.contains(&brand)) {
+    let named = || brands.iter().take(1).chain(brands.iter().skip(2));
+    Some(if named().any(|brand| HEIF_BRANDS.contains(&brand)) {
         Kind::Heif
+    } else if named().any(|brand| brand == CR3_BRAND) {
+        Kind::Raw
     } else {
         Kind::Other
     })
 }
 
-/// HEIF's brands, and Canon's CR3 RAW (`crx `), which is boxes too.
-const HEIF_BRANDS: [&[u8; 4]; 14] = [
+const HEIF_BRANDS: [&[u8; 4]; 13] = [
     b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"mif2",
-    b"msf1", b"avif", b"avis", b"crx ",
+    b"msf1", b"avif", b"avis",
 ];
+
+/// Canon's CR3 RAW, which is boxes too.
+const CR3_BRAND: &[u8; 4] = b"crx ";
 
 /// The big-endian 32-bit number at `at`.
 fn number(data: &[u8], at: usize) -> Option<u64> {
@@ -548,7 +553,7 @@ fn strip_webp(data: &[u8]) -> Option<Vec<u8>> {
         match &fourcc {
             b"EXIF" => orientation = orientation.or(exif_orientation(&data[contents])),
             b"VP8X" => {
-                if flags.is_some() || contents.len() < 10 {
+                if flags.is_some() || contents.len() != 10 {
                     return None;
                 }
                 flags = Some(out.len() + 8);
@@ -568,7 +573,11 @@ fn strip_webp(data: &[u8]) -> Option<Vec<u8>> {
                         frame.extend_from_slice(&data[whole]);
                     }
                 }
-                picture |= framed;
+                // A frame with no picture of its own isn't one this can vouch for.
+                if !framed {
+                    return None;
+                }
+                picture = true;
                 out.extend_from_slice(b"ANMF");
                 out.extend_from_slice(&u32::try_from(frame.len()).ok()?.to_le_bytes());
                 out.extend_from_slice(&frame);
@@ -919,8 +928,29 @@ mod tests {
         let vp8x = webp[12..30].to_vec();
         assert_eq!(&vp8x[..4], b"VP8X");
         assert_eq!(strip(with_chunks(&webp, std::slice::from_ref(&vp8x))), None);
-        let header_only = with_chunks(&webp[..12], &[vp8x, riff_chunk(b"ICCP", b"icc!")]);
+        let header_only = with_chunks(&webp[..12], &[vp8x.clone(), riff_chunk(b"ICCP", b"icc!")]);
         assert_eq!(strip(header_only), None);
+        // An extended header of another size than 10 bytes.
+        let picture = webp[30..].to_vec();
+        for size in [9, 11, 12] {
+            let header = riff_chunk(b"VP8X", &vec![0; size]);
+            assert_eq!(
+                strip(with_chunks(&webp[..12], &[header, picture.clone()])),
+                None
+            );
+        }
+        assert!(strip(with_chunks(&webp[..12], &[vp8x.clone(), picture.clone()])).is_some());
+        // An animation frame without a picture of its own.
+        let frame = riff_chunk(
+            b"ANMF",
+            &[&[0u8; 16][..], &riff_chunk(b"ALPH", b"ab")].concat(),
+        );
+        let animation = with_chunks(
+            &webp[..12],
+            // A picture elsewhere doesn't make up for it.
+            &[vp8x, riff_chunk(b"ANIM", &[0; 6]), frame, picture],
+        );
+        assert_eq!(strip(animation), None);
     }
 
     #[test]
@@ -931,7 +961,15 @@ mod tests {
             assert_eq!(strip(raw), None);
         }
         let cr3 = ftyp(&[b"crx ", b"isom"]);
-        assert_eq!(strip(cr3), None);
+        assert_eq!(kind(&cr3, cr3.len() as u64), Some(Kind::Raw));
+        assert_eq!(strip(cr3.clone()), None);
+        // Not HEIF: phones don't turn it into JPEG.
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("IMG_4.CR3");
+        std::fs::write(&path, &cr3).unwrap();
+        assert!(!may_be_heif(&path));
+        std::fs::write(&path, ftyp(&[b"heic"])).unwrap();
+        assert!(may_be_heif(&path));
     }
 
     #[test]
