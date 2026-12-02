@@ -12,6 +12,7 @@ Unreleased under the new version and date.
 ## Unreleased
 
 - Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
+- Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 
 ## v0.13.0 - 2026-12-01
 

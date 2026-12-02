@@ -460,8 +460,9 @@ pub enum Update {
     PageFailed(Url, Id, bool),
     /// A new message in any readable channel or DM, for unread marks and notifications.
     Arrived(Url, Id, Msg),
-    /// The newest message time from someone else per channel, after (re)connecting.
-    Latest(Url, Vec<(Id, i64)>),
+    /// The newest message per channel after (re)connecting: time, ID and whether it is
+    /// mine (only in a DM, where it orders the list).
+    Latest(Url, Vec<(Id, i64, Id, bool)>),
     /// This person left the server; remove it here too.
     Left(Url),
     /// A member came online, went away or offline.
@@ -2519,9 +2520,9 @@ async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) 
 }
 
 /// The newest message from someone else in every channel and DM, so what came in
-/// while away shows as unread.
-// shortcut: one request per channel on each (re)connect; the newest record may be an
-// edit, which then also counts as new.
+/// while away shows as unread. In a DM my own newest message counts too, for the order.
+// shortcut: one request per channel on each (re)connect; in a channel the newest record
+// may be an edit, which then also counts as new.
 async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
     let Some(dir) = &state.last else {
         return;
@@ -2537,35 +2538,122 @@ async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State)
     let pages = bounded(
         channels
             .map(|(channel, peer)| async move {
-                (channel, peer, shared.message_page(&channel, None, 1).await)
+                let limit = if peer.is_some() { PAGE } else { 1 };
+                (
+                    channel,
+                    peer,
+                    shared.message_page(&channel, None, limit).await,
+                )
             })
             .collect(),
     )
     .await;
     let mut found = Vec::new();
     for (channel, peer, page) in pages {
-        match page {
-            Ok(records) => {
-                let Some(record) = records.first().filter(|record| record.person != me) else {
-                    continue;
-                };
-                if let Some(peer) = peer
-                    && (record.backfilled
-                        || record.person != peer
-                        || !(client.open_message(&channel, record).await).is_ok_and(|body| {
-                            body.key_link.is_none() && !body.poke && body.voice_request.is_none()
-                        }))
-                {
-                    continue;
-                }
-                found.push((channel, record.at));
-            }
+        let records = match page {
+            Ok(records) => records,
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
+                continue;
+            }
+        };
+        match peer {
+            None => {
+                if let Some(record) = records.first().filter(|record| record.person != me) {
+                    found.push((channel, record.at, record.id, false));
+                }
+            }
+            Some(peer) => {
+                if let Some((at, id, mine)) = newest_shown(client, &channel, peer, records).await {
+                    found.push((channel, at, id, mine));
+                }
             }
         }
     }
     ctx.send(Update::Latest(url.clone(), found));
+}
+
+/// Records a DM is read back over at startup for one shown in the chat.
+const LOOK_BACK: usize = 20 * PAGE as usize;
+
+/// A DM's history on one server, read from the newest record back.
+trait History {
+    /// The page before the record `before`, newest first.
+    async fn older(&mut self, before: &Id) -> Result<Vec<MessageRecord>>;
+    /// Whether the record is shown in the chat (as `Msg::moves_dm`).
+    async fn shown(&mut self, record: &MessageRecord) -> bool;
+}
+
+struct Dm<'a, 'b> {
+    client: &'a mut KeyClient<'b>,
+    channel: Id,
+}
+
+impl History for Dm<'_, '_> {
+    async fn older(&mut self, before: &Id) -> Result<Vec<MessageRecord>> {
+        self.client
+            .message_page(&self.channel, Some(before), PAGE)
+            .await
+    }
+
+    async fn shown(&mut self, record: &MessageRecord) -> bool {
+        (self.client.open_message(&self.channel, record).await).is_ok_and(|body| {
+            body.key_link.is_none()
+                && body.edit_of.is_none()
+                && !body.poke
+                && body.voice_request.is_none()
+                && (body.poll.as_ref()).is_none_or(|part| matches!(part, PollPart::Open(_)))
+        })
+    }
+}
+
+async fn newest_shown(
+    client: &mut KeyClient<'_>,
+    channel: &Id,
+    peer: Id,
+    records: Vec<MessageRecord>,
+) -> Option<(i64, Id, bool)> {
+    let me = *client.identity.certificate.person_id();
+    let mut history = Dm {
+        client,
+        channel: *channel,
+    };
+    newest_in(&mut history, me, peer, records).await
+}
+
+/// The newest record shown in the chat, by either of us: time, ID and whether it is
+/// mine. `records` is the newest page; older ones are read until one counts, the history
+/// starts or `LOOK_BACK` records were read.
+async fn newest_in(
+    history: &mut impl History,
+    me: Id,
+    peer: Id,
+    mut records: Vec<MessageRecord>,
+) -> Option<(i64, Id, bool)> {
+    let mut read = 0;
+    loop {
+        for record in &records {
+            let mine = record.person == me;
+            if record.backfilled || !(mine || record.person == peer) {
+                continue;
+            }
+            if history.shown(record).await {
+                return Some((record.at, record.id, mine));
+            }
+        }
+        read += records.len();
+        let oldest = records.last()?.id;
+        if records.len() < PAGE as usize || read >= LOOK_BACK {
+            return None;
+        }
+        records = match history.older(&oldest).await {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading older DM messages failed");
+                return None;
+            }
+        };
+    }
 }
 
 /// Merge with this person's other devices and show the result.
@@ -3918,6 +4006,88 @@ mod protocol_tests {
         assert!(matches!(queued[0], Command::Open(_)));
         cancel_queued(&mut queued, &Command::StopControl);
         assert_eq!(queued.len(), 1);
+    }
+
+    /// A DM whose records are all pokes but the `shown` ones, in pages of `PAGE`.
+    struct Pokes {
+        records: Vec<MessageRecord>,
+        shown: Vec<Id>,
+        pages: usize,
+    }
+
+    impl History for Pokes {
+        async fn older(&mut self, before: &Id) -> Result<Vec<MessageRecord>> {
+            self.pages += 1;
+            let at = (self.records.iter()).position(|r| r.id == *before).unwrap() + 1;
+            Ok(self.records[at..]
+                .iter()
+                .take(PAGE as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn shown(&mut self, record: &MessageRecord) -> bool {
+            self.shown.contains(&record.id)
+        }
+    }
+
+    fn records(count: usize, person: impl Fn(usize) -> Id) -> Vec<MessageRecord> {
+        // Newest first, like the server.
+        (0..count)
+            .map(|n| {
+                let mut id = [1; 32];
+                id[..8].copy_from_slice(&(n as u64).to_le_bytes());
+                MessageRecord {
+                    backfilled: false,
+                    id,
+                    epoch: 0,
+                    person: person(n),
+                    sender_device: [0; 32],
+                    at: 10_000 - n as i64,
+                    size: 0,
+                    envelope: String::new(),
+                }
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_dm_at_startup_looks_back_past_pokes_to_a_message() {
+        let (me, peer) = ([1; 32], [2; 32]);
+        // 120 pokes, then my text: it is on the third page.
+        let all = records(200, |n| if n % 2 == 0 { peer } else { me });
+        let text = all[121].id;
+        let mut history = Pokes {
+            records: all.clone(),
+            shown: vec![text],
+            pages: 0,
+        };
+        let first = all[..PAGE as usize].to_vec();
+        let found = newest_in(&mut history, me, peer, first).await;
+        assert_eq!(found, Some((all[121].at, text, true)));
+        assert_eq!(history.pages, 2);
+
+        // Only pokes: read to the start of the history, then nothing.
+        let mut history = Pokes {
+            records: all.clone(),
+            shown: Vec::new(),
+            pages: 0,
+        };
+        let first = all[..PAGE as usize].to_vec();
+        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        // The last page was full, so one more (empty) page shows the start.
+        assert_eq!(history.pages, 4);
+
+        // Records from anyone else never count, and reading stops at `LOOK_BACK`.
+        let stranger = records(3000, |_| [9; 32]);
+        let mut history = Pokes {
+            shown: stranger.iter().map(|r| r.id).collect(),
+            records: stranger.clone(),
+            pages: 0,
+        };
+        let first = stranger[..PAGE as usize].to_vec();
+        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(history.pages, LOOK_BACK / PAGE as usize - 1);
     }
 
     #[tokio::test]
