@@ -245,22 +245,3 @@ fn a_dm_upload_shows_its_slowest_copy() {
     home.apply(&ctx, Update::Unsent(addresses[1].clone(), draft), 0.);
     assert!(home.threads[&ANN].chat.uploading.is_none());
 }
-
-/// A friend request that didn't go through says so: it has no composer to go back to.
-#[test]
-fn an_unsent_friend_request_says_so() {
-    let (mut fixture, mut sent) = files_harness(true);
-    let ctx = fixture.ctx.clone();
-    let home = fixture.state_mut().as_mut().unwrap();
-    home.befriend(ANN, crate::friends::Act::Add, 0.0);
-    let draft = std::iter::from_fn(|| sent.try_recv().ok())
-        .find_map(|command| match command {
-            Command::Send(draft) if draft.friend.is_some() => Some(draft),
-            _ => None,
-        })
-        .expect("the request was sent");
-    let address = home.servers[0].address.clone();
-    home.apply(&ctx, Update::Unsent(address, draft), 1.);
-    let toast = home.toast.as_ref().map(|(text, _)| text.as_str());
-    assert_eq!(toast, Some(t!("friends.not_sent")));
-}

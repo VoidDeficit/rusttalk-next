@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use reqwest::{Method, StatusCode};
 use rusttalk_core::{
     auth::encode,
-    client::{FriendSignal, KeyClient, MessageBody, Server},
+    client::{FriendQueue, FriendSignal, KeyClient, MessageBody, Server},
     keys::{self, Scope},
     messages::{KeyLink, VoiceAnswer, VoiceRequest},
 };
@@ -387,6 +387,16 @@ pub async fn late_key(
         owner.post_message(&dm.id, request, &body).await.is_err(),
         "a message went out without the DM's current key"
     );
+    // The app keeps the refused request in its friend queue until the key comes.
+    let mut queue = FriendQueue::new();
+    queue.park(dm.id, them, request, None);
+    owner.sync().await?;
+    ensure!(
+        queue
+            .due(std::time::Instant::now(), |_| owner.current_key(dm).is_ok())
+            .is_empty(),
+        "the request went out without the late DM key"
+    );
     // The peer comes back and wraps; the owner gets the key and trusts the epoch.
     peer.sync().await?;
     wait::until(
@@ -406,9 +416,27 @@ pub async fn late_key(
         owner.dm_private(&dm.id, &them),
         "the re-keyed DM was not private to the two people"
     );
-    owner.post_message(&dm.id, request, &body).await?;
+    // Repeated key events make the real queue ready once: exactly one copy goes.
+    let mut delivered = 0;
+    for _ in 0..5 {
+        owner.sync().await?;
+        let keyed = owner.current_key(dm).is_ok();
+        for id in queue.due(std::time::Instant::now(), |_| keyed) {
+            owner.post_message(&dm.id, id, &body).await?;
+            delivered += 1;
+        }
+    }
+    ensure!(
+        delivered == 1,
+        "the queued request went out {delivered} times"
+    );
     peer.sync().await?;
     newest_request(peer, dm, request).await?;
+    let copies = peer.message_page(&dm.id, None, 100).await?;
+    ensure!(
+        copies.iter().filter(|record| record.id == request).count() == 1,
+        "the friend request arrived more than once"
+    );
     println!("W753 a friend request refused with a 409 went out once the late DM key came");
     Ok(())
 }

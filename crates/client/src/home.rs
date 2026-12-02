@@ -147,8 +147,8 @@ pub struct Home {
     /// Friends, requests and blocks; synced between this person's devices only.
     pub(crate) friends: Friends,
     friends_tab: friends::Tab,
-    /// Friend messages waiting on a server for the DM's key, by server and person.
-    friend_waiting: HashSet<(url::Url, Id)>,
+    /// Friend messages no server confirmed yet; kept on this device only.
+    friend_outbox: crate::friend_outbox::Outbox,
     /// Pokes received and sent; kept on this device only.
     pokes: crate::pokes::Pokes,
     /// NSFW channels this device agreed to see; kept on this device only.
@@ -489,6 +489,7 @@ impl Home {
             friends,
             friends_tab: friends::Tab::default(),
             pokes: crate::pokes::Pokes::open(data_dir.join("pokes.json")),
+            friend_outbox: crate::friend_outbox::Outbox::open(data_dir.join("friend_outbox.json")),
             nsfw_agreed: nsfw::Agreed::open(data_dir.join("nsfw_agreed.json")),
             popup: None,
             requests: Default::default(),
@@ -532,7 +533,6 @@ impl Home {
             synced_once: false,
             synced,
             left: HashSet::new(),
-            friend_waiting: HashSet::new(),
             status: None,
             idle: false,
             status_unsent: HashSet::new(),
@@ -634,8 +634,6 @@ impl Home {
             View::Server(i) if i > index => View::Server(i - 1),
             view => view,
         };
-        // Its parked friend messages went with its connection.
-        (self.friend_waiting).retain(|(address, _)| *address != server.address);
         server
     }
 
@@ -1699,8 +1697,12 @@ impl Home {
                         thread.forget(&address);
                     }
                 }
+                let online = status == Status::Online;
                 server.status = status;
                 self.load_dms(index);
+                if online {
+                    self.resend_friends(index);
+                }
             }
             Update::Compatibility(address, compatibility) => {
                 if let Some(index) = self.index(&address) {
@@ -2375,12 +2377,7 @@ impl Home {
                     forum::send_part(chat, (server.view_as.as_ref(), &server.commands), next);
                 }
             }
-            Update::FriendWaiting(address, peer, true) => {
-                self.friend_waiting.insert((address, peer));
-            }
-            Update::FriendWaiting(address, peer, false) => {
-                self.friend_waiting.remove(&(address, peer));
-            }
+            Update::FriendSent(peer, id) => self.friend_outbox.delivered(&peer, &id),
             Update::Unsent(address, draft) => {
                 if draft.forum_post {
                     if let Some(index) = self.index(&address)
@@ -2405,11 +2402,6 @@ impl Home {
                     if let Some(chat) = chat {
                         chat.unvote(me, &draft.id);
                     }
-                    return;
-                }
-                // A friend message has no composer to go back to: say it didn't go.
-                if draft.friend.is_some() {
-                    self.toast = Some((t!("friends.not_sent").into(), now + 6.0));
                     return;
                 }
                 // A poke's note doesn't belong in the composer, where it would go out as text.
