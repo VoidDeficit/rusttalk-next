@@ -185,6 +185,8 @@ pub struct Settings {
     pub bio: String,
     /// The custom status (#774), the same on every server. Synced.
     pub custom_status: crate::profile::CustomStatus,
+    /// Whether and how my local time shows on my profile (#779). Synced.
+    pub local_time: crate::profile::LocalTime,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
     /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
@@ -283,6 +285,7 @@ impl Default for Settings {
             display_name: String::new(),
             bio: String::new(),
             custom_status: Default::default(),
+            local_time: Default::default(),
             name_overrides: Vec::new(),
             server_order: Vec::new(),
             server_folders: Vec::new(),

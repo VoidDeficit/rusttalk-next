@@ -339,6 +339,8 @@ pub struct Directory {
     pub bios: bool,
     /// The server stores custom statuses (#774).
     pub statuses: bool,
+    /// The server stores local times (#779).
+    pub local_times: bool,
     /// This person has a name here this device can't read yet (no key for its
     /// epoch), so it must not be taken for having no name.
     pub my_name_hidden: bool,
@@ -736,6 +738,8 @@ pub struct Member {
     pub bio: Option<String>,
     /// Their custom status as sent; check [`crate::profile::CustomStatus::live`] before showing it.
     pub status: Option<crate::profile::CustomStatus>,
+    /// Their UTC offset in minutes, if they show their local time (#779).
+    pub local_time: Option<i16>,
     /// A moderator muted them in every voice channel.
     pub voice_muted: bool,
     /// While a moderator has them in a timeout: when it ends, in unix seconds.
@@ -1819,6 +1823,7 @@ mod tests {
             hide_offline,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -2187,6 +2192,7 @@ mod tests {
             hide_offline: false,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         }

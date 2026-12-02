@@ -1294,6 +1294,7 @@ mod tests {
             hide_offline: false,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         };

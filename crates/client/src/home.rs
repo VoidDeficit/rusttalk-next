@@ -218,6 +218,8 @@ pub struct Home {
     active_at: f64,
     /// When `expire_custom_status` last looked, in egui seconds.
     status_checked: f64,
+    /// The local time offset last sent to the servers, `None` before the first check.
+    published_offset: Option<Option<i16>>,
     /// How long the whole computer has been without input, so using other apps counts.
     system_idle: crate::idle::SystemIdle,
     pub layout: layout::Layout,
@@ -529,6 +531,7 @@ impl Home {
             status_unsent: HashSet::new(),
             active_at: 0.0,
             status_checked: f64::NEG_INFINITY,
+            published_offset: None,
             system_idle: crate::idle::SystemIdle::start(),
             layout,
             notify: Notify::open(&data_dir, notify::unix_now()),
@@ -966,6 +969,12 @@ impl Home {
             {
                 server.send(Command::SetCustomStatus(status));
             }
+            let stored = server.dir.local_times;
+            if let Some(offset) =
+                settings.reported_local_time(&server.address, mine.local_time, stored)
+            {
+                server.send(Command::SetLocalTime(offset));
+            }
         }
         self.voice.audio.set_settings(settings);
         self.publish_settings();
@@ -1001,6 +1010,46 @@ impl Home {
                 ui.ctx().request_repaint_after(Duration::from_secs(left));
             }
             _ => {}
+        }
+        self.follow_device_offset();
+    }
+
+    /// Show my local time or not, or pick its offset, on every server and my other devices.
+    pub fn set_local_time(&mut self, local_time: crate::profile::LocalTime) {
+        let device = crate::profile::device_offset();
+        self.published_offset = Some(local_time.published(device));
+        self.change_profile(|settings, servers| {
+            let offset = settings.set_local_time(local_time, device, servers.iter());
+            (servers.into_iter())
+                .map(|server| (server, Command::SetLocalTime(offset)))
+                .collect()
+        });
+    }
+
+    /// When my local time follows this device and its offset changes (daylight saving
+    /// time, travel), tell the servers. At start, servers that loaded are just told
+    /// when theirs differs, through what stays pending.
+    fn follow_device_offset(&mut self) {
+        let local_time = self.voice.audio.snapshot().local_time;
+        let device = crate::profile::device_offset();
+        let offset = local_time.published(device);
+        match self.published_offset {
+            Some(published) if published == offset => {}
+            Some(_) => self.set_local_time(local_time),
+            None => {
+                self.published_offset = Some(offset);
+                if offset.is_some() {
+                    let mut settings = self.voice.audio.settings();
+                    let servers: Vec<_> = self.servers.iter().map(|s| s.address.clone()).collect();
+                    settings.set_local_time(local_time, device, servers.iter());
+                    self.voice.audio.set_settings(settings);
+                    for index in 0..self.servers.len() {
+                        if self.servers[index].profile_ready() {
+                            self.profile_loaded(index);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -5969,6 +6018,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 hide_offline: false,
                 bio: None,
                 status: None,
+                local_time: None,
                 voice_muted: false,
                 timeout_until: None,
             })
@@ -8955,6 +9005,7 @@ mod tests {
                         hide_offline: false,
                         bio: None,
                         status: None,
+                        local_time: None,
                         voice_muted: false,
                         timeout_until: None,
                     }]
@@ -9041,6 +9092,7 @@ mod tests {
                 hide_offline: false,
                 bio: None,
                 status: None,
+                local_time: None,
                 voice_muted: false,
                 timeout_until: None,
             }]
@@ -9253,6 +9305,7 @@ mod tests {
             hide_offline: false,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -10027,6 +10080,7 @@ mod tests {
             hide_offline: false,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         }]

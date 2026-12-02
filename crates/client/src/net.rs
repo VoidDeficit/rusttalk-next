@@ -237,6 +237,8 @@ pub enum Command {
     SetBio(String),
     /// Set this person's custom status here; an empty one clears it.
     SetCustomStatus(crate::profile::CustomStatus),
+    /// Show my local time here as this UTC offset in minutes, or stop (`None`).
+    SetLocalTime(Option<i16>),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),
     /// Online, away or invisible.
@@ -1639,6 +1641,7 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         | Command::SetHideOffline(_)
         | Command::SetBio(_)
         | Command::SetCustomStatus(_)
+        | Command::SetLocalTime(_)
         | Command::CheckGone(..)
         | Command::Backfill(_) => {}
         Command::ShareApp(app) => {
@@ -3547,6 +3550,14 @@ async fn on_command(
             }
         }
         Command::SetCustomStatus(_) => {}
+        Command::SetLocalTime(offset) if client.has_space_key() => {
+            let sealed = offset.map(crate::profile::sealed_offset);
+            if let Err(error) = client.set_local_time(sealed.as_deref()).await {
+                tracing::warn!(error = %format_args!("{error:#}"), "setting local time failed");
+                ctx.send(Update::Failed(t!("net.local_time_failed").into()));
+            }
+        }
+        Command::SetLocalTime(_) => {}
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;

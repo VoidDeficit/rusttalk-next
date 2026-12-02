@@ -391,6 +391,7 @@ impl Listing {
                     roles: vec![],
                     bio: None,
                     status: None,
+                    local_time: None,
                     voice_muted: false,
                     timeout_until: None,
                 })

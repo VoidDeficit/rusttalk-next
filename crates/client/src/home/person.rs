@@ -205,6 +205,14 @@ impl<'a> Person<'a> {
             ui.add_space(ui::SPACE_S);
             super::custom_status::card(ui, status, now);
         }
+        if let Some(offset) = member.and_then(|m| m.local_time) {
+            ui.add_space(ui::SPACE_S);
+            let mine = crate::profile::device_offset();
+            let line = local_time_line(&name, offset, mine, self.me(), now);
+            ui.label(ui::caption(format!("🕒 {line}")));
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(30));
+        }
         let roles: Vec<_> = (dir.roles.iter())
             .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))
             .collect();
@@ -428,11 +436,49 @@ pub fn apply(home: &mut Home, index: usize, person: Id, pick: Pick, now: f64) {
     }
 }
 
+/// "3:12 AM for Ann · 9 h ahead of you": the time at their UTC `offset` and how it
+/// compares to `mine`. On your own card just the time.
+fn local_time_line(name: &str, offset: i16, mine: i16, me: bool, now: i64) -> String {
+    let at = chrono::DateTime::from_timestamp(now + i64::from(offset) * 60, 0)
+        .map(|at| crate::i18n::clock_time(at.time()))
+        .unwrap_or_default();
+    if me {
+        return t!("person.local_time_mine", time = at).to_string();
+    }
+    let time = t!("person.local_time", time = at, name = name);
+    let diff = offset - mine;
+    let (hours, minutes) = (diff.unsigned_abs() / 60, diff.unsigned_abs() % 60);
+    let span = match minutes {
+        0 => t!("person.hours", count = hours).to_string(),
+        _ => t!("person.hours_minutes", hours = hours, minutes = minutes).to_string(),
+    };
+    let relative = match diff {
+        0 => t!("person.same_time").to_string(),
+        1.. => t!("person.ahead", span = span).to_string(),
+        _ => t!("person.behind", span = span).to_string(),
+    };
+    format!("{time} · {relative}")
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::egui::{Sense, Vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use rusttalk_core::client::voice::VoiceStatus;
+
+    #[test]
+    fn the_card_says_how_far_ahead_or_behind_their_time_is() {
+        let noon = 12 * 3600;
+        let line = |offset, mine, me| super::local_time_line("Mia", offset, mine, me, noon);
+        let ahead = line(540, 0, false);
+        assert!(
+            ahead.contains("for Mia") && ahead.ends_with("9 h ahead of you"),
+            "{ahead}"
+        );
+        assert!(line(-330, 60, false).ends_with("6 h 30 min behind you"));
+        assert!(line(60, 60, false).ends_with("same time as you"));
+        assert!(line(60, 0, true).ends_with("for you"));
+    }
 
     use super::*;
     use crate::server::{Peer, Perms, Role, Status};
@@ -462,6 +508,7 @@ mod tests {
             hide_offline: false,
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         }
