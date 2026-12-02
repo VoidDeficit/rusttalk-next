@@ -1077,3 +1077,74 @@ fn a_banner_tops_every_profile_card() {
         }
     }
 }
+
+/// The banner editor (#782): Settings → Profile shows my banner with Edit; the editor
+/// changes the style and Save keeps it. Set `RUSTTALK_BANNER_EDITOR_SCREENSHOTS` to a
+/// folder to save captures in both themes at desktop and phone size.
+#[test]
+fn the_banner_editor_picks_a_style_and_saves_it() {
+    use crate::banner::Style;
+    let dir = std::env::var("RUSTTALK_BANNER_EDITOR_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            let mut h = demo_window(size, dark);
+            h.run_steps(3);
+            let save = |h: &mut Harness<'static, Option<Screen>>, part: &str| {
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}-{part}.png"))
+                        .unwrap();
+                }
+            };
+            home_mut(&mut h).settings = Some(Tab::Profile);
+            h.run_steps(4);
+            let edit = || {
+                egui_kittest::kittest::by()
+                    .role(egui::Role::Button)
+                    .label(t!("settings.banner_edit"))
+            };
+            // Phones open on the list of pages first; the profile is under My account.
+            if h.query(edit()).is_none() {
+                h.query_all_by_label(t!("settings.my_account"))
+                    .next()
+                    .expect("My account")
+                    .click();
+                h.run_steps(4);
+            }
+            h.get(edit()).scroll_to_me();
+            h.run_steps(3);
+            save(&mut h, "settings");
+            h.get(edit()).click();
+            h.run_steps(4);
+            // The demo key is random; pick a style its default banner doesn't already use.
+            let me = *home_mut(&mut h).identity.certificate.person_id();
+            let (style, label) = match crate::banner::Banner::from_key(&me).style {
+                Style::Pixels => (Style::Stars, t!("banner.stars")),
+                _ => (Style::Pixels, t!("banner.pixels")),
+            };
+            h.get_by_label(label).click();
+            h.run_steps(20);
+            save(&mut h, "editor");
+            h.get_by_label(t!("banner.save")).click();
+            h.run_steps(4);
+            let mine = home_mut(&mut h).voice.audio.settings().banner;
+            assert!(mine.chosen);
+            assert_eq!(mine.banner.style, style);
+        }
+    }
+}

@@ -108,6 +108,7 @@ struct Embeds<'a> {
 }
 const TOOLBAR_BUTTON: Vec2 = Vec2::new(30.0, 26.0);
 
+pub(crate) mod banner_editor;
 mod custom_status;
 pub(crate) mod embed;
 pub(crate) mod events;
@@ -192,6 +193,8 @@ pub struct Home {
     pub timeout: Option<admin::timeout::Dialog>,
     /// The open "Custom status" dialog (#774).
     custom_status: Option<custom_status::Dialog>,
+    /// The open banner editor (#782).
+    banner_editor: Option<banner_editor::Dialog>,
     /// The crop step for a picked profile picture or server icon.
     pub(crate) crop: Option<crate::crop::Crop>,
     /// My account: the default name being edited, and the bio as typed, unsaved.
@@ -518,6 +521,7 @@ impl Home {
             kick: None,
             timeout: None,
             custom_status: None,
+            banner_editor: None,
             crop: None,
             name_draft: None,
             bio_draft: None,
@@ -2865,6 +2869,7 @@ pub fn show(
     admin::kick_dialog(ui.ctx(), home);
     admin::timeout::dialog(ui.ctx(), home);
     custom_status::dialog(ui.ctx(), home);
+    banner_editor::dialog(ui.ctx(), home);
     switcher::show(ui.ctx(), home);
     action
 }

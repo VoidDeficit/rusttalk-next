@@ -19,6 +19,7 @@ Unreleased under the new version and date.
 - A short connection drop shows the server as reconnecting instead of offline, uploads keep going through it, and their percentage no longer jumps back.
 - Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.
 - Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
+- Pick your own profile banner in Settings → Profile: style, colours, mood and shape size, with Shuffle and a way back to the default.
 - Profile cards now have a banner on top. Everyone gets one made from their key, so no two look the same. It's drawn by the app, not uploaded.
 - Show your local time on your profile card, if you want: others see the time where you are and how far ahead or behind it is. It's off by default and only shares your offset from UTC.
 - Set a custom status with an emoji and a short text from the status menu. It can clear itself after 30 minutes, 1 or 4 hours or at midnight, and shows on your profile card, in the member list and in the bottom bar.
