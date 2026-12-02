@@ -1,0 +1,273 @@
+//! Guestbooks (#786): short notes from others on the back of a member's profile card,
+//! kept on this server only. The server stores ciphertext and decides who may write,
+//! approve, see and remove notes; apps learn of changes through `member_changed`.
+
+use axum::{
+    Json,
+    extract::{Path, State, rejection::JsonRejection},
+    http::{HeaderMap, StatusCode},
+};
+use rusttalk_core::{
+    auth::{decode, encode},
+    guestbook::{MAX_SHOWN, MAX_WAITING, Mode, Note, WAITING_SECONDS},
+    keys::Metadata,
+};
+use serde::Deserialize;
+use sqlx::{SqliteConnection, query, query_as, query_scalar};
+
+use crate::{
+    ApiError, ApiResult, App,
+    auth::{Actor, authenticate, authenticate_read},
+    keys, limits, metadata, payload,
+    roles::{self, Permission},
+    store::audit_details,
+    timeouts,
+};
+
+/// The stored form of a mode a member may pick.
+pub fn stored(mode: Mode) -> ApiResult<&'static str> {
+    match mode {
+        Mode::Off => Ok("off"),
+        Mode::Approve => Ok("approve"),
+        Mode::Open => Ok("open"),
+        Mode::Unknown => Err(ApiError::bad_request("invalid_guestbook_mode")),
+    }
+}
+
+pub fn mode(stored: &str) -> Mode {
+    match stored {
+        "off" => Mode::Off,
+        "open" => Mode::Open,
+        _ => Mode::Approve,
+    }
+}
+
+/// Drop waiting notes their owner never approved in time.
+async fn expire(db: &mut SqliteConnection, now: i64) -> ApiResult<()> {
+    query("DELETE FROM guestbook_notes WHERE NOT approved AND written_at <= ?")
+        .bind(now - WAITING_SECONDS)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The owner's mode, or `member_not_found`.
+async fn owner_mode(db: &mut SqliteConnection, owner: &[u8]) -> ApiResult<Mode> {
+    let stored: Option<String> =
+        query_scalar("SELECT guestbook_mode FROM members WHERE person_id = ?")
+            .bind(owner)
+            .fetch_optional(db)
+            .await?;
+    stored
+        .map(|stored| mode(&stored))
+        .ok_or_else(|| ApiError::not_found("member_not_found"))
+}
+
+/// How many notes in `owner`'s guestbook are shown and waiting, leaving out `writer`'s.
+async fn counts(db: &mut SqliteConnection, owner: &[u8], writer: &[u8]) -> ApiResult<(u32, u32)> {
+    let (shown, waiting): (i64, i64) = query_as(
+        "SELECT COALESCE(SUM(approved), 0), COALESCE(SUM(NOT approved), 0)
+         FROM guestbook_notes WHERE owner_id = ? AND writer_id <> ?",
+    )
+    .bind(owner)
+    .bind(writer)
+    .fetch_one(db)
+    .await?;
+    Ok((
+        u32::try_from(shown).unwrap_or(u32::MAX),
+        u32::try_from(waiting).unwrap_or(u32::MAX),
+    ))
+}
+
+/// Bump `owner`'s revision and tell everyone, after the caller's changes.
+async fn changed(app: &App, mut tx: crate::store::WriteTx, owner: &[u8]) -> ApiResult<()> {
+    query("UPDATE members SET guestbook_rev = guestbook_rev + 1 WHERE person_id = ?")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let profile = metadata::profile(&mut tx, owner).await?;
+    tx.commit().await?;
+    keys::profile_changed(app, owner, profile);
+    Ok(())
+}
+
+/// The notes in `owner`'s guestbook the actor may see: shown ones, unless it is off, plus
+/// waiting ones for the owner and each waiting note's writer.
+pub async fn list(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(owner): Path<String>,
+) -> ApiResult<Json<Vec<Note>>> {
+    let owner = decode::<32>(&owner)?;
+    let (mut tx, actor) = authenticate_read(&app, &headers).await?;
+    let mode = owner_mode(&mut tx, &owner).await?;
+    let is_owner = actor.person == owner;
+    let rows: Vec<(Vec<u8>, Vec<u8>, i64, bool)> = query_as(
+        "SELECT writer_id, note_ct, written_at, approved FROM guestbook_notes
+         WHERE owner_id = ? AND (approved OR written_at > ?)
+           AND (? OR writer_id = ? OR (approved AND ?))
+         ORDER BY written_at DESC, writer_id",
+    )
+    .bind(owner.as_slice())
+    .bind(actor.at - WAITING_SECONDS)
+    .bind(is_owner)
+    .bind(actor.person.as_slice())
+    .bind(mode != Mode::Off)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(writer, note, written_at, approved)| Note {
+                writer: encode(&writer),
+                note_ct: encode(&note),
+                written_at,
+                approved,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct NewNote {
+    /// `Metadata::GuestbookNote` under owner || writer.
+    note_ct: String,
+}
+
+/// Write or replace the actor's note in `owner`'s guestbook. With approval on, a new or
+/// changed note waits for the owner again.
+pub async fn write(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(owner): Path<String>,
+    body: Result<Json<NewNote>, JsonRejection>,
+) -> ApiResult<StatusCode> {
+    let NewNote { note_ct } = payload(body)?;
+    let owner = decode::<32>(&owner)?;
+    let (mut tx, actor) = authenticate(&app, &headers).await?;
+    if actor.person == owner {
+        return Err(ApiError::bad_request("own_guestbook"));
+    }
+    app.limits.check(&actor, limits::Action::Post)?;
+    timeouts::refuse(&mut tx, &actor.person).await?;
+    let mode = owner_mode(&mut tx, &owner).await?;
+    let approved = match mode {
+        Mode::Open => true,
+        Mode::Approve => false,
+        Mode::Off | Mode::Unknown => return Err(ApiError::forbidden("guestbook_off")),
+    };
+    let epoch = keys::space_epoch(&mut tx, &app).await?;
+    let note = metadata::checked(Metadata::GuestbookNote, epoch, note_ct)?;
+    expire(&mut tx, actor.at).await?;
+    let (shown, waiting) = counts(&mut tx, &owner, &actor.person).await?;
+    if (approved && shown >= MAX_SHOWN) || (!approved && waiting >= MAX_WAITING) {
+        return Err(keys::conflict("guestbook_full"));
+    }
+    query(
+        "INSERT INTO guestbook_notes (owner_id, writer_id, note_ct, written_at, approved)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (owner_id, writer_id) DO UPDATE SET note_ct = excluded.note_ct,
+            written_at = excluded.written_at, approved = excluded.approved",
+    )
+    .bind(owner.as_slice())
+    .bind(actor.person.as_slice())
+    .bind(note)
+    .bind(actor.at)
+    .bind(approved)
+    .execute(&mut *tx)
+    .await?;
+    changed(&app, tx, &owner).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether the actor may remove `writer`'s note from `owner`'s guestbook, and whether it
+/// is a moderator's removal (audited).
+async fn may_remove(
+    db: &mut SqliteConnection,
+    actor: &Actor,
+    owner: &[u8],
+    writer: &[u8],
+) -> ApiResult<bool> {
+    if actor.person == owner || actor.person == writer {
+        return Ok(false);
+    }
+    roles::authority(db, &actor.person)
+        .await?
+        .require(Permission::DeleteMessages)?;
+    Ok(true)
+}
+
+/// Remove a note: the writer withdraws it, the owner deletes it, or a moderator removes it.
+pub async fn remove(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((owner, writer)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let (owner, writer) = (decode::<32>(&owner)?, decode::<32>(&writer)?);
+    let (mut tx, actor) = authenticate(&app, &headers).await?;
+    app.limits.check(&actor, limits::Action::Delete)?;
+    let moderated = may_remove(&mut tx, &actor, &owner, &writer).await?;
+    let removed = query("DELETE FROM guestbook_notes WHERE owner_id = ? AND writer_id = ?")
+        .bind(owner.as_slice())
+        .bind(writer.as_slice())
+        .execute(&mut *tx)
+        .await?;
+    if removed.rows_affected() == 0 {
+        return Err(ApiError::not_found("note_not_found"));
+    }
+    if moderated {
+        // Whose note in whose guestbook, never what it said.
+        audit_details(
+            &mut tx,
+            &actor.person,
+            "guestbook_note_removed",
+            Some(&writer),
+            None,
+            Some(serde_json::json!({ "owner": encode(&owner) })),
+            actor.at,
+        )
+        .await?;
+    }
+    changed(&app, tx, &owner).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Show a waiting note in the actor's own guestbook.
+pub async fn approve(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(writer): Path<String>,
+) -> ApiResult<StatusCode> {
+    let writer = decode::<32>(&writer)?;
+    let (mut tx, actor) = authenticate(&app, &headers).await?;
+    expire(&mut tx, actor.at).await?;
+    let (shown, _) = counts(&mut tx, &actor.person, &writer).await?;
+    if shown >= MAX_SHOWN {
+        return Err(keys::conflict("guestbook_full"));
+    }
+    let approved = query(
+        "UPDATE guestbook_notes SET approved = TRUE
+         WHERE owner_id = ? AND writer_id = ? AND NOT approved",
+    )
+    .bind(actor.person.as_slice())
+    .bind(writer.as_slice())
+    .execute(&mut *tx)
+    .await?;
+    if approved.rows_affected() == 0 {
+        return Err(ApiError::not_found("note_not_found"));
+    }
+    changed(&app, tx, &actor.person).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A guestbook at a glance from its stored mode, revision and shown count.
+pub fn state(stored: &str, rev: i64, shown: i64) -> rusttalk_core::guestbook::State {
+    rusttalk_core::guestbook::State {
+        mode: mode(stored),
+        shown: u32::try_from(shown).unwrap_or(0),
+        rev,
+    }
+}
+
+#[cfg(test)]
+mod tests;

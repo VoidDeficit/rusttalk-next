@@ -1707,6 +1707,74 @@ impl<'a> KeyClient<'a> {
         Ok(())
     }
 
+    /// Who may write in this member's guestbook on this server (#786).
+    pub async fn set_guestbook_mode(&self, mode: crate::guestbook::Mode) -> Result<()> {
+        self.request(Method::PUT, "/v1/me/profile")
+            .json(&json!({"guestbook_mode": mode}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// The notes in `owner`'s guestbook this member may see, still sealed.
+    pub async fn guestbook(&self, owner: &PersonId) -> Result<Vec<crate::guestbook::Note>> {
+        let path = format!("/v1/members/{}/guestbook", encode(owner));
+        Ok(self
+            .request(Method::GET, &path)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    /// Write or replace my note in `owner`'s guestbook. The plaintext format is the app's.
+    pub async fn write_guestbook_note(&self, owner: &PersonId, note: &[u8]) -> Result<()> {
+        let me = self.identity.certificate.person_id();
+        let id = crate::guestbook::note_id(owner, me);
+        let note_ct = self.encrypt_metadata(Metadata::GuestbookNote, &id, note)?;
+        let path = format!("/v1/members/{}/guestbook", encode(owner));
+        self.request(Method::PUT, &path)
+            .json(&json!({"note_ct": note_ct}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// Open a note listed for `owner`'s guestbook.
+    pub fn open_guestbook_note(
+        &self,
+        owner: &PersonId,
+        note: &crate::guestbook::Note,
+    ) -> Result<Vec<u8>> {
+        let writer = decode::<32>(&note.writer)?;
+        let id = crate::guestbook::note_id(owner, &writer);
+        self.decrypt_metadata(Metadata::GuestbookNote, &id, &note.note_ct)
+    }
+
+    /// Remove `writer`'s note from `owner`'s guestbook: my own note, any note in my
+    /// guestbook, or, with Delete Messages, anyone's.
+    pub async fn remove_guestbook_note(&self, owner: &PersonId, writer: &PersonId) -> Result<()> {
+        let path = format!("/v1/members/{}/guestbook/{}", encode(owner), encode(writer));
+        self.request(Method::DELETE, &path)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// Show a waiting note from `writer` in my guestbook.
+    pub async fn approve_guestbook_note(&self, writer: &PersonId) -> Result<()> {
+        let path = format!("/v1/me/guestbook/{}/approve", encode(writer));
+        self.request(Method::POST, &path)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Create a category with an encrypted name.
     pub async fn create_category(&self, name: &[u8]) -> Result<[u8; 32]> {
         let id = *keys::random_key()?;
