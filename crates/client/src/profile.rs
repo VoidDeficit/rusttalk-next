@@ -265,6 +265,7 @@ impl Settings {
     }
 
     /// The person picked who may write in their guestbook: every server gets it.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn set_guestbook_mode<'a>(
         &mut self,
         mode: rusttalk_core::guestbook::Mode,

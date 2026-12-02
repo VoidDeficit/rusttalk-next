@@ -245,8 +245,10 @@ pub enum Command {
     /// Who may write in my guestbook here (#786).
     SetGuestbookMode(rusttalk_core::guestbook::Mode),
     /// Load the notes of this person's guestbook I may see.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     LoadGuestbook(Id),
     /// Change this person's guestbook: my note, or theirs if it's mine.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     Guestbook(Id, guestbook::Change),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),

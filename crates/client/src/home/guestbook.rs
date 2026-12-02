@@ -26,6 +26,7 @@ pub struct Cache {
 struct Book {
     notes: Option<Vec<Note>>,
     /// The revision last asked for, so a load goes out once per change.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     asked: Option<i64>,
 }
 
@@ -40,6 +41,7 @@ impl Home {
     /// The notes I can see in `owner`'s guestbook on server `index`, newest first, or
     /// `None` until they are loaded or when the server has no guestbooks. Loads them
     /// when they are new or changed.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn guestbook(&mut self, index: usize, owner: Id) -> Option<&[Note]> {
         let server = self.servers.get(index)?;
         let state = server.member(&owner)?.guestbook?;
@@ -65,6 +67,7 @@ impl Home {
     }
 
     /// Change `owner`'s guestbook on server `index`.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn change_guestbook(&mut self, index: usize, owner: Id, change: Change) {
         if let Some(server) = self.servers.get(index) {
             server.send(Command::Guestbook(owner, change));
@@ -72,6 +75,7 @@ impl Home {
     }
 
     /// Who may write in my guestbook, on every server and my other devices.
+    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn set_guestbook_mode(&mut self, mode: Mode) {
         self.change_profile(|settings, servers| {
             settings.set_guestbook_mode(mode, servers.iter());
