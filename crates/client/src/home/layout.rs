@@ -21,6 +21,9 @@ pub const SPLIT: f32 = 0.55;
 pub const SPLIT_RANGE: RangeInclusive<f32> = 0.2..=0.8;
 /// The gap between call and chat that holds the divider.
 const DIVIDER: f32 = 12.0;
+/// The least height the call keeps over the chat below it: the strips for its
+/// header and chat button, and a row of tiles between them.
+const MIN_CALL_HEIGHT: f32 = 160.0;
 pub const SPLIT_BUTTON: Vec2 = Vec2::new(30.0, 26.0);
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,7 +99,9 @@ pub fn split(area: Rect, split: &Split) -> (Option<Rect>, Option<Rect>, Option<R
             Some(Rect::from_min_max(pos2(x + half, area.top()), area.max)),
         )
     } else {
-        let y = area.top() + area.height() * ratio;
+        // Never so short that the tiles shrink to nothing; the chat keeps half.
+        let least = MIN_CALL_HEIGHT.min(area.height() / 2.0);
+        let y = (area.top() + area.height() * ratio).max(area.top() + least);
         (
             Some(Rect::from_min_max(area.min, pos2(area.right(), y - half))),
             Some(Rect::from_x_y_ranges(area.x_range(), y - half..=y + half)),

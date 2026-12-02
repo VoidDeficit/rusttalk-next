@@ -61,7 +61,8 @@ pub mod terminal;
 pub use panel::{Link, call_bar, device_choices, phone_controls};
 pub use share_picker::screen_dialog;
 pub use stage::{
-    Stage, full_view, keep_clear, phone_self_view, stage, stage_tools, whole_controls,
+    Stage, full_view, keep_clear, phone_self_view, stage, stage_tools, stage_tools_menu,
+    whole_controls,
 };
 
 pub struct Voice {

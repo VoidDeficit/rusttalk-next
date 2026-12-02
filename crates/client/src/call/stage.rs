@@ -682,6 +682,40 @@ pub fn stage_tools(
     }
 }
 
+/// `stage_tools` as one menu, for a header too narrow for all its buttons.
+pub fn stage_tools_menu(
+    ui: &mut Ui,
+    stage: &mut Stage,
+    video_only: &mut bool,
+    joined: bool,
+    size: Vec2,
+) {
+    let button = ui::icon_button(ui, "…", t!("call.more"), Look::Ghost, size);
+    ui::menu_below(&button, |m| {
+        if joined {
+            let label = if stage.whole {
+                t!("call.exit_full_screen")
+            } else {
+                t!("call.full_screen")
+            };
+            if m.item("⛶", label).clicked() {
+                stage.whole ^= true;
+            }
+        }
+        let presenting = ui::Item::new("🖥", t!("call.presentation_mode"))
+            .checked(stage.presenting)
+            .enabled(joined && stage.presentable);
+        if m.add(presenting).clicked() {
+            stage.presenting ^= true;
+            stage.focus = None;
+        }
+        let video = ui::Item::new("📷", t!("call.show_only_video")).checked(*video_only);
+        if m.add(video).clicked() {
+            *video_only ^= true;
+        }
+    });
+}
+
 /// The stage for a voice channel, filling `ui`: tiles, bubbles, its toolbar and,
 /// before joining, t!("call.join_voice").
 pub fn stage(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {

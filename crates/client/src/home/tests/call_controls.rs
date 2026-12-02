@@ -977,3 +977,105 @@ fn a_narrow_call_keeps_the_full_header() {
         capture(&mut h, size, dark, "narrow-call");
     }
 }
+
+/// A short window with the chat below a call dragged small still shows the tiles:
+/// the call keeps room for its header, its chat button and a row of tiles.
+#[test]
+fn a_short_call_over_the_chat_keeps_its_tiles() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(760.0, 480.0);
+    let mut h = in_call(true, size, data.path());
+    let split = &mut h.state_mut().as_mut().unwrap().0.layout.split;
+    split.chat_hidden = false;
+    split.side_by_side = false;
+    split.ratio = 0.2;
+    h.run_steps(4);
+    let tile = h
+        .get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap();
+    assert!(tile.height() >= 40.0 && tile.width() >= 40.0, "{tile:?}");
+    capture(&mut h, size, true, "short-call");
+}
+
+/// With the chat beside a narrow call and the member list open, the header is
+/// too narrow for all eight buttons: the call's own go in one menu, and every
+/// button stays inside the pane.
+#[test]
+fn a_narrow_header_keeps_every_button_inside() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(820.0, 1180.0);
+    let mut h = in_call(true, size, data.path());
+    {
+        let layout = &mut h.state_mut().as_mut().unwrap().0.layout;
+        layout.split.chat_hidden = false;
+        layout.split.side_by_side = true;
+        layout.split.ratio = 0.2;
+        if !layout.members_shown() {
+            layout.toggle_members();
+        }
+    }
+    h.run_steps(4);
+    let layout = &home(&h).layout;
+    assert!(layout.members_shown());
+    let left = RAIL_WIDTH + layout.channels;
+    let right = size.x - layout.members;
+    for label in [
+        t!("layout.hide_members"),
+        t!("layout.chat_below"),
+        t!("layout.hide_call"),
+        t!("call.more"),
+        t!("files.shared_show"),
+        t!("gallery.show"),
+    ] {
+        // The header's own: the voice panel has a More button too.
+        let button = (h.query_all_by_label(label).map(|node| node.rect()))
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap();
+        assert!(
+            button.left() >= left && button.right() <= right,
+            "{label} at {button:?} is outside {left}..{right}"
+        );
+    }
+    capture(&mut h, size, true, "narrow-header");
+    (h.query_all_by_label(t!("call.more")))
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .unwrap()
+        .click();
+    h.run_steps(3);
+    h.get_by_label(t!("call.full_screen")).click();
+    h.run_steps(3);
+    assert!(home(&h).voice.stage.whole);
+}
+
+/// Enter on the chat button shows the chat, and a second Enter hides it again:
+/// the new chat pane doesn't hand the button's focus to the member list's.
+#[test]
+fn two_enters_on_the_chat_button_toggle_the_chat() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    h.state_mut().as_mut().unwrap().0.layout.split.chat_hidden = true;
+    h.run_steps(4);
+    let members = home(&h).layout.members_shown();
+    h.get_by_label(t!("layout.show_chat")).focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(
+        !home(&h).layout.call_split().chat_hidden,
+        "first Enter shows it"
+    );
+    assert!(
+        h.get_by_label(t!("layout.hide_chat")).is_focused(),
+        "keeps focus"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(
+        home(&h).layout.call_split().chat_hidden,
+        "second Enter hides it"
+    );
+    assert_eq!(home(&h).layout.members_shown(), members);
+}

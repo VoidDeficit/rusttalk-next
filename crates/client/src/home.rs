@@ -4874,6 +4874,9 @@ const FLOATING_HEADER: f32 = 44.0;
 /// The narrowest call the header floats over: its eight buttons take about 240
 /// points, and the channel's name needs some room too.
 const FLOATING_MIN_WIDTH: f32 = 360.0;
+/// The narrowest header that fits all eight buttons (with spacing, about 300
+/// points) beside a short name.
+const NARROW_HEADER: f32 = 320.0;
 
 /// A voice channel's header floating over its call, `fade` faded: a dark band along
 /// the call's top with the name, the files buttons and `controls`.
@@ -4898,7 +4901,8 @@ fn floating_header(
     ui.painter().rect_filled(band, corners, shade);
     let inner = band.shrink2(Vec2::new(ui::SPACE_S, 0.0));
     let layout = Layout::right_to_left(Align::Center);
-    let mut header = ui.new_child(UiBuilder::new().max_rect(inner).layout(layout));
+    let builder = UiBuilder::new().scope_id(egui::Id::unique("call floating header"));
+    let mut header = ui.new_child(builder.max_rect(inner).layout(layout));
     header.multiply_opacity(fade);
     controls(&mut header, home);
     files_button(&mut header, channel);
@@ -4925,6 +4929,9 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
     let title = format!("🔊 {title}");
     let mut join = false;
     let mut split = home.layout.call_split();
+    // A header too narrow for all eight buttons keeps the call's own in one menu,
+    // so none is cut off.
+    let narrow_header = ui.available_width() < NARROW_HEADER;
     // The header's buttons, right to left. True when Join voice was clicked.
     let controls = |ui: &mut Ui, home: &mut Home, split: &mut layout::Split| {
         layout::members_button(ui, &mut home.layout);
@@ -4935,7 +4942,12 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
             if !split.stage_hidden {
                 ui.add_space(ui::SPACE_S);
                 let stage = &mut home.voice.stage;
-                call::stage_tools(
+                let tools = if narrow_header {
+                    call::stage_tools_menu
+                } else {
+                    call::stage_tools
+                };
+                tools(
                     ui,
                     stage,
                     &mut split.video_only,
@@ -4981,7 +4993,8 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         let top = area.bottom() - ui::TOUCH_TARGET;
         let bar = Rect::from_min_max(egui::pos2(area.left(), top), area.max);
         area.max.y = top - ui::SPACE_S;
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(bar));
+        let builder = UiBuilder::new().scope_id(egui::Id::unique("call phone controls"));
+        let mut ui = ui.new_child(builder.max_rect(bar));
         call::phone_controls(&mut ui, home);
     }
     let (stage, divider, chat) = if occupied {
@@ -5069,7 +5082,10 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
             });
         }
         // Show or hide the chat, at the call's bottom left.
-        let mut corner_ui = ui.new_child(UiBuilder::new().max_rect(corner));
+        // Fixed ids, not counted by place: showing the chat adds panes before
+        // these, and a button would hand its keyboard focus to another.
+        let builder = UiBuilder::new().scope_id(egui::Id::unique("call chat button"));
+        let mut corner_ui = ui.new_child(builder.max_rect(corner));
         corner_ui.multiply_opacity(fade);
         layout::chat_button(&mut corner_ui, &mut split, size);
         home.layout.set_call_split(split);
