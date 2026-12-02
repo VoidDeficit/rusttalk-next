@@ -1870,7 +1870,6 @@ fn delay_due(
     }
 }
 
-/// The wait before the next recovery attempt: 15 s, doubling up to 16 min.
 /// How long to wait before wrapping. Every online member sees the same need; a random
 /// pause lets one wrap and the rest skip. With `defer_wraps` it only sets when the
 /// deferred sync runs, so a smarter order (say, per device) can replace it here.
@@ -1881,6 +1880,7 @@ fn wrap_pause() -> Result<Duration> {
     ))
 }
 
+/// The wait before the next recovery attempt: 15 s, doubling up to 16 min.
 fn backoff(tries: u32) -> Duration {
     Duration::from_secs(15 << tries.saturating_sub(1).min(6))
 }

@@ -1195,6 +1195,28 @@ impl Home {
         self.notify.arrived(&address, channel, msg.at, mention);
     }
 
+    /// A channel's newest page came. Its newest record counts like the unread check after
+    /// connecting counts it, so the read mark covers it once on screen, and a late check
+    /// result for it can't mark it unread again.
+    fn newest_shown(&mut self, index: usize, channel: Id, items: &[Msg]) {
+        let Some(newest) = items.iter().max_by_key(|msg| msg.at) else {
+            return;
+        };
+        let me = *self.identity.certificate.person_id();
+        if newest.person == me || self.is_blocked(&newest.person) {
+            return;
+        }
+        if let Some(peer) = self.dm_peer(index, &channel)
+            && (newest.backfilled
+                || newest.person != peer
+                || matches!(newest.body, Body::Poke(_) | Body::VoiceRequest(_)))
+        {
+            return;
+        }
+        let address = self.servers[index].address.clone();
+        self.notify.arrived(&address, channel, newest.at, false);
+    }
+
     /// Change a server's notification rule, or a channel's.
     fn set_rule(&mut self, index: usize, channel: Option<Id>, rule: notify::Rule) {
         let mut prefs = self.notify.prefs().clone();
@@ -1694,6 +1716,9 @@ impl Home {
                 let Some(index) = self.index(&server) else {
                     return;
                 };
+                if !older {
+                    self.newest_shown(index, channel, &items);
+                }
                 if let Some(peer) = self.dm_peer(index, &channel) {
                     for msg in &items {
                         if matches!(
@@ -1760,9 +1785,9 @@ impl Home {
                     self.arrived(ctx, index, channel, msg);
                 }
             }
-            Update::Latest(address, asked, found) => {
+            Update::Latest(address, found) => {
                 for (channel, at) in found {
-                    self.notify.latest(&address, channel, at, asked);
+                    self.notify.arrived(&address, channel, at, false);
                 }
             }
             Update::Deleted(address, channel, id) => {
@@ -8783,6 +8808,7 @@ mod tests {
     mod takedown;
     mod timeouts;
     mod touch;
+    mod unread_check;
     mod uploads;
     mod voice_limit;
 

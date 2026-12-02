@@ -459,9 +459,8 @@ pub enum Update {
     PageFailed(Url, Id, bool),
     /// A new message in any readable channel or DM, for unread marks and notifications.
     Arrived(Url, Id, Msg),
-    /// The newest message time from someone else per channel, after (re)connecting, as
-    /// asked at that unix time.
-    Latest(Url, i64, Vec<(Id, i64)>),
+    /// The newest message time from someone else per channel, after (re)connecting.
+    Latest(Url, Vec<(Id, i64)>),
     /// This person left the server; remove it here too.
     Left(Url),
     /// A member came online, went away or offline.
@@ -2522,8 +2521,8 @@ async fn reload_pages(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &
 enum Warmed {
     /// Each voice channel's roster.
     Rooms(Vec<(Id, Result<VoiceRoster>)>),
-    /// When asked, and each channel's newest record with the DM peer it must come from.
-    Latest(i64, Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
+    /// Each channel's newest record, with the DM peer it must come from.
+    Latest(Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
     Pictures(Result<directory::FoundPictures>),
     Decoded(Result<directory::Decoded>),
     Saved(Result<()>),
@@ -2572,11 +2571,9 @@ fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<W
                 .map(|channel| (channel.id, None))
                 .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
                 .collect();
-            let asked = now();
             tasks.spawn(async move {
                 let files = &files;
                 Warmed::Latest(
-                    asked,
                     bounded(
                         (channels.into_iter())
                             .map(|(channel, peer)| async move {
@@ -2615,7 +2612,7 @@ async fn warmed(
                 voice::send_room(ctx, url, client, state, channel);
             }
         }
-        Warmed::Latest(asked, pages) => {
+        Warmed::Latest(pages) => {
             let me = *client.identity.certificate.person_id();
             let mut found = Vec::new();
             for (channel, peer, page) in pages {
@@ -2646,7 +2643,7 @@ async fn warmed(
                 }
             }
             // Unread marks only move forward, so a live message meanwhile stays newer.
-            ctx.send(Update::Latest(url.clone(), asked, found));
+            ctx.send(Update::Latest(url.clone(), found));
         }
         Warmed::Pictures(Ok(found)) => {
             let decode = directory::open_pictures(client, found);

@@ -316,8 +316,6 @@ pub struct Activity {
     /// The newest message from someone else, unix seconds.
     pub latest: i64,
     pub mentions: u32,
-    /// When it was last on screen, unix seconds.
-    pub viewed: i64,
 }
 
 /// A chat to open: server address and channel.
@@ -665,22 +663,11 @@ impl Notify {
         }
     }
 
-    /// The newest message from someone else as `asked` at that time, in a check after
-    /// connecting. A channel on screen since then already showed it, so it is read.
-    pub fn latest(&mut self, server: &Url, channel: Id, at: i64, asked: i64) {
-        let key = (server.clone(), channel);
-        let seen = self.activity.get(&key).is_some_and(|a| a.viewed >= asked);
-        self.arrived(server, channel, at, false);
-        if seen && at > self.read_until(server, &channel) {
-            self.saved.read.insert(read_key(server, &channel), at);
-            self.save_later();
-        }
-    }
-
     /// The channel is on screen: everything in it is read.
     pub fn mark_read(&mut self, server: &Url, channel: &Id) {
-        let activity = self.activity.entry((server.clone(), *channel)).or_default();
-        activity.viewed = unix_now();
+        let Some(activity) = self.activity.get_mut(&(server.clone(), *channel)) else {
+            return;
+        };
         activity.mentions = 0;
         let latest = activity.latest;
         if latest > self.read_until(server, channel) {
@@ -1149,30 +1136,6 @@ mod tests {
         assert!(notify.new_reminder(&url(), &event, NOW + 2, NOW + 50, false));
         notify.flush();
         assert!(Notify::open(dir.path(), NOW + 50).saved.reminded.is_empty());
-    }
-
-    #[test]
-    fn a_check_after_connecting_does_not_mark_a_channel_read_since() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut notify = Notify::open(dir.path(), NOW);
-        let (read, other) = ([2; 32], [3; 32]);
-        let asked = unix_now() - 10;
-        // Opened while the check ran: what it found was on screen.
-        notify.mark_read(&url(), &read);
-        notify.latest(&url(), read, NOW + 5, asked);
-        notify.latest(&url(), other, NOW + 5, asked);
-        assert!(!notify.unread(&url(), &read));
-        assert!(notify.unread(&url(), &other));
-        // ...and stays read for the next check, and on other devices.
-        notify.latest(&url(), read, NOW + 5, unix_now() + 10);
-        assert!(!notify.unread(&url(), &read));
-        assert_eq!(
-            notify.saved.read.get(&read_key(&url(), &read)),
-            Some(&(NOW + 5))
-        );
-        // Asked after it was on screen: counts.
-        notify.latest(&url(), read, NOW + 6, unix_now() + 10);
-        assert!(notify.unread(&url(), &read));
     }
 
     #[test]
