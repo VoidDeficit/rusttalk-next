@@ -185,13 +185,19 @@ fn shapes(rect: Rect, banner: &Banner) -> Vec<Shape> {
             }
         }
         Style::Pixels => {
-            let cell = 6.0 + 18.0 * coarse;
-            let (cols, rows) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
-            let fill = 0.15 + 0.6 * wild;
-            for index in 0..(cols * rows) {
-                if out.len() > MAX_SHAPES {
+            // Bigger cells on wide banners, so the cap never leaves the last rows empty.
+            let mut cell = 6.0 + 18.0 * coarse;
+            let grid = |cell: f32| ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+            for _ in 0..64 {
+                let (cols, rows) = grid(cell);
+                if cols.saturating_mul(rows) <= MAX_SHAPES {
                     break;
                 }
+                cell *= 1.1;
+            }
+            let (cols, rows) = grid(cell);
+            let fill = 0.15 + 0.6 * wild;
+            for index in 0..cols.saturating_mul(rows).min(MAX_SHAPES) {
                 let color = pick(&mut rng);
                 if rng.unit() > fill {
                     continue;
@@ -243,6 +249,20 @@ mod tests {
         assert!(usize::from(wild.palette) < palettes());
         assert_eq!(Banner::received(br#"{"style":"spirals"}"#), None);
         assert_eq!(Banner::received(b"\xff"), None);
+    }
+
+    #[test]
+    fn pixels_fill_a_wide_banner_to_the_bottom() {
+        let wide = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 80.0));
+        let banner = Banner {
+            style: Style::Pixels,
+            wild: SLIDER_MAX,
+            ..Banner::default()
+        };
+        let bottom = (shapes(wide, &banner).iter().skip(1))
+            .map(|shape| shape.visual_bounding_rect().bottom())
+            .fold(0.0, f32::max);
+        assert!(bottom > 60.0, "{bottom}");
     }
 
     #[test]
