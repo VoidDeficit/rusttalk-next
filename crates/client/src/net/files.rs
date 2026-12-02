@@ -50,6 +50,9 @@ pub(super) struct Jobs {
     fetching: HashMap<task::Id, Download>,
     /// Messages with files uploading, by `lane`, with the ones sent after them.
     lanes: HashMap<Id, Lane>,
+    /// Files being made ready to offer live (`photo_details::live_copy`), by task:
+    /// the channel and the file, to ask again after a reconnect.
+    preparing: HashMap<task::Id, (Id, PathBuf)>,
 }
 
 /// A download to ask for again. Not a `Command`: some commands (a screen to share)
@@ -78,6 +81,8 @@ enum Done {
     Uploaded(Box<Upload>),
     /// A file for a channel's shared files, uploaded but not shared yet.
     Stored(Result<Attachment>),
+    /// A file ready to offer live, or the problem to show.
+    Live(Result<crate::photo_details::LiveCopy, String>),
 }
 
 /// The message body with its uploaded files, and what to remove after sending; `None`
@@ -127,6 +132,8 @@ enum Work {
 pub(super) enum Finished {
     Message(Box<Message>),
     Share(Box<Stored>),
+    /// A file to offer live in this channel, or the problem to show.
+    Live(Id, Result<crate::photo_details::LiveCopy, String>),
 }
 
 /// A message whose files finished uploading, or failed to.
@@ -157,6 +164,7 @@ impl Default for Jobs {
             downloads: Arc::new(Semaphore::new(DOWNLOADS)),
             fetching: HashMap::new(),
             lanes: HashMap::new(),
+            preparing: HashMap::new(),
         }
     }
 }
@@ -249,6 +257,18 @@ impl Jobs {
         );
     }
 
+    /// Make a file ready to offer live off the loop, which goes on meanwhile; `next`
+    /// hands it back to offer.
+    pub(super) fn prepare_live(&mut self, channel: Id, path: PathBuf) {
+        let name = file_name(&path);
+        let original = path.clone();
+        let task = self.tasks.spawn(async move {
+            let live = task::spawn_blocking(move || crate::photo_details::live_copy(path, &name));
+            Done::Live(live.await.unwrap_or_else(|error| Err(error.to_string())))
+        });
+        self.preparing.insert(task.id(), (channel, original));
+    }
+
     pub(super) fn busy(&self) -> bool {
         !self.tasks.is_empty()
     }
@@ -268,6 +288,13 @@ impl Jobs {
                 originals.remember(original);
             }
             return None;
+        }
+        if let Some((channel, path)) = self.preparing.remove(&task) {
+            let live = match done {
+                Some(Done::Live(live)) => live,
+                _ => Err(t!("files.open_failed", name = file_name(&path))),
+            };
+            return Some(Finished::Live(channel, live));
         }
         let lane = (self.lanes.iter())
             .find(|(_, lane)| lane.task == task)
@@ -305,9 +332,15 @@ impl Jobs {
     pub(super) fn stop(&mut self) -> Vec<Command> {
         // Dropping the old set aborts its tasks.
         let Self {
-            fetching, lanes, ..
+            fetching,
+            lanes,
+            preparing,
+            ..
         } = std::mem::take(self);
         let mut again: Vec<Command> = fetching.into_values().map(Command::from).collect();
+        again.extend(
+            (preparing.into_values()).map(|(channel, path)| Command::SendLive(channel, path)),
+        );
         for (lane, Lane { work, waiting, .. }) in lanes {
             again.push(match work {
                 Work::Message {
@@ -1237,7 +1270,7 @@ mod tests {
     fn message(finished: Finished) -> Message {
         match finished {
             Finished::Message(message) => *message,
-            Finished::Share(_) => panic!("a share came back"),
+            Finished::Share(_) | Finished::Live(..) => panic!("not a message came back"),
         }
     }
 
@@ -1259,6 +1292,29 @@ mod tests {
 
     /// A message sent while files are being shared to its channel waits for them, so
     /// it doesn't take over their progress; a share waits for a message's files too.
+    /// Live files are made ready off the loop and handed back; a reconnect asks
+    /// for the ones still being made ready again.
+    #[tokio::test]
+    async fn live_files_are_made_ready_off_the_loop() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("notes.txt");
+        std::fs::write(&path, b"notes").unwrap();
+        let mut jobs = Jobs::default();
+        jobs.prepare_live([5; 32], path.clone());
+        let mut originals = ImageOriginals::default();
+        let Some(Finished::Live(channel, Ok(live))) = jobs.next(&mut originals).await else {
+            panic!("the live file wasn't handed back");
+        };
+        assert_eq!(channel, [5; 32]);
+        assert_eq!(std::fs::read(&live.path).unwrap(), b"notes");
+        assert!(!jobs.busy());
+        jobs.prepare_live([6; 32], path.clone());
+        let again = jobs.stop();
+        assert!(
+            matches!(again.as_slice(), [Command::SendLive(channel, again)] if *channel == [6; 32] && *again == path)
+        );
+    }
+
     #[tokio::test]
     async fn a_share_and_chat_uploads_in_one_channel_go_in_order() {
         let mut jobs = Jobs::default();

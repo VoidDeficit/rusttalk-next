@@ -345,12 +345,9 @@ fn jpeg(image: &AnyObject) -> Option<Vec<u8>> {
 
 /// Saves a taken photo in a temporary folder of its own, like a picked one.
 fn save_photo(bytes: Vec<u8>) -> Option<PathBuf> {
-    let from = std::env::temp_dir().join("rusttalk-camera.jpg");
-    if let Err(error) = fs::write(&from, bytes) {
-        tracing::warn!(%error, "saving a taken photo failed");
-        return None;
-    }
-    keep(&from, Some("photo"), true)
+    crate::files::keep_bytes("photo.jpg", &bytes)
+        .inspect_err(|error| tracing::warn!(%error, "saving a taken photo failed"))
+        .ok()
 }
 
 /// Shows `controller` over whatever shows now; false if nothing can present it.

@@ -65,7 +65,7 @@ fn clean(kind: Option<Kind>, bytes: &[u8]) -> Option<Vec<u8>> {
         Kind::Jpeg => strip_jpeg(bytes),
         Kind::Png => strip_png(bytes),
         Kind::Webp => strip_webp(bytes),
-        Kind::Heif | Kind::Other => None,
+        Kind::Heif | Kind::Raw | Kind::Other => None,
     }
 }
 
@@ -84,52 +84,75 @@ pub struct LiveCopy {
 
 /// The file to offer live. Unless details are kept, it goes as a snapshot, taken
 /// now, so what is checked is exactly what is sent, whatever later happens at the
-/// original path; a photo's snapshot is without its details.
-pub fn live_copy(path: PathBuf, name: &str) -> Result<LiveCopy, Unremovable> {
+/// original path; a photo's snapshot is without its details. The error is the
+/// message to show. Blocking: call off the serve loop.
+pub fn live_copy(path: PathBuf, name: &str) -> Result<LiveCopy, String> {
     if KEEP.load(Ordering::Relaxed) {
         return Ok(LiveCopy { path, copy: None });
     }
     stripped_copy(&path, name)
 }
 
-fn stripped_copy(path: &Path, name: &str) -> Result<LiveCopy, Unremovable> {
+fn stripped_copy(path: &Path, name: &str) -> Result<LiveCopy, String> {
+    let failed = |error: std::io::Error| {
+        tracing::warn!(%error, "copying a live file failed");
+        t!("files.open_failed", name = name).to_owned()
+    };
+    // One handle for checking, reading and copying, so the copy is what was checked.
+    let mut file = fs::File::open(path).map_err(failed)?;
+    let meta = file.metadata().map_err(failed)?;
+    if !meta.is_file() {
+        return Err(failed(std::io::ErrorKind::InvalidInput.into()));
+    }
+    let size = meta.len();
+    if size > rusttalk_core::messages::MAX_LIVE_FILE_SIZE {
+        return Err(t!("home.live_file_too_big").to_owned());
+    }
+    let probe = size.min(PROBE as u64);
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(probe)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 != probe {
+        return Err(failed(std::io::ErrorKind::UnexpectedEof.into()));
+    }
     let own = path
         .file_name()
         .map(|own| own.to_string_lossy().into_owned());
-    let snapshot =
-        crate::files::keep_picked(path, own.as_deref().unwrap_or("file")).map_err(|error| {
-            tracing::warn!(%error, "copying a live file failed");
-            refused(name)
-        })?;
-    // Removed on every way out but success, and with the offer after that.
-    let copy = crate::files::TempCopy(snapshot.clone());
-    let mut file = fs::File::open(&snapshot).map_err(|_| refused(name))?;
-    let size = file.metadata().map_err(|_| refused(name))?.len();
-    let probe = size.min(PROBE as u64);
-    let mut bytes = Vec::new();
-    match (&mut file).take(probe).read_to_end(&mut bytes) {
-        Ok(read) if read as u64 == probe => {}
-        _ => return Err(refused(name)),
-    }
+    let own = own.as_deref().unwrap_or("file");
     let kind = kind(&bytes, size);
-    if kind != Some(Kind::Other) {
-        if size > MAX_PHOTO {
-            return Err(refused(name));
+    let snapshot = match kind {
+        // Streamed on from the same handle, never all in memory.
+        Some(Kind::Other) => crate::files::keep_writing(own, |copy| {
+            std::io::Write::write_all(copy, &bytes)?;
+            let copied = std::io::copy(&mut (&mut file).take(size - probe), copy)?;
+            if copied != size - probe {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            Ok(())
+        })
+        .map_err(failed)?,
+        Some(Kind::Jpeg | Kind::Png | Kind::Webp) => {
+            // Refused before reading more than the probe.
+            if size > MAX_PHOTO {
+                return Err(refused(name).to_string());
+            }
+            file.take(size - probe)
+                .read_to_end(&mut bytes)
+                .map_err(failed)?;
+            if bytes.len() as u64 != size {
+                return Err(failed(std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            let stripped = clean(kind, &bytes).ok_or_else(|| refused(name).to_string())?;
+            drop(bytes);
+            crate::files::keep_bytes(own, &stripped).map_err(failed)?
         }
-        match file.take(size - probe).read_to_end(&mut bytes) {
-            Ok(_) if bytes.len() as u64 == size => {}
-            _ => return Err(refused(name)),
-        }
-        let stripped = clean(kind, &bytes).ok_or_else(|| refused(name))?;
-        drop(bytes);
-        fs::write(&snapshot, stripped).map_err(|error| {
-            tracing::warn!(%error, "saving a photo without its details failed");
-            refused(name)
-        })?;
-    }
+        Some(Kind::Heif | Kind::Raw) | None => return Err(refused(name).to_string()),
+    };
     Ok(LiveCopy {
+        copy: Some(crate::files::TempCopy(snapshot.clone())),
         path: snapshot,
-        copy: Some(copy),
     })
 }
 
@@ -153,6 +176,8 @@ enum Kind {
     Png,
     Webp,
     Heif,
+    /// TIFF, and the camera RAW files built on it (DNG, NEF, ARW, …): refused.
+    Raw,
     Other,
 }
 
@@ -167,6 +192,13 @@ fn kind(start: &[u8], size: u64) -> Option<Kind> {
     }
     if start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP") {
         return Some(Kind::Webp);
+    }
+    // Classic and big TIFF, either byte order.
+    if [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+        .iter()
+        .any(|magic| start.starts_with(*magic))
+    {
+        return Some(Kind::Raw);
     }
     if start.get(4..8) != Some(b"ftyp") {
         return Some(Kind::Other);
@@ -193,9 +225,10 @@ fn kind(start: &[u8], size: u64) -> Option<Kind> {
     })
 }
 
-const HEIF_BRANDS: [&[u8; 4]; 13] = [
+/// HEIF's brands, and Canon's CR3 RAW (`crx `), which is boxes too.
+const HEIF_BRANDS: [&[u8; 4]; 14] = [
     b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"hevm", b"hevs", b"mif1", b"mif2",
-    b"msf1", b"avif", b"avis",
+    b"msf1", b"avif", b"avis", b"crx ",
 ];
 
 /// The big-endian 32-bit number at `at`.
@@ -404,11 +437,18 @@ fn exif_orientation(exif: &[u8]) -> Option<Orientation> {
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// A PNG without its text (where XMP and camera notes go), time and EXIF chunks,
-/// keeping only the orientation; the other chunks are copied as they are, CRCs
-/// included, up to `IEND`. `None` when it can't be read or is cut short.
+/// The PNG chunks kept: the picture, its colours and animation. Everything else
+/// (EXIF, text and XMP, time, C2PA, signatures, makers' own) goes.
+const PNG_KEPT: [&[u8; 4]; 19] = [
+    b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"iCCP", b"sBIT", b"sRGB",
+    b"cICP", b"mDCV", b"cLLI", b"bKGD", b"hIST", b"pHYs", b"sPLT", b"acTL", b"fcTL",
+];
+
+/// A PNG with only the picture's own chunks (`PNG_KEPT`, and `fdAT`) and its
+/// orientation, copied as they are, CRCs included, up to `IEND`. `None` when it
+/// can't be read, is cut short or doesn't start with `IHDR`.
 fn strip_png(data: &[u8]) -> Option<Vec<u8>> {
-    if !data.starts_with(PNG) {
+    if !data.starts_with(PNG) || data.get(PNG.len() + 4..PNG.len() + 8) != Some(b"IHDR") {
         return None;
     }
     let mut out = Vec::with_capacity(data.len());
@@ -425,8 +465,10 @@ fn strip_png(data: &[u8]) -> Option<Vec<u8>> {
                 orientation = orientation.or(exif_orientation(&chunk[8..8 + length]));
                 exif_at.get_or_insert(out.len());
             }
-            b"tEXt" | b"zTXt" | b"iTXt" | b"tIME" => {}
-            _ => out.extend_from_slice(chunk),
+            kind if kind == b"fdAT" || PNG_KEPT.iter().any(|kept| kind == *kept) => {
+                out.extend_from_slice(chunk);
+            }
+            _ => {}
         }
         at = end;
         if kind == b"IEND" {
@@ -461,51 +503,86 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// A WebP without its EXIF and XMP chunks, keeping only the orientation, with its
-/// sizes and the extended header's flags to match. Anything after the RIFF data
-/// goes. `None` when it can't be read or is cut short.
-fn strip_webp(data: &[u8]) -> Option<Vec<u8>> {
-    const EXIF_FLAG: u8 = 0x08;
-    const XMP_FLAG: u8 = 0x04;
-    if !data.starts_with(b"RIFF") || data.get(8..12) != Some(b"WEBP") {
-        return None;
-    }
-    let size = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
-    let end = 8usize.checked_add(usize::try_from(size).ok()?)?;
-    if end > data.len() {
-        return None;
-    }
-    let mut out = data[..12].to_vec();
-    let (mut orientation, mut flags) = (None, None);
-    let mut at = 12;
+/// A WebP chunk: its type, contents and the whole of it, padding included.
+type WebpChunk = ([u8; 4], std::ops::Range<usize>, std::ops::Range<usize>);
+
+/// The chunks in `data[at..end]`; `None` when one runs past the end.
+fn webp_chunks(data: &[u8], mut at: usize, end: usize) -> Option<Vec<WebpChunk>> {
+    let mut chunks = Vec::new();
     while at < end {
-        let fourcc = data.get(at..at + 4)?;
-        let length = usize::try_from(u32::from_le_bytes(
-            data.get(at + 4..at + 8)?.try_into().ok()?,
-        ))
-        .ok()?;
+        let fourcc: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        let length = u32::from_le_bytes(data.get(at + 4..at + 8)?.try_into().ok()?);
+        let length = usize::try_from(length).ok()?;
         // Chunks are padded to an even length.
-        let next = at
-            .checked_add(8)?
+        let next = (at.checked_add(8)?)
             .checked_add(length)?
             .checked_add(length & 1)?;
         if next > end {
             return None;
         }
-        let chunk = &data[at..next];
-        match fourcc {
-            b"EXIF" => orientation = orientation.or(exif_orientation(&chunk[8..8 + length])),
-            b"XMP " => {}
+        chunks.push((fourcc, at + 8..at + 8 + length, at..next));
+        at = next;
+    }
+    Some(chunks)
+}
+
+/// A WebP with only the picture's own chunks and its orientation, its sizes and
+/// the extended header's flags to match: EXIF, XMP and anything else go, also from
+/// inside animation frames, as does anything after the RIFF data. `None` when it
+/// can't be read, is cut short, has two extended headers or no picture.
+fn strip_webp(data: &[u8]) -> Option<Vec<u8>> {
+    const EXIF_FLAG: u8 = 0x08;
+    const XMP_FLAG: u8 = 0x04;
+    const PICTURE: [&[u8; 4]; 2] = [b"VP8 ", b"VP8L"];
+    if !data.starts_with(b"RIFF") || data.get(8..12) != Some(b"WEBP") {
+        return None;
+    }
+    let size = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+    let end = 8usize.checked_add(usize::try_from(size).ok()?)?;
+    if end <= 12 || end > data.len() {
+        return None;
+    }
+    let mut out = data[..12].to_vec();
+    let (mut orientation, mut flags, mut picture) = (None, None, false);
+    for (fourcc, contents, whole) in webp_chunks(data, 12, end)? {
+        match &fourcc {
+            b"EXIF" => orientation = orientation.or(exif_orientation(&data[contents])),
             b"VP8X" => {
-                if length < 10 {
+                if flags.is_some() || contents.len() < 10 {
                     return None;
                 }
                 flags = Some(out.len() + 8);
-                out.extend_from_slice(chunk);
+                out.extend_from_slice(&data[whole]);
             }
-            _ => out.extend_from_slice(chunk),
+            b"ANMF" => {
+                // A frame: a 16-byte header, then the frame's own chunks.
+                let header = contents
+                    .start
+                    .checked_add(16)
+                    .filter(|&h| h <= contents.end)?;
+                let mut frame = data[contents.start..header].to_vec();
+                let mut framed = false;
+                for (fourcc, _, whole) in webp_chunks(data, header, contents.end)? {
+                    if fourcc == *b"ALPH" || PICTURE.contains(&&fourcc) {
+                        framed |= fourcc != *b"ALPH";
+                        frame.extend_from_slice(&data[whole]);
+                    }
+                }
+                picture |= framed;
+                out.extend_from_slice(b"ANMF");
+                out.extend_from_slice(&u32::try_from(frame.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&frame);
+            }
+            fourcc if PICTURE.contains(&fourcc) => {
+                picture = true;
+                out.extend_from_slice(&data[whole]);
+            }
+            b"ICCP" | b"ANIM" | b"ALPH" => out.extend_from_slice(&data[whole]),
+            _ => {}
         }
-        at = next;
+    }
+    if !picture {
+        return None;
     }
     if let Some(flags) = flags {
         out[flags] &= !(EXIF_FLAG | XMP_FLAG);
@@ -758,6 +835,105 @@ mod tests {
         assert_eq!((picture.width(), picture.height()), (8, 4));
     }
 
+    /// A PNG chunk, with its CRC.
+    fn png_chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
+        let typed = [kind, data].concat();
+        [
+            &(data.len() as u32).to_be_bytes()[..],
+            &typed,
+            &crc32(&typed).to_be_bytes(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn png_keeps_only_the_pictures_own_chunks() {
+        let png = tagged_png();
+        // C2PA, a maker's EXIF, a signature and Apple's IDAT index, after IHDR.
+        let extra = [
+            png_chunk(b"caBX", PLACE),
+            png_chunk(b"zxIf", PLACE),
+            png_chunk(b"dSIG", PLACE),
+            png_chunk(b"iDOT", &[0; 28]),
+        ]
+        .concat();
+        let original = [&png[..33], &extra, &png[33..]].concat();
+        let stripped = strip(original).unwrap();
+        for kind in [b"caBX", b"zxIf", b"dSIG", b"iDOT"] {
+            assert!(!contains(&stripped, kind));
+        }
+        assert!(!contains(&stripped, PLACE));
+        image::load_from_memory(&stripped).unwrap();
+        // Without IHDR first, it isn't a PNG this can clean.
+        let headless = [&png[..8], &png_chunk(b"tEXt", PLACE), &png[8..]].concat();
+        assert_eq!(strip(headless), None);
+    }
+
+    /// A RIFF chunk, padded.
+    fn riff_chunk(fourcc: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut chunk = [fourcc, &(data.len() as u32).to_le_bytes(), data].concat();
+        if data.len() % 2 == 1 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    /// `webp` with `chunks` added at its end, its RIFF size fixed.
+    fn with_chunks(webp: &[u8], chunks: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = [webp, &chunks.concat()].concat();
+        let size = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn webp_keeps_only_the_pictures_own_chunks() {
+        let original = with_chunks(
+            &tagged_webp(),
+            &[
+                riff_chunk(
+                    b"LIST",
+                    &[&b"INFO"[..], &riff_chunk(b"IART", PLACE)].concat(),
+                ),
+                riff_chunk(b"exif", PLACE),
+                riff_chunk(b"JUMB", PLACE),
+            ],
+        );
+        let stripped = strip(original).unwrap();
+        assert!(!contains(&stripped, PLACE));
+        for fourcc in [b"LIST", b"exif", b"JUMB"] {
+            assert!(!contains(&stripped, fourcc));
+        }
+        image::load_from_memory(&stripped).unwrap();
+    }
+
+    #[test]
+    fn broken_webps_are_refused() {
+        // A RIFF size of 4 or less: nothing after the header.
+        for size in 0u32..=4 {
+            let tiny = [&b"RIFF"[..], &size.to_le_bytes(), b"WEBP"].concat();
+            assert_eq!(strip(tiny), None);
+        }
+        // Two extended headers, or no picture at all.
+        let webp = tagged_webp();
+        let vp8x = webp[12..30].to_vec();
+        assert_eq!(&vp8x[..4], b"VP8X");
+        assert_eq!(strip(with_chunks(&webp, std::slice::from_ref(&vp8x))), None);
+        let header_only = with_chunks(&webp[..12], &[vp8x, riff_chunk(b"ICCP", b"icc!")]);
+        assert_eq!(strip(header_only), None);
+    }
+
+    #[test]
+    fn tiff_and_raw_files_are_refused() {
+        for magic in [&b"II*\0"[..], b"MM\0*", b"II+\0", b"MM\0+"] {
+            let raw = [magic, b"\x08\0\0\0", PLACE].concat();
+            assert_eq!(kind(&raw, raw.len() as u64), Some(Kind::Raw));
+            assert_eq!(strip(raw), None);
+        }
+        let cr3 = ftyp(&[b"crx ", b"isom"]);
+        assert_eq!(strip(cr3), None);
+    }
+
     #[test]
     fn broken_pngs_and_webps_never_panic() {
         for original in [tagged_png(), tagged_webp()] {
@@ -949,13 +1125,60 @@ mod tests {
         let live = stripped_copy(&webp_path, "shot.webp").unwrap();
         assert!(!contains(&std::fs::read(&live.path).unwrap(), PLACE));
         // A broken photo, HEIC and a missing file aren't offered, and leave nothing.
+        let unremovable = |name: &str| Unremovable(name.into()).to_string();
         let broken = data.path().join("broken.jpg");
         std::fs::write(&broken, b"\xFF\xD8\xFF\xE1\0\x01").unwrap();
-        assert!(stripped_copy(&broken, "broken.jpg").is_err());
+        let refused = stripped_copy(&broken, "broken.jpg").err();
+        assert_eq!(refused, Some(unremovable("broken.jpg")));
         let heic = data.path().join("IMG_2.HEIC");
         std::fs::write(&heic, ftyp(&[b"heic"])).unwrap();
-        assert!(stripped_copy(&heic, "IMG_2.HEIC").is_err());
-        assert!(stripped_copy(&data.path().join("gone.jpg"), "gone.jpg").is_err());
+        assert_eq!(
+            stripped_copy(&heic, "IMG_2.HEIC").err(),
+            Some(unremovable("IMG_2.HEIC"))
+        );
+        let raw = data.path().join("IMG_3.DNG");
+        std::fs::write(&raw, [&b"II*\0\x08\0\0\0"[..], PLACE].concat()).unwrap();
+        assert_eq!(
+            stripped_copy(&raw, "IMG_3.DNG").err(),
+            Some(unremovable("IMG_3.DNG"))
+        );
+        // A file that can't be read, or a folder, is a plain file problem.
+        let open_failed = |name: &str| t!("files.open_failed", name = name).to_owned();
+        let gone = stripped_copy(&data.path().join("gone.jpg"), "gone.jpg").err();
+        assert_eq!(gone, Some(open_failed("gone.jpg")));
+        assert_eq!(
+            stripped_copy(data.path(), "folder").err(),
+            Some(open_failed("folder"))
+        );
+        let leftovers = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            // The originals' own folder aside.
+            .filter(|entry| entry.path() != data.path())
+            .filter(|entry| {
+                std::fs::read_dir(entry.path()).is_ok_and(|mut files| {
+                    files.any(|file| {
+                        file.is_ok_and(|file| {
+                            ["broken.jpg", "IMG_2.HEIC", "IMG_3.DNG"]
+                                .contains(&file.file_name().to_string_lossy().as_ref())
+                        })
+                    })
+                })
+            })
+            .count();
+        assert_eq!(leftovers, 0, "nothing is copied before it is checked");
+    }
+
+    #[test]
+    fn live_files_too_big_are_refused_before_copying() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("huge.bin");
+        let file = std::fs::File::create(&path).unwrap();
+        // Sparse: nothing is written.
+        file.set_len(rusttalk_core::messages::MAX_LIVE_FILE_SIZE + 1)
+            .unwrap();
+        let refused = stripped_copy(&path, "huge.bin").err();
+        assert_eq!(refused.as_deref(), Some(t!("home.live_file_too_big")));
     }
 
     #[test]

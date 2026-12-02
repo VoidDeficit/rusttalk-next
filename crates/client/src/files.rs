@@ -910,7 +910,28 @@ pub fn keep_picked(from: &Path, name: &str) -> io::Result<PathBuf> {
     })
 }
 
-/// A file in a temporary folder of its own (`keep_picked`), removed with its
+/// Like `keep_picked`, for bytes made here (a taken photo).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn keep_bytes(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    keep_writing(name, |file| io::Write::write_all(file, bytes))
+}
+
+/// A new file in a fresh temporary folder, as `keep_picked`, that only this user
+/// may read from the start, filled by `write`.
+pub fn keep_writing(
+    name: &str,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    keep_as(name, |path| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        write(&mut options.open(path)?)
+    })
+}
+
+/// A file in a temporary folder of its own (`keep_writing`), removed with its
 /// folder when dropped: a live offer holds it while it lasts.
 pub struct TempCopy(pub PathBuf);
 

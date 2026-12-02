@@ -2229,6 +2229,21 @@ async fn uploaded(
         _sent,
     } = match done {
         files::Finished::Message(message) => *message,
+        files::Finished::Live(channel, live) => {
+            match live {
+                Ok(live) => {
+                    // The offer owns the copy: it goes when the offer fails or ends.
+                    let hold = live.copy.map(std::sync::Arc::new);
+                    let offered =
+                        voice::offer_chat_file(ctx, url, client, state, channel, live.path, hold);
+                    if let Err(error) = offered.await {
+                        report(ctx, error);
+                    }
+                }
+                Err(problem) => ctx.send(Update::Failed(problem)),
+            }
+            return;
+        }
         files::Finished::Share(stored) => {
             let waiting = files::stored(ctx, url, client, &mut state.jobs, *stored).await;
             for next in waiting {
@@ -2985,20 +3000,9 @@ async fn on_command(
                 ctx.send(Update::Failed(crate::route::media_error(&error)));
                 return Ok(());
             }
-            // A photo goes without its details, as a copy, so its size matches.
-            let name = files::file_name(&path);
-            let copy =
-                tokio::task::spawn_blocking(move || crate::photo_details::live_copy(path, &name));
-            let live = match copy.await? {
-                Ok(live) => live,
-                Err(unremovable) => {
-                    ctx.send(Update::Failed(unremovable.to_string()));
-                    return Ok(());
-                }
-            };
-            // The offer owns the copy: it goes when the offer fails or ends.
-            let hold = live.copy.map(std::sync::Arc::new);
-            voice::offer_chat_file(ctx, url, client, state, channel, live.path, hold).await?;
+            // Snapshotted (a photo without its details) off the loop; offered from
+            // `uploaded` once ready.
+            state.jobs.prepare_live(channel, path);
         }
         Command::AcceptFile(id, path) if state.transfers.get(&id).is_some_and(|t| t.chat) => {
             if let Err(error) = rusttalk_core::route::allow_realtime_media("Live file transfers") {
