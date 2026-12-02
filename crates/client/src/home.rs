@@ -1300,9 +1300,11 @@ impl Home {
             match to {
                 To::Channel(address, channel) => {
                     if let Some(index) = self.index(&address) {
+                        let me = *self.identity.certificate.person_id();
                         let server = &mut self.servers[index];
                         let chat = server.chats.entry(channel).or_default();
-                        forum::dispatch(chat, &server.commands, draft);
+                        let parts = (server.view_as.as_ref(), &server.commands);
+                        forum::dispatch(chat, parts, me, draft);
                     }
                 }
                 To::Dm(peer) => {
@@ -6896,10 +6898,15 @@ fn composer(
     let focused = field.has_focus() || field.lost_focus();
     // Up in an empty box edits your last message here, like other chat apps.
     if field.has_focus() && up && chat.draft.is_empty() && chat.editing.is_none() {
-        let last = chat.messages.iter().rev().find_map(|msg| match &msg.body {
+        // As it shows: with my edit on its way, and not while it is being deleted.
+        let last = (chat.messages.iter().rev()).find_map(|msg| match &msg.body {
             Body::Text(text)
-                if msg.person == dir.me && msg.live.is_none() && msg.sticker.is_none() =>
+                if msg.person == dir.me
+                    && msg.live.is_none()
+                    && msg.sticker.is_none()
+                    && !chat.deleting(&msg.id) =>
             {
+                let text = chat.edit_sending(msg).unwrap_or(text);
                 Some((
                     msg.id,
                     markdown::cached(ui, text).map_source(text, |s| emoji::plain(s).into_owned()),

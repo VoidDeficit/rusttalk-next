@@ -204,13 +204,22 @@ impl Server {
 
     /// `send`, returning whether it went: a role preview refuses most commands.
     pub fn sends(&self, command: Command) -> bool {
-        if let Some(view) = &self.view_as
+        Self::sends_in_parts(self.view_as.as_ref(), &self.commands, command)
+    }
+
+    /// `sends`, for a server whose chats are borrowed meanwhile.
+    pub fn sends_in_parts(
+        view_as: Option<&crate::home::view_as::ViewAs>,
+        commands: &UnboundedSender<Command>,
+        command: Command,
+    ) -> bool {
+        if let Some(view) = view_as
             && !crate::home::view_as::allowed(&command)
         {
             view.refuse();
             return false;
         }
-        Self::send_to(&self.commands, command)
+        Self::send_to(commands, command)
     }
 
     pub fn send_to(commands: &UnboundedSender<Command>, mut command: Command) -> bool {
@@ -1031,6 +1040,7 @@ struct SentEdit {
     person: Id,
     original: Id,
     text: String,
+    revision: u64,
     left: usize,
 }
 
@@ -1165,16 +1175,29 @@ impl Chat {
             person,
             original,
             text: draft.text.clone(),
+            revision: draft.revision,
             left: 1,
         });
     }
 
     /// The text of my newest edit of this message still on its way, shown in place
     /// of what the server has.
+    /// One that a newer confirmed edit outranks no longer shows.
     pub fn edit_sending(&self, msg: &Msg) -> Option<&str> {
-        (self.sent_edits.iter().rev())
-            .find(|sent| sent.original == msg.id && sent.person == msg.person)
-            .map(|sent| sent.text.as_str())
+        let rank = |sent: &SentEdit| {
+            (
+                true,
+                i64::try_from(sent.revision).unwrap_or(i64::MAX),
+                sent.id,
+            )
+        };
+        let newest = (self.sent_edits.iter())
+            .filter(|sent| sent.original == msg.id && sent.person == msg.person)
+            .max_by_key(|sent| rank(sent))?;
+        let confirmed = self.edited.get(&(msg.person, msg.id));
+        confirmed
+            .is_none_or(|shown| *shown < rank(newest))
+            .then_some(newest.text.as_str())
     }
 
     /// A send that went to `servers` servers (a DM's copies): it is taken back only
@@ -1193,15 +1216,18 @@ impl Chat {
     }
 
     /// An edit that failed on a server: once none is left, show what the server has.
-    pub fn unedit(&mut self, id: &Id) {
+    /// Returns whether another server may still take it.
+    pub fn unedit(&mut self, id: &Id) -> bool {
         let Some(at) = self.sent_edits.iter().position(|sent| sent.id == *id) else {
-            return;
+            return false;
         };
         let sent = &mut self.sent_edits[at];
         sent.left = sent.left.saturating_sub(1);
-        if sent.left == 0 {
+        let left = sent.left > 0;
+        if !left {
             self.sent_edits.remove(at);
         }
+        left
     }
 
     /// Count my vote or reaction at once, as if its record had come: the server's
@@ -1284,7 +1310,11 @@ impl Chat {
     /// Sending failed: mark it, keeping what was made for it (a link preview) for a
     /// retry. Returns the draft when it wasn't shown here.
     pub fn unsent(&mut self, draft: crate::net::Draft) -> Option<crate::net::Draft> {
-        self.unedit(&draft.id);
+        // An edit comes back only when no server took it nor may still take it.
+        if let Some(original) = draft.edit_of {
+            let taken = (self.revisions.get(&original)).is_some_and(|ids| ids.contains(&draft.id));
+            return (!self.unedit(&draft.id) && !taken).then_some(draft);
+        }
         let Some(out) = (self.outbox.iter_mut()).find(|out| out.draft.id == draft.id) else {
             return Some(draft);
         };

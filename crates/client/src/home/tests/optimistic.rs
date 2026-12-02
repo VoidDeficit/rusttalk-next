@@ -323,16 +323,18 @@ fn an_edit_and_a_delete_that_both_fail_show_the_servers_text() {
     assert!(chat.edit_sending(&chat.messages[0]).is_none());
 }
 
+/// An edit of `TARGET` with its ID and revision.
 fn edit_draft(id: u8, text: &str) -> Draft {
     let mut draft = poll_draft(PROJECTS, text.into(), PollPart::End { poll: TARGET }).unwrap();
     (draft.id, draft.poll, draft.edit_of) = ([id; 32], None, Some(TARGET));
+    draft.revision = u64::from(id);
     draft
 }
 
 fn edit_record(draft: &Draft, me: Id, at: i64) -> Msg {
     Msg {
         edit_of: Some(TARGET),
-        reply_to: Some(crate::server::revision_id(at as u64)),
+        reply_to: Some(crate::server::revision_id(draft.revision)),
         ..text(draft.id, me, at, &draft.text)
     }
 }
@@ -353,6 +355,76 @@ fn an_earlier_edits_answer_keeps_the_newer_edit_showing() {
     chat.merge(vec![edit_record(&two, me, 1_700_000_011)], false);
     assert_eq!(chat.edit_sending(&chat.messages[0]), None);
     assert!(chat.messages[0].body == Body::Text("two".into()));
+}
+
+/// The other way round (a slow DM copy): the newer edit is confirmed first, and the
+/// older one still on its way doesn't show over it.
+#[test]
+fn an_older_edit_on_its_way_doesnt_cover_a_newer_confirmed_one() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    let chat = chat.unwrap();
+    let (one, two) = (edit_draft(60, "one"), edit_draft(61, "two"));
+    chat.outgoing(me, &one);
+    chat.outgoing(me, &two);
+    chat.merge(vec![edit_record(&two, me, 1_700_000_010)], false);
+    assert_eq!(chat.edit_sending(&chat.messages[0]), None);
+    assert!(chat.messages[0].body == Body::Text("two".into()));
+    chat.merge(vec![edit_record(&one, me, 1_700_000_011)], false);
+    assert_eq!(chat.edit_sending(&chat.messages[0]), None);
+    assert!(chat.messages[0].body == Body::Text("two".into()));
+}
+
+/// A DM edit sent to two servers: one failing gives nothing back while the other is
+/// sending, nor once the other took it; only both failing gives it back to retry.
+#[test]
+fn a_dm_edit_comes_back_only_when_no_copy_took_it() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS);
+    let chat = chat.unwrap();
+    let edit = edit_draft(60, "one");
+    chat.outgoing(me, &edit);
+    chat.sending_to(&edit.id, 2);
+    assert!(
+        chat.unsent(edit.clone()).is_none(),
+        "the other copy may still take it"
+    );
+    assert!(chat.unsent(edit.clone()).is_some(), "both failed");
+
+    let edit = edit_draft(61, "two");
+    chat.outgoing(me, &edit);
+    chat.sending_to(&edit.id, 2);
+    chat.merge(vec![edit_record(&edit, me, 1_700_000_010)], false);
+    assert!(chat.unsent(edit).is_none(), "the other copy took it");
+}
+
+/// Up in an empty box edits my last message as it shows: with my edit on its way, and
+/// not one being deleted.
+#[test]
+fn up_edits_the_last_message_as_it_shows() {
+    let (mut h, _sent, me) = harness(None);
+    let chat = h.state_mut().as_mut().unwrap().servers[0]
+        .chats
+        .get_mut(&PROJECTS)
+        .unwrap();
+    chat.merge(
+        vec![text([41; 32], me, 1_700_000_005, "Deleting this")],
+        false,
+    );
+    chat.hide(&[41; 32]);
+    chat.outgoing(me, &edit_draft(60, "Sushi tonight?"));
+    h.run_steps(2);
+    h.ctx.memory_mut(|m| m.request_focus(composer_id(PROJECTS)));
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(2);
+    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
+    assert_eq!(chat.editing, Some(TARGET));
+    assert_eq!(chat.draft, "Sushi tonight?");
 }
 
 /// A page replacing the history keeps a vote on its way counted, so a second click
@@ -418,6 +490,38 @@ fn a_reaction_in_a_role_preview_counts_nothing() {
         .get_mut(&PROJECTS)
         .unwrap()
         .merge(vec![ann], false);
+    preview_as_member(server);
+    h.run_steps(3);
+    h.get_by_label(&who("Ann")).click();
+    h.run_steps(2);
+    assert!(sent_drafts(&mut sent).is_empty());
+    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
+    assert_eq!(chat.reactions(&TARGET, |_| true), [(key, vec![ANN])]);
+}
+
+/// A forum poll vote, or a queued vote, in a role preview: not sent, and not counted.
+#[test]
+fn a_dispatched_vote_in_a_role_preview_counts_nothing() {
+    let (mut h, mut sent, me) = harness(Some(ANN));
+    let key = ReactionEmoji::Unicode("👍".into()).key();
+    let server = &mut h.state_mut().as_mut().unwrap().servers[0];
+    preview_as_member(server);
+    let mut draft = poll_draft(
+        PROJECTS,
+        String::new(),
+        reaction_vote(&TARGET, &key, 5, true),
+    )
+    .unwrap();
+    let chat = server.chats.get_mut(&PROJECTS).unwrap();
+    chat.vote(me, &mut draft, 1_700_000_020);
+    let parts = (server.view_as.as_ref(), &server.commands);
+    super::forum::dispatch(chat, parts, me, draft);
+    assert!(chat.reactions(&TARGET, |_| true).is_empty());
+    assert!(sent_drafts(&mut sent).is_empty());
+}
+
+/// Show the server as someone with only the member role, who may read the channel.
+fn preview_as_member(server: &mut crate::server::Server) {
     server.dir.default_role = "member".into();
     server.dir.roles = vec![crate::server::Role {
         id: "member".into(),
@@ -436,10 +540,4 @@ fn a_reaction_in_a_role_preview_counts_nothing() {
         }
     }
     crate::home::view_as::show_as(server, vec!["member".into()]);
-    h.run_steps(3);
-    h.get_by_label(&who("Ann")).click();
-    h.run_steps(2);
-    assert!(sent_drafts(&mut sent).is_empty());
-    let chat = &h.state().as_ref().unwrap().servers[0].chats[&PROJECTS];
-    assert_eq!(chat.reactions(&TARGET, |_| true), [(key, vec![ANN])]);
 }

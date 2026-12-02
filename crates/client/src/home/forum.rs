@@ -101,13 +101,23 @@ impl Submission {
 }
 
 /// Called after link preview consent, even when the user has switched channels.
+/// `server` is its role preview, if any, and its command sender.
 pub(super) fn dispatch(
     chat: &mut Chat,
-    commands: &tokio::sync::mpsc::UnboundedSender<Command>,
+    (view_as, commands): (
+        Option<&super::view_as::ViewAs>,
+        &tokio::sync::mpsc::UnboundedSender<Command>,
+    ),
+    me: Id,
     draft: Draft,
 ) {
     if !draft.forum_post {
-        crate::server::Server::send_to(commands, Command::Send(draft));
+        let id = draft.id;
+        // Refused (a role preview): what showed at once goes back.
+        if !crate::server::Server::sends_in_parts(view_as, commands, Command::Send(draft)) {
+            chat.unvote(me, &id);
+            chat.unedit(&id);
+        }
         return;
     }
     // Access may have been lost while the consent prompt was open.
@@ -1099,12 +1109,10 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
     }
     // A link gets its preview card, as in the chat; whatever follows waits behind it.
     for mut draft in outgoing {
-        // A role preview sends nothing, so nothing shows as sent.
-        if home.servers[index].view_as.is_none() {
-            chat.vote(me, &mut draft, super::now_secs());
-        }
+        chat.vote(me, &mut draft, super::now_secs());
         if let Some(draft) = queue_preview(ui, &home.voice, &mut home.sending, &to, draft) {
-            dispatch(chat, &home.servers[index].commands, draft);
+            let server = &home.servers[index];
+            dispatch(chat, (server.view_as.as_ref(), &server.commands), me, draft);
         }
     }
     chat.new_post = new;
