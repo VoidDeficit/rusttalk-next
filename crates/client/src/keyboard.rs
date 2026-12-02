@@ -7,6 +7,8 @@
 //! the same change, at the same place, in the field. Moving the cursor in the field
 //! starts the buffer over there.
 
+use std::collections::VecDeque;
+
 use eframe::egui::{
     Context, Event, Id, Key, Modifiers,
     text::{CCursor, CCursorRange},
@@ -49,8 +51,12 @@ impl Buffer {
         }
     }
 
-    /// This buffer after typing `text` over its selection.
+    /// This buffer after typing `text` over its selection; the same buffer, with
+    /// its selection, when there is nothing to type.
     pub fn typed(&self, text: &str) -> Self {
+        if text.is_empty() {
+            return self.clone();
+        }
         let (from, to) = self.selection;
         let mut typed = Zeroizing::new(String::with_capacity(self.text.len() + text.len()));
         typed.extend(self.text.chars().take(from));
@@ -412,6 +418,109 @@ pub fn start_keeping(
     }
     let keyboard = rebased.typed(&typed_between(&previous, live));
     (at, keyboard)
+}
+
+/// A key or paste egui gets as such, not as typing (iOS: Return, a Backspace
+/// with nothing before the keyboard's caret, a paste).
+pub enum Pending {
+    Key(Key),
+    Paste(Zeroizing<String>),
+}
+
+/// Keys and pastes waiting, each with the keyboard's buffer just before it.
+pub type Queue = VecDeque<(Buffer, Pending)>;
+
+/// Before a frame: what the keyboard did since the last one, as `events` for the
+/// focused `field` (if it takes the keyboard's typing). Text a restart `carried`
+/// goes first and alone: until egui applied it, the field's cursor isn't where
+/// the bridge expects it. Otherwise the first pending key or paste, after what
+/// was typed before it; what came after it waits for the next frame, after egui
+/// handled it. `live` is the keyboard's buffer now. True when another frame is
+/// needed.
+pub fn typing(
+    ctx: &Context,
+    bridge: &mut Bridge,
+    field: Option<Id>,
+    carried: &mut Vec<Event>,
+    pending: &mut Queue,
+    live: impl FnOnce() -> Buffer,
+    events: &mut Vec<Event>,
+) -> bool {
+    if !carried.is_empty() {
+        events.append(carried);
+        return true;
+    }
+    let Some((before, action)) = pending.pop_front() else {
+        follow(ctx, bridge, field, &live(), events);
+        return false;
+    };
+    follow(ctx, bridge, field, &before, events);
+    match action {
+        Pending::Key(key) => {
+            for pressed in [true, false] {
+                events.push(Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        Pending::Paste(text) => events.push(Event::Paste(text.to_string())),
+    }
+    true
+}
+
+/// The keyboard's `buffer` as changes of `field`. A restart (the cursor moved)
+/// happens at the frame end (`restart_typing`), which keeps the edits.
+fn follow(
+    ctx: &Context,
+    bridge: &mut Bridge,
+    field: Option<Id>,
+    buffer: &Buffer,
+    events: &mut Vec<Event>,
+) {
+    let Some((field, cursor)) = field.and_then(|field| Some((field, cursor(ctx, field)?))) else {
+        return;
+    };
+    if let Some(range) = bridge.update(cursor, buffer, events).cursor {
+        set_cursor(ctx, field, range);
+    }
+}
+
+/// `start_keeping` with the waiting keys and pastes, whose buffers it rebases,
+/// and the field's cursor set. Returns what the keyboard's buffer should hold.
+pub fn restart_typing(
+    ctx: &Context,
+    bridge: &mut Bridge,
+    field: Id,
+    on_focus: bool,
+    pending: &mut Queue,
+    live: &Buffer,
+    carried: &mut Vec<Event>,
+) -> Buffer {
+    let Some(cursor) = cursor(ctx, field) else {
+        return live.clone();
+    };
+    let mut befores: Vec<Buffer> = pending.iter().map(|(before, _)| before.clone()).collect();
+    let (at, keyboard) = start_keeping(
+        ctx,
+        bridge,
+        field,
+        cursor,
+        on_focus,
+        &mut befores,
+        live,
+        carried,
+    );
+    for ((before, _), rebased) in pending.iter_mut().zip(befores) {
+        *before = rebased;
+    }
+    if at != cursor {
+        set_cursor(ctx, field, at);
+    }
+    keyboard
 }
 
 /// Wipe typed text from events egui is done with.
@@ -942,56 +1051,148 @@ pub mod tests {
         assert!(events.is_empty());
     }
 
+    /// A field behind iOS's keyboard: `type_` and `press` happen between frames,
+    /// `frame` runs one (Enter sends: the field's text goes to `sent`).
+    struct Phone {
+        field: Field,
+        keyboard: Buffer,
+        pending: Queue,
+        carried: Vec<Event>,
+        sent: Vec<String>,
+    }
+
+    impl Phone {
+        fn new(text: &str, cursor: (usize, usize)) -> Self {
+            let field = Field::new(text, false, cursor);
+            Self {
+                keyboard: field.bridge.buffer().clone(),
+                field,
+                pending: Queue::new(),
+                carried: Vec::new(),
+                sent: Vec::new(),
+            }
+        }
+
+        fn type_(&mut self, text: &str) {
+            self.keyboard = self.keyboard.typed(text);
+        }
+
+        fn press(&mut self, action: Pending) {
+            self.pending.push_back((self.keyboard.clone(), action));
+        }
+
+        fn frame(&mut self) {
+            let id = Id::unique(FIELD);
+            let mut events = Vec::new();
+            let live = self.keyboard.clone();
+            let field = &mut self.field;
+            typing(
+                &field.ctx,
+                &mut field.bridge,
+                Some(id),
+                &mut self.carried,
+                &mut self.pending,
+                || live,
+                &mut events,
+            );
+            let enter = events.iter().position(|event| {
+                matches!(
+                    event,
+                    Event::Key {
+                        key: Key::Enter,
+                        ..
+                    }
+                )
+            });
+            if let Some(at) = enter {
+                events.truncate(at);
+            }
+            field.frame(events);
+            if enter.is_some() {
+                self.sent.push(std::mem::take(&mut field.text));
+                field.frame(Vec::new());
+            }
+            // The frame end.
+            if !field.bridge.in_step(&field.ctx, id, field.cursor()) {
+                self.keyboard = restart_typing(
+                    &field.ctx,
+                    &mut field.bridge,
+                    id,
+                    false,
+                    &mut self.pending,
+                    &self.keyboard,
+                    &mut self.carried,
+                );
+            }
+        }
+
+        fn frames(&mut self) {
+            for _ in 0..4 {
+                self.frame();
+            }
+        }
+    }
+
     #[test]
     fn typing_between_pastes_stays_between_them() {
         // Before the next frame, in an empty field: paste X, type a, paste Y,
-        // type b. Each paste waits with the keyboard's buffer just before it.
-        let buffer = |text: &str| Buffer {
-            text: Zeroizing::new(text.to_owned()),
-            selection: (text.chars().count(), text.chars().count()),
-        };
-        let mut field = Field::new("", false, (0, 0));
-        let mut pending = vec![(buffer(""), "X"), (buffer("a"), "Y")];
-        let live = buffer("ab");
-        let mut carried = Vec::new();
-        let mut keyboard = live.clone();
-        while !pending.is_empty() {
-            // A frame: what came before the first paste, then that paste.
-            let (before, paste) = pending.remove(0);
-            let mut events = std::mem::take(&mut carried);
-            let change = field.bridge.update(field.cursor(), &before, &mut events);
-            if let Some(range) = change.cursor {
-                set_cursor(&field.ctx, Id::unique(FIELD), range);
-            }
-            events.push(Event::Paste(paste.into()));
-            field.frame(events);
-            // The paste moved the cursor: start over at the frame end.
-            let cursor = field.cursor();
-            assert!(!field.bridge.in_step(&field.ctx, Id::unique(FIELD), cursor));
-            let mut befores: Vec<Buffer> = pending.iter().map(|(b, _)| b.clone()).collect();
-            let (at, now) = start_keeping(
-                &field.ctx,
-                &mut field.bridge,
-                Id::unique(FIELD),
-                cursor,
-                false,
-                &mut befores,
-                &keyboard,
-                &mut carried,
-            );
-            for ((before, _), rebased) in pending.iter_mut().zip(befores) {
-                *before = rebased;
-            }
-            set_cursor(&field.ctx, Id::unique(FIELD), at);
-            keyboard = now;
-        }
-        // The next frame: the rest, then what the keyboard has.
-        field.frame(std::mem::take(&mut carried));
-        let change = field.bridge.update(field.cursor(), &keyboard, &mut carried);
-        if let Some(range) = change.cursor {
-            set_cursor(&field.ctx, Id::unique(FIELD), range);
-        }
-        field.frame(carried);
-        assert_eq!(field.text, "XaYb");
+        // type b.
+        let mut phone = Phone::new("", (0, 0));
+        phone.press(Pending::Paste(Zeroizing::new("X".into())));
+        phone.type_("a");
+        phone.press(Pending::Paste(Zeroizing::new("Y".into())));
+        phone.type_("b");
+        phone.frames();
+        assert_eq!(phone.field.text, "XaYb");
+        assert_eq!(&*phone.keyboard.text, "XaYb");
+    }
+
+    #[test]
+    fn typing_while_carried_text_waits_keeps_its_place() {
+        // "a", Return, "b" before one frame; "c", Return before the next.
+        let mut phone = Phone::new("", (0, 0));
+        phone.type_("a");
+        phone.press(Pending::Key(Key::Enter));
+        phone.type_("b");
+        phone.frame();
+        assert_eq!(phone.sent, ["a"]);
+        phone.type_("c");
+        phone.press(Pending::Key(Key::Enter));
+        phone.frames();
+        assert_eq!(phone.sent, ["a", "bc"]);
+        assert_eq!(phone.field.text, "");
+        // The same with a paste: "bcY", and nothing left over.
+        let mut phone = Phone::new("", (0, 0));
+        phone.type_("a");
+        phone.press(Pending::Key(Key::Enter));
+        phone.type_("b");
+        phone.frame();
+        phone.type_("c");
+        phone.press(Pending::Paste(Zeroizing::new("Y".into())));
+        phone.frames();
+        assert_eq!(phone.field.text, "bcY");
+        phone.type_("d");
+        phone.frames();
+        assert_eq!(phone.field.text, "bcYd");
+    }
+
+    #[test]
+    fn a_restart_keeps_the_selection_and_its_text() {
+        // "hello world", "world" selected, then the app selects all (a restart).
+        let mut phone = Phone::new("hello world", (11, 11));
+        phone.keyboard.selection = (6, 11);
+        phone.frames();
+        assert_eq!(phone.field.cursor(), (6, 11));
+        set_cursor(&phone.field.ctx, Id::unique(FIELD), (0, 11));
+        phone.field.frame(Vec::new());
+        phone.frames();
+        assert_eq!(phone.field.text, "hello world");
+        assert_eq!(&*phone.keyboard.text, "hello world");
+        assert_eq!(phone.keyboard.selection, (0, 11));
+        assert_eq!(phone.field.cursor(), (0, 11));
+        // Typing then replaces the selection, once.
+        phone.type_("hi");
+        phone.frames();
+        assert_eq!(phone.field.text, "hi");
     }
 }

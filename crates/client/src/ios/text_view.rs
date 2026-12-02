@@ -19,7 +19,7 @@ use std::{
     ptr::NonNull,
 };
 
-use eframe::egui::{Context, Event, IMEPurpose, Id, Key, Modifiers, Rect};
+use eframe::egui::{Context, Event, IMEPurpose, Id, Key, Rect};
 use objc2::{
     AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
@@ -37,8 +37,8 @@ use objc2_ui_kit::{
 use zeroize::Zeroizing;
 
 use crate::keyboard::{
-    Bridge, Buffer, Focus, Kind, Seed, Step, cursor, forget_shared, has_shared, is_return,
-    set_cursor, start_keeping, wipe_text,
+    Bridge, Buffer, Focus, Kind, Pending, Queue, Seed, Step, cursor, forget_shared, has_shared,
+    is_return, restart_typing, typing, wipe_text,
 };
 
 /// Frames a newly focused field gets to share its text before the buffer starts
@@ -51,7 +51,7 @@ thread_local! {
     static VIEW: OnceCell<(Retained<TextView>, Retained<Delegate>)> = const { OnceCell::new() };
     static STATE: RefCell<State> = RefCell::default();
     /// Keys and pastes egui hasn't had yet, each with the view's text just before.
-    static PENDING: RefCell<VecDeque<(Buffer, Action)>> = RefCell::default();
+    static PENDING: RefCell<Queue> = RefCell::default();
     /// The focused field is a secret: the view keeps no undo history.
     static SECRET: Cell<bool> = const { Cell::new(false) };
     /// For the view's changes to paint a frame.
@@ -69,11 +69,6 @@ struct State {
     waited: u8,
     /// What the keyboard typed after a pending key, for the restarted field.
     carried: Vec<Event>,
-}
-
-enum Action {
-    Key(Key),
-    Paste(Zeroizing<String>),
 }
 
 define_class!(
@@ -96,6 +91,13 @@ define_class!(
             self.caret()
         }
 
+        /// Taps and presses on the caret are egui's: they go through to winit's
+        /// view under this one.
+        #[unsafe(method(pointInside:withEvent:))]
+        fn point_inside(&self, _point: CGPoint, _event: Option<&AnyObject>) -> Bool {
+            Bool::NO
+        }
+
         /// Nothing can be seen or selected here, so nothing is copied out of it (a
         /// hardware keyboard's Cmd+C would copy typed recovery words).
         #[unsafe(method(canPerformAction:withSender:))]
@@ -113,7 +115,7 @@ define_class!(
         #[unsafe(method(deleteBackward))]
         fn delete_backward(&self) {
             if selection(self) == (0, 0) && self.markedTextRange().is_none() {
-                queue(self, Action::Key(Key::Backspace));
+                queue(self, Pending::Key(Key::Backspace));
                 return;
             }
             // SAFETY: UITextView's own method.
@@ -128,7 +130,7 @@ define_class!(
             // SAFETY: the general pasteboard, on the main thread.
             let text = unsafe { UIPasteboard::generalPasteboard().string() };
             if let Some(text) = text.filter(|text| text.length() > 0) {
-                queue(self, Action::Paste(Zeroizing::new(text.to_string())));
+                queue(self, Pending::Paste(Zeroizing::new(text.to_string())));
             }
         }
 
@@ -166,7 +168,7 @@ define_class!(
         #[unsafe(method(textView:shouldChangeTextInRange:replacementText:))]
         fn should_change(&self, view: &UITextView, _range: NSRange, text: &NSString) -> Bool {
             if is_return(&units(text)) {
-                queue(view, Action::Key(Key::Enter));
+                queue(view, Pending::Key(Key::Enter));
                 return Bool::NO;
             }
             Bool::YES
@@ -184,7 +186,7 @@ define_class!(
     }
 );
 
-fn queue(view: &UITextView, action: Action) {
+fn queue(view: &UITextView, action: Pending) {
     let before = read(view);
     PENDING.with_borrow_mut(|pending| pending.push_back((before, action)));
     repaint();
@@ -378,11 +380,19 @@ fn set_traits(view: &TextView, kind: Kind) {
     view.setSmartQuotesType(quotes);
     view.setSmartDashesType(dashes);
     view.setSmartInsertDeleteType(spacing);
+    let secure_changed = view.isSecureTextEntry() == normal;
     view.setSecureTextEntry(!normal);
     SECRET.set(!normal);
     if view.isFirstResponder() {
-        // The keyboard is up: it reads the new traits now.
-        view.reloadInputViews();
+        if secure_changed {
+            // Only a new first responder surely swaps a third-party keyboard and
+            // its suggestions for the system's secure one (and back).
+            let _ = view.resignFirstResponder();
+            let _ = view.becomeFirstResponder();
+        } else {
+            // The keyboard is up: it reads the new traits now.
+            view.reloadInputViews();
+        }
     }
 }
 
@@ -395,49 +405,26 @@ pub fn input(ctx: &Context, events: &mut Vec<Event>) {
     });
     let Some(view) = view() else { return };
     STATE.with_borrow_mut(|state| {
-        events.append(&mut state.carried);
-        match PENDING.with_borrow_mut(VecDeque::pop_front) {
-            Some((before, action)) => {
-                sync(ctx, state, &before, events);
-                match action {
-                    Action::Key(key) => {
-                        for pressed in [true, false] {
-                            events.push(Event::Key {
-                                key,
-                                physical_key: None,
-                                pressed,
-                                repeat: false,
-                                modifiers: Modifiers::NONE,
-                            });
-                        }
-                    }
-                    Action::Paste(text) => events.push(Event::Paste(text.to_string())),
-                }
-                ctx.request_repaint();
-            }
-            None => sync(ctx, state, &read(&view), events),
+        // Focus moves are handled at the frame end (`frame_end`).
+        let focused = ctx.memory(|memory| memory.focused());
+        let field = focused
+            .filter(|_| ctx.egui_wants_keyboard_input())
+            .filter(|_| focused == state.focus.focused);
+        let more = PENDING.with_borrow_mut(|pending| {
+            typing(
+                ctx,
+                &mut state.bridge,
+                field,
+                &mut state.carried,
+                pending,
+                || read(&view),
+                events,
+            )
+        });
+        if more {
+            ctx.request_repaint();
         }
     });
-}
-
-/// Turn the view's text into changes of the focused field.
-fn sync(ctx: &Context, state: &mut State, buffer: &Buffer, events: &mut Vec<Event>) {
-    // Focus moves are handled at the frame end (`frame_end`).
-    let focused = ctx.memory(|memory| memory.focused());
-    let Some(field) = focused
-        .filter(|_| ctx.egui_wants_keyboard_input())
-        .filter(|_| focused == state.focus.focused)
-    else {
-        return;
-    };
-    let Some(cursor) = cursor(ctx, field) else {
-        return;
-    };
-    let change = state.bridge.update(cursor, buffer, events);
-    if let Some(range) = change.cursor {
-        set_cursor(ctx, field, range);
-    }
-    // A restart (the cursor moved) happens at the frame end, keeping the edits.
 }
 
 /// From `ios::frame`, at the end of the frame: wipe the typed text egui got, set
@@ -447,6 +434,10 @@ pub fn frame_end(ctx: &Context, offset: eframe::egui::Vec2) {
         wipe_text(&mut input.events);
         wipe_text(&mut input.raw.events);
     });
+    // egui runs this pass again (a tap on the focused field): only that one counts.
+    if ctx.will_discard() {
+        return;
+    }
     let Some(view) = view() else { return };
     let ime = ctx.output(|output| output.ime);
     let focused = ctx.memory(|memory| memory.focused());
@@ -513,26 +504,16 @@ fn restart(ctx: &Context, view: &TextView, state: &mut State, field: Option<Id>)
     }
     let live = read(view);
     let on_focus = std::mem::take(&mut state.on_focus);
-    let carried = &mut state.carried;
     let keyboard = PENDING.with_borrow_mut(|pending| {
-        let mut befores: Vec<Buffer> = pending.iter().map(|(before, _)| before.clone()).collect();
-        let (at, keyboard) = start_keeping(
+        restart_typing(
             ctx,
             &mut state.bridge,
             field,
-            cursor,
             on_focus,
-            &mut befores,
+            pending,
             &live,
-            carried,
-        );
-        for ((before, _), rebased) in pending.iter_mut().zip(befores) {
-            *before = rebased;
-        }
-        if at != cursor {
-            set_cursor(ctx, field, at);
-        }
-        keyboard
+            &mut state.carried,
+        )
     });
     state.start = false;
     write(view, &keyboard);
