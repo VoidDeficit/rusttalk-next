@@ -1,0 +1,183 @@
+name: Experimental clients
+
+# Build unsigned desktop clients and an experimental-signed Android APK from the
+# experimental branch, then publish them as a prerelease. Run by hand from the
+# Actions tab; the production Release workflow signs with the release keys and is
+# deliberately not used here.
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Experimental commit to build
+        required: true
+        default: d6ec0ddbf2f11131794e4a6db1586322893d31a9
+      release_tag:
+        description: Tag for the new prerelease
+        required: true
+        default: experimental-clients-2026-12-02
+      release_name:
+        description: Release title
+        required: true
+        default: Experimental RustTalk clients (2026-12-02)
+  # workflow_dispatch needs the file on the default branch; this temporary branch
+  # triggers the same build with a push instead.
+  push:
+    branches: [experimental-clients-2026-12-02]
+
+permissions:
+  contents: read
+
+env:
+  # Embedded so the Windows packaging script accepts the build. These experimental
+  # clients are not signed with the matching release key and do not auto-update.
+  RUSTTALK_RELEASE_PUBLIC_KEY: 9ffc7b3717d06d1f6eaa5856cd8dc700b0c24a4fb4ad203898c4625c18177359
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      - id: version
+        run: echo "version=$(python3 deploy/release/release.py version)" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64, tool: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0, runtime: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, tool: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158, runtime: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      - run: rustup toolchain install
+      # The client links LiveKit's WebRTC (clang 21+) and opens audio devices (ALSA).
+      - run: |
+          wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 21
+          sudo apt-get install -y libasound2-dev libglib2.0-dev libpipewire-0.3-dev libclang-dev libxkbcommon-dev
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked -p rusttalk-client -p rusttalk-pipewire
+      - name: AppImage
+        run: |
+          curl -fsSLo appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage
+          curl -fsSLo runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ matrix.arch }}
+          printf '%s  appimagetool\n%s  runtime\n' ${{ matrix.tool }} ${{ matrix.runtime }} | sha256sum -c
+          chmod +x appimagetool
+          deploy/release/appimage.sh "$VERSION" ${{ matrix.arch }} ./appimagetool ./runtime dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  windows:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      - run: rustup toolchain install && rustup target add ${{ matrix.arch }}-pc-windows-msvc
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          ./deploy/release/windows.ps1 -Iscc $iscc -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      - run: rustup toolchain install && rustup target add aarch64-linux-android
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "build-tools;36.0.0" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 9.8.2
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" MOBILE_BUILD=release deploy/android/build.sh dist
+      - name: Sign with the experimental key
+        env:
+          RUSTTALK_ANDROID_KEYSTORE: ${{ secrets.RUSTTALK_ANDROID_KEYSTORE }}
+          RUSTTALK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RUSTTALK_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          bash deploy/android/sign.sh "dist/rusttalk-$VERSION-android-arm64-unsigned.apk" "dist/rusttalk-$VERSION-android-arm64.apk"
+          rm "dist/rusttalk-$VERSION-android-arm64-unsigned.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [version, linux, windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ inputs.release_tag || 'experimental-clients-2026-12-02' }}
+      NAME: ${{ inputs.release_name || 'Experimental RustTalk clients (2026-12-02)' }}
+      SOURCE_SHA: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check assets
+        run: ls -lh dist
+      - name: Publish
+        run: |
+          cat > notes.md <<EOF
+          Experimental RustTalk clients built from the \`experimental\` branch at
+          \`$SOURCE_SHA\`, version $VERSION.
+
+          - **Linux:** AppImage for x86_64 and aarch64. Unsigned.
+          - **Windows:** installer for x86_64 and aarch64. Unsigned; SmartScreen will warn.
+          - **Android:** arm64 APK signed with the experimental key. Uninstall a
+            production RustTalk first, since Android refuses an update signed by a
+            different key.
+
+          These builds include the experimental Connections card and call overlay.
+          They are not signed with the production release key and do not auto-update.
+          Use them with the experimental server images from \`experimental-2026-11-29\`
+          or newer.
+          EOF
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SOURCE_SHA" \
+            --prerelease \
+            --title "$NAME" \
+            --notes-file notes.md
