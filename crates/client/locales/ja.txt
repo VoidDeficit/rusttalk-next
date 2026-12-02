@@ -91,6 +91,8 @@ settings.clock_12h = 12時間制（{example}）
 settings.clock_24h = 24時間制（{example}）
 settings.motion = モーション
 settings.animated_emoji = アニメーション絵文字
+settings.show_you = 自分の名前に (あなた) を表示
+settings.show_you_help = メンバーリストで自分の名前の横に表示します。
 settings.animated_emoji_help = 動くサーバー絵文字とステッカー。ポインターを合わせたときだけ動かすと、落ち着いて見られて省電力です。
 settings.always = 常に
 settings.on_hover = ポインターを合わせたとき
@@ -825,6 +827,16 @@ call.show_cursor_help = ほかの人にマウスポインターが見えます
 call.choose_share = 共有するものを選ぶ
 call.switch = 切り替え
 call.share = 共有
+call.share_select = 選択
+call.stream_settings = 配信の設定
+call.stream_mode = 配信モード
+call.mode_gaming = ゲーム
+call.mode_gaming_help = 最大1440pでなめらかな60 FPS
+call.mode_text = 画面共有
+call.mode_text_help = 最大1080p・30 FPSで文字がくっきり
+call.mode_custom = カスタム
+call.mode_custom_help = 画質とフレームレートを自分で選ぶ
+call.nothing_to_share = 共有できるものがありません
 call.live_badge = LIVE
 call.devices = デバイス
 call.microphone = マイク
@@ -2328,3 +2340,13 @@ admin.stats_history_empty = まだデータが足りません。10 秒ごとに 
 admin.stats_history_help = メモリに 24 時間保持され、サーバーの再起動でリセットされます。
 perm.view_server_stats = サーバー統計を表示
 perm.view_server_stats_help = サーバーが使う通信量、ストレージ、メモリを確認できます。件数とサイズだけで、内容は含みません。
+
+# crates/client/src/home.rs: date lines between days (#718), machine translated
+chat.today = 今日
+chat.yesterday = 昨日
+chat.day_date = {year}年{month}{day}日
+chat.months = 1月|2月|3月|4月|5月|6月|7月|8月|9月|10月|11月|12月
+
+# crates/client/src/home.rs server rail order (#737), machine translated
+home.move_server_up = 上へ移動
+home.move_server_down = 下へ移動

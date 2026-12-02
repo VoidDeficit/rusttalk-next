@@ -92,7 +92,7 @@ pub struct Stage {
 }
 
 /// Seconds the full-screen controls stay after the pointer last moved.
-const IDLE: f64 = 2.5;
+const IDLE: f64 = 3.0;
 
 /// When full screen shows its controls, like a video player: on entering, when the
 /// pointer moves and while they are in use; gone after `IDLE` quiet seconds. A tap
@@ -1084,6 +1084,7 @@ fn tile(
             can_ask: state.can_ask,
             audio: others.then_some(audio),
             video: (others && entry.peer.camera.is_some()).then_some(entry.video),
+            moderate: true,
         };
         // In the strip a click focuses the tile, so only the menu is there.
         let picked = if !entry.peer.screens.is_empty() || reveal || (state.spotlight && !state.big)
@@ -1110,6 +1111,7 @@ fn tile(
             can_ask: false,
             audio: (!entry.me).then_some(audio),
             video: (!entry.me && entry.peer.camera.is_some()).then_some(entry.camera_visible),
+            moderate: true,
         });
         let menu = ui::context_menu(&response, |m| {
             screen_menu(
@@ -1969,6 +1971,7 @@ fn panel_width(count: usize) -> f32 {
 /// A raised panel at `rect` for the full-screen controls, with `add` laid out in it
 /// left to right.
 fn panel<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui::shield_menus(ui.ctx(), rect);
     let c = ui::colors(ui);
     ui.painter().rect_filled(rect, ui::RADIUS, c.side);
     ui.painter().rect_stroke(
@@ -2272,6 +2275,7 @@ pub fn full_view(ui: &mut Ui, home: &mut Home) {
             can_ask: false,
             audio: (!entry.me).then_some(&audio),
             video: (!entry.me && entry.peer.camera.is_some()).then_some(entry.camera_visible),
+            moderate: true,
         })
     };
     // Right-click or a long press on the picture: the screen's menu, as on its tile.

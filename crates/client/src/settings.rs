@@ -1250,10 +1250,18 @@ fn appearance_page(ui: &mut Ui, home: &mut Home) {
             });
         },
     );
+    let show_you = settings.show_you;
+    ui::toggle_row(
+        ui,
+        &mut settings.show_you,
+        t!("settings.show_you"),
+        t!("settings.show_you_help"),
+    );
     if look != before
         || settings.language != language
         || settings.clock != clock
         || settings.emoji_on_hover != emoji_on_hover
+        || settings.show_you != show_you
     {
         crate::i18n::set(&settings.language);
         crate::i18n::set_clock(&settings.clock);

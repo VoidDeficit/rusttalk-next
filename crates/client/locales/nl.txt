@@ -91,6 +91,8 @@ settings.clock_12h = 12-uursklok ({example})
 settings.clock_24h = 24-uursklok ({example})
 settings.motion = Beweging
 settings.animated_emoji = Geanimeerde emoji
+settings.show_you = (jij) achter je naam tonen
+settings.show_you_help = In ledenlijsten, naast je eigen naam.
 settings.animated_emoji_help = Serveremoji en stickers die bewegen. Bij aanwijzen is rustiger en bespaart stroom.
 settings.always = Altijd
 settings.on_hover = Bij aanwijzen
@@ -825,6 +827,16 @@ call.show_cursor_help = Anderen zien je muisaanwijzer
 call.choose_share = Kies wat je deelt
 call.switch = Wisselen
 call.share = Delen
+call.share_select = Kiezen
+call.stream_settings = Streaminstellingen
+call.stream_mode = Streammodus
+call.mode_gaming = Gaming
+call.mode_gaming_help = Vloeiend 60 FPS tot 1440p
+call.mode_text = Scherm delen
+call.mode_text_help = Scherpe tekst tot 1080p, 30 FPS
+call.mode_custom = Eigen
+call.mode_custom_help = Kies zelf kwaliteit en framerate
+call.nothing_to_share = Hier is niets om te delen
 call.live_badge = LIVE
 call.devices = Apparaten
 call.microphone = Microfoon
@@ -2328,3 +2340,13 @@ admin.stats_history_empty = Nog niet genoeg gegevens. Elke 10 seconden komt er e
 admin.stats_history_help = Wordt 24 uur in het geheugen bewaard en begint opnieuw als de server herstart.
 perm.view_server_stats = Serverstatistieken bekijken
 perm.view_server_stats_help = Zien hoeveel verkeer, opslag en geheugen de server gebruikt. Alleen aantallen en groottes, geen inhoud.
+
+# crates/client/src/home.rs: date lines between days (#718), machine translated
+chat.today = Vandaag
+chat.yesterday = Gisteren
+chat.day_date = {day} {month} {year}
+chat.months = januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december
+
+# crates/client/src/home.rs server rail order (#737), machine translated
+home.move_server_up = Omhoog verplaatsen
+home.move_server_down = Omlaag verplaatsen

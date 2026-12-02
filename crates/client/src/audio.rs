@@ -107,6 +107,8 @@ pub struct Settings {
     /// Suggest fixes during a call when the microphone is noisy or too loud;
     /// "Don't ask again" turns it off. This device only.
     pub mic_hint: bool,
+    /// "(you)" after this person's own name in member lists.
+    pub show_you: bool,
     /// Camera name; `None` uses the first camera.
     pub camera: Option<String>,
     pub camera_height: u32,
@@ -180,6 +182,8 @@ pub struct Settings {
     pub bio: String,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
+    /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
+    pub server_order: Vec<String>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
     /// The profiles shared on this person's card, in the order they added them. Synced.
@@ -252,6 +256,7 @@ impl Default for Settings {
             ai_noise: false,
             noise_strength: 24,
             mic_hint: true,
+            show_you: true,
             camera: None,
             camera_height: 720,
             camera_fps: 30,
@@ -291,6 +296,7 @@ impl Default for Settings {
             display_name: String::new(),
             bio: String::new(),
             name_overrides: Vec::new(),
+            server_order: Vec::new(),
             profile_pending: Default::default(),
             connections: Default::default(),
             activity_where: Default::default(),
@@ -1535,6 +1541,11 @@ fn save(shared: &Shared) {
 
 /// Devices to pick from; speaker monitors are hidden from the microphones.
 fn list(host: &Host) -> (Vec<DeviceInfo>, Vec<DeviceInfo>) {
+    // Unit tests list none: real devices differ per machine and arrive frames later,
+    // moving the items of a menu that is open (a click then misses).
+    if cfg!(test) {
+        return Default::default();
+    }
     let list = |devices: Result<_, cpal::Error>| -> Vec<DeviceInfo> {
         let devices: Vec<Device> = devices.map(Iterator::collect).unwrap_or_else(|error| {
             tracing::warn!(%error, "listing audio devices failed");

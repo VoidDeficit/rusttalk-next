@@ -34,7 +34,7 @@ use crate::{
 /// and the profile name, bio, card links and card sharing, that follow the person to
 /// their other devices.
 /// The microphone, speakers and camera differ per computer and stay in `voice.json` only.
-const SYNCED: [&str; 27] = [
+const SYNCED: [&str; 28] = [
     "push_to_talk",
     "key",
     "threshold",
@@ -56,6 +56,7 @@ const SYNCED: [&str; 27] = [
     "display_name",
     "bio",
     "name_overrides",
+    "server_order",
     "connections",
     "activity_where",
     "activity_servers",

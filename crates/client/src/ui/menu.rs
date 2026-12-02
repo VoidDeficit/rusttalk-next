@@ -485,6 +485,53 @@ pub fn context_menu_with_id<R>(
     open_context(anchor, Popup::context_menu(anchor).id(id), MENU_WIDTH, add)
 }
 
+/// Areas drawn over something with its own context menu, from this pass and the last.
+#[derive(Clone, Default)]
+struct Shields {
+    pass: u64,
+    now: Vec<Rect>,
+    last: Vec<Rect>,
+}
+
+fn shields_id() -> egui::Id {
+    egui::Id::unique("menu shields")
+}
+
+/// `rect` floats over something with its own context menu (the call's buttons over
+/// a full-screen picture): a right click or hold there belongs to what is in it.
+/// Those buttons draw after the picture, so the shield counts from the last pass on.
+pub fn shield_menus(ctx: &egui::Context, rect: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let shields = data.get_temp_mut_or_default::<Shields>(shields_id());
+        if shields.pass != pass {
+            shields.last = std::mem::take(&mut shields.now);
+            shields.pass = pass;
+        }
+        shields.now.push(rect);
+    });
+}
+
+/// Whether `at` is on a shield that `anchor` is not inside.
+fn shielded(ctx: &egui::Context, anchor: Rect, at: egui::Pos2) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let shields: Shields = ctx.data(|data| data.get_temp(shields_id()).unwrap_or_default());
+    // Shields from two passes back no longer float there.
+    let last = if shields.pass == pass {
+        &shields.last
+    } else if shields.pass + 1 == pass {
+        &shields.now
+    } else {
+        return false;
+    };
+    let now = if shields.pass == pass {
+        &shields.now[..]
+    } else {
+        &[]
+    };
+    (last.iter().chain(now)).any(|shield| shield.contains(at) && !shield.contains_rect(anchor))
+}
+
 /// Show `popup`, a context menu of `anchor`, also opening it on a long press.
 fn open_context<R>(
     anchor: &Response,
@@ -498,7 +545,10 @@ fn open_context<R>(
     // children draw first.
     let asked = ctx.interaction_snapshot(|s| s.long_touched.is_some())
         || ctx.input(|i| i.pointer.secondary_clicked());
-    if anchor.enabled() && asked && anchor.container_contains_pointer() {
+    let shield = ctx
+        .input(|i| i.pointer.interact_pos())
+        .is_some_and(|at| shielded(ctx, anchor.rect, at));
+    if anchor.enabled() && asked && !shield && anchor.container_contains_pointer() {
         let key = egui::Id::unique("handled context hold");
         let pass = ctx.cumulative_pass_nr();
         let first = ctx.data_mut(|data| {

@@ -29,8 +29,7 @@ use crate::{
     screen::{self, Kind, Options, Target, Video},
     server::{Call, CallState, Id, Screen, Server, Stats, Status},
     share::{self, App},
-    sounds,
-    ui::{self, section},
+    sounds, ui,
 };
 
 /// Meter range in dBFS.
@@ -57,9 +56,11 @@ mod panel;
 pub mod phone;
 pub(crate) mod pip;
 pub mod remote;
+pub(crate) mod share_picker;
 mod stage;
 pub mod terminal;
 pub use panel::{Link, call_bar, device_choices, phone_controls};
+pub use share_picker::screen_dialog;
 pub use stage::{Stage, full_view, keep_clear, phone_self_view, stage, whole_controls};
 
 pub struct Voice {
@@ -99,6 +100,8 @@ pub struct Voice {
     pub(crate) shared_screen: Option<(Target, Options)>,
     /// Screens and windows to pick from (Windows), filled by a listing thread.
     targets: Arc<Mutex<Listing<Target>>>,
+    /// The share dialog's open tab and pictures.
+    picker: share_picker::Picker,
     pub watching: Option<Watching>,
     /// The newest picture of our own share, while its preview is on.
     preview: Option<TextureHandle>,
@@ -281,6 +284,7 @@ impl Voice {
             changing_screen: false,
             shared_screen: None,
             targets: Arc::new(Mutex::new(Listing::Loading)),
+            picker: share_picker::Picker::default(),
             watching: None,
             preview: None,
             camera: Camera::new(runtime),
@@ -333,8 +337,7 @@ impl Voice {
     pub fn clear_screens(&mut self) {
         self.live_files.retain(|file| file.chat);
         self.sharing = Sharing::Off;
-        self.share_screen = None;
-        self.changing_screen = false;
+        share_picker::close(self);
         self.shared_screen = None;
         self.watching = None;
         self.stop_preview();
@@ -1392,7 +1395,7 @@ fn open_screen_dialog(ctx: &egui::Context, voice: &mut Voice) {
     if !voice.changing_screen {
         voice.stream_audio = voice.default_stream_audio();
     }
-    fill(ctx, &voice.targets, "screens", screen::targets);
+    share_picker::list(ctx, voice);
 }
 
 fn control_option(ui: &mut Ui, enabled: &mut bool) {
@@ -1408,153 +1411,6 @@ fn control_option(ui: &mut Ui, enabled: &mut bool) {
             rusttalk_core::screen::request_control_permission();
         }
         ui::error_text(ui, Some(t!("remote.mac_accessibility")));
-    }
-}
-
-/// The t!("call.share_screen") dialog: what to share (Windows), quality, frame rate, cursor.
-pub fn screen_dialog(ctx: &egui::Context, home: &mut Home) {
-    // A moderator's mute also takes a stream's sound.
-    let muted = call_server(home).is_some_and(|server| server.voice_muted(&server.dir.me));
-    let voice = &mut home.voice;
-    if muted {
-        voice.stream_audio.clear();
-    }
-    let Some((options, picked)) = &mut voice.share_screen else {
-        return;
-    };
-    let mut close = false;
-    let mut share = None;
-    let changing = voice.changing_screen;
-    let title = if changing {
-        t!("call.change_share")
-    } else {
-        t!("call.share_screen")
-    };
-    let ((), dismissed) = ui::dialog(ctx, "share screen", title, |ui| {
-        let targets = audio::lock(&voice.targets);
-        // Linux lists one entry that opens the system's own picker.
-        let portal = match &*targets {
-            Listing::Loading => {
-                ui.spinner();
-                None
-            }
-            Listing::Failed => {
-                ui.weak(t!("call.screens_failed"));
-                None
-            }
-            Listing::Found(found) => {
-                let portal = found.iter().position(|t| t.kind == Kind::Portal);
-                if portal.is_none() {
-                    for (heading, kind) in [
-                        (t!("call.screens"), Kind::Monitor),
-                        (t!("call.windows"), Kind::Window),
-                    ] {
-                        section(ui, heading);
-                        egui::ScrollArea::vertical()
-                            .id_salt(heading)
-                            .max_height(160.0)
-                            .show(ui, |ui| {
-                                for (at, item) in found.iter().enumerate() {
-                                    if item.kind == kind
-                                        && ui
-                                            .selectable_label(*picked == Some(at), &item.name)
-                                            .clicked()
-                                    {
-                                        *picked = Some(at);
-                                    }
-                                }
-                            });
-                    }
-                }
-                portal
-            }
-        };
-        // A change keeps the quality, frame rate and cursor the share started with.
-        if !changing {
-            section(ui, t!("call.quality"));
-            ui.add_space(ui::SPACE_XS);
-            ui::segmented(ui, &mut options.max_height, &screen_qualities());
-            section(ui, t!("call.frame_rate"));
-            ui.add_space(ui::SPACE_XS);
-            ui::segmented(ui, &mut options.fps, &screen_rates());
-            ui.add_space(ui::SPACE_S);
-            ui::toggle_row(
-                ui,
-                &mut options.cursor,
-                t!("call.show_cursor"),
-                t!("call.show_cursor_help"),
-            );
-            section(ui, t!("call.stream_sound"));
-            ui.add_space(ui::SPACE_XS);
-            let label = format!("🔊  {}", panel::sound_summary(&voice.stream_audio));
-            let button = ui
-                .add_enabled_ui(voice.supported && !muted, |ui| ui::secondary(ui, &label))
-                .inner;
-            let button = if !voice.supported {
-                button.on_disabled_hover_text(t!("call.needs_windows_11"))
-            } else if muted {
-                button.on_disabled_hover_text(t!("call.server_muted"))
-            } else {
-                button
-            };
-            if button.clicked() {
-                fill(ctx, &voice.apps, "apps", share::list);
-            }
-            let (picked, refresh) = panel::sound_menu(&button, &voice.apps, &voice.stream_audio);
-            if let Some(picked) = picked {
-                voice.stream_audio = picked;
-            }
-            if refresh {
-                fill(ctx, &voice.apps, "apps", share::list);
-            }
-        }
-        if rusttalk_core::screen::linux_remote_control()
-            || rusttalk_core::screen::mac_remote_control()
-        {
-            control_option(ui, &mut options.remote_control);
-        }
-        ui::footer(ui, |ui| {
-            let label = if portal.is_some() {
-                t!("call.choose_share")
-            } else if changing {
-                t!("call.switch")
-            } else {
-                t!("call.share")
-            };
-            let target = match &*targets {
-                Listing::Found(found) => portal.or(*picked).and_then(|at| found.get(at)),
-                _ => None,
-            };
-            let button = ui.add_enabled_ui(target.is_some(), |ui| ui::primary(ui, label));
-            if button.inner.clicked() {
-                share = target.cloned();
-            }
-            close |= ui::secondary(ui, t!("common.cancel")).clicked();
-        });
-    });
-    if let Some(target) = share {
-        let options = *options;
-        note_shared_screen(&mut home.voice, &target, options, !changing);
-        if changing {
-            if let Some(server) = call_server(home) {
-                server.send(Command::ChangeScreen(target, options.remote_control));
-                home.voice.sharing = Sharing::Changing;
-            }
-        } else {
-            let mut settings = home.voice.audio.settings();
-            remember_screen_options(&mut settings, options);
-            home.voice.audio.set_settings(settings);
-            if let Some(server) = call_server(home) {
-                let audio = home.voice.stream_audio.clone();
-                server.send(Command::ShareScreen(target, options, audio));
-                home.voice.sharing = Sharing::Starting;
-            }
-        }
-        close = true;
-    }
-    if close || dismissed {
-        home.voice.share_screen = None;
-        home.voice.changing_screen = false;
     }
 }
 
