@@ -286,8 +286,20 @@ pub async fn profile(a: &mut KeyClient<'_>, b: &KeyClient<'_>) -> Result<()> {
     );
     b.set_custom_status(None).await?;
     assert_eq!(member(a, &person).await?["status_ct"], Value::Null);
+    b.set_local_time(Some(b"{\"offset\":540}")).await?;
+    let row = member(a, &person).await?;
+    let local_time = row["local_time_ct"]
+        .as_str()
+        .context("missing local time")?;
+    ensure!(!local_time.contains("540"), "local time is not encrypted");
+    assert_eq!(
+        a.decrypt_metadata(Metadata::LocalTime, person_id, local_time)?,
+        b"{\"offset\":540}"
+    );
+    b.set_local_time(None).await?;
+    assert_eq!(member(a, &person).await?["local_time_ct"], Value::Null);
     println!(
-        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio and the custom status cleared"
+        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio, custom status and local time cleared"
     );
     Ok(())
 }

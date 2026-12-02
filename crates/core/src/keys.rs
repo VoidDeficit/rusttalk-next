@@ -216,6 +216,9 @@ pub struct MemberProfile {
     /// A custom status (#774), sealed as [`Metadata::Status`]. Absent from older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_ct: Option<String>,
+    /// Their local time as a UTC offset (#779), sealed as [`Metadata::LocalTime`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_time_ct: Option<String>,
     pub hide_offline: bool,
     pub avatar_initialized: bool,
     pub voice_muted: bool,
@@ -470,6 +473,8 @@ pub enum Metadata {
     TimeoutReason,
     /// A member's custom status: a short line and when it clears (#774).
     Status,
+    /// A member's UTC offset for showing their local time (#779).
+    LocalTime,
 }
 
 impl Metadata {

@@ -251,6 +251,8 @@ pub struct Profile {
     bio_ct: Option<Option<String>>,
     #[serde(default, deserialize_with = "patch_field")]
     status_ct: Option<Option<String>>,
+    #[serde(default, deserialize_with = "patch_field")]
+    local_time_ct: Option<Option<String>>,
 }
 
 pub async fn update_profile(
@@ -264,6 +266,7 @@ pub async fn update_profile(
         avatar_ct,
         bio_ct,
         status_ct,
+        local_time_ct,
     } = payload(body)?;
     let (mut tx, actor) = authenticate(&app, &headers).await?;
     let epoch = keys::space_epoch(&mut tx, &app).await?;
@@ -275,7 +278,8 @@ pub async fn update_profile(
             avatar_hash = CASE WHEN ? THEN ? ELSE avatar_hash END,
             avatar_initialized = CASE WHEN ? THEN 1 ELSE avatar_initialized END,
             bio_ct = CASE WHEN ? THEN ? ELSE bio_ct END,
-            status_ct = CASE WHEN ? THEN ? ELSE status_ct END
+            status_ct = CASE WHEN ? THEN ? ELSE status_ct END,
+            local_time_ct = CASE WHEN ? THEN ? ELSE local_time_ct END
          WHERE person_id = ? AND (NOT ? OR (avatar_initialized = 0 AND avatar_ct IS NULL))",
     )
     .bind(display_name_ct.is_some())
@@ -293,6 +297,12 @@ pub async fn update_profile(
     .bind(optional(Metadata::Bio, epoch, bio_ct.flatten())?)
     .bind(status_ct.is_some())
     .bind(optional(Metadata::Status, epoch, status_ct.flatten())?)
+    .bind(local_time_ct.is_some())
+    .bind(optional(
+        Metadata::LocalTime,
+        epoch,
+        local_time_ct.flatten(),
+    )?)
     .bind(actor.person.as_slice())
     .bind(avatar_if_unset)
     .execute(&mut *tx)
@@ -316,13 +326,14 @@ pub(crate) async fn profile(
         Option<String>,
         Ciphertext,
         Ciphertext,
+        Ciphertext,
         bool,
         bool,
         bool,
         Option<i64>,
     );
     let row: Option<ProfileRow> = query_as(
-        "SELECT display_name_ct, avatar_hash, bio_ct, status_ct, hide_offline, avatar_initialized, voice_muted,
+        "SELECT display_name_ct, avatar_hash, bio_ct, status_ct, local_time_ct, hide_offline, avatar_initialized, voice_muted,
                 (SELECT ends_at FROM timeouts t WHERE t.person_id = m.person_id AND ends_at > ?)
          FROM members m WHERE person_id = ?",
     )
@@ -336,6 +347,7 @@ pub(crate) async fn profile(
             avatar_hash,
             bio,
             status,
+            local_time,
             hide_offline,
             avatar_initialized,
             voice_muted,
@@ -346,6 +358,7 @@ pub(crate) async fn profile(
                 avatar_hash,
                 bio_ct: encoded(bio),
                 status_ct: encoded(status),
+                local_time_ct: encoded(local_time),
                 hide_offline,
                 avatar_initialized,
                 voice_muted,
@@ -366,6 +379,8 @@ pub struct Member {
     bio_ct: Option<String>,
     /// Always present (null without one), so clients can tell this server stores statuses.
     status_ct: Option<String>,
+    /// Always present (null without one), so clients can tell this server stores it.
+    local_time_ct: Option<String>,
     role_ids: Vec<String>,
     /// Clients leave this member out of member lists while they are offline.
     hide_offline: bool,
@@ -377,12 +392,13 @@ pub struct Member {
     timeout_until: Option<i64>,
 }
 
-/// Person, display name, avatar hash, bio, status, `hide_offline`, `voice_muted`, `avatar_initialized`
+/// Person, display name, avatar hash, bio, status, local time, `hide_offline`, `voice_muted`, `avatar_initialized`
 /// and a running timeout's end.
 type MemberRow = (
     Vec<u8>,
     Ciphertext,
     Option<String>,
+    Ciphertext,
     Ciphertext,
     Ciphertext,
     bool,
@@ -394,7 +410,7 @@ type MemberRow = (
 pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Vec<Member>>> {
     let (mut tx, _) = authenticate_read(&app, &headers).await?;
     let rows: Vec<MemberRow> = query_as(
-        "SELECT person_id, display_name_ct, avatar_hash, bio_ct, status_ct, hide_offline, voice_muted, avatar_initialized,
+        "SELECT person_id, display_name_ct, avatar_hash, bio_ct, status_ct, local_time_ct, hide_offline, voice_muted, avatar_initialized,
                 (SELECT ends_at FROM timeouts t WHERE t.person_id = m.person_id AND ends_at > ?)
          FROM members m
          ORDER BY person_id",
@@ -425,6 +441,7 @@ pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
                     avatar_hash,
                     bio,
                     status,
+                    local_time,
                     hide_offline,
                     voice_muted,
                     avatar_initialized,
@@ -442,6 +459,7 @@ pub async fn members(State(app): State<App>, headers: HeaderMap) -> ApiResult<Js
                         avatar_initialized,
                         bio_ct: encoded(bio),
                         status_ct: encoded(status),
+                        local_time_ct: encoded(local_time),
                         role_ids: roles.remove(&person).unwrap_or_default(),
                         hide_offline,
                         voice_muted,
@@ -749,6 +767,74 @@ mod tests {
         set(as_person(2), json!({ "status_ct": null })).await?;
         assert_eq!(row(1).await["status_ct"], Value::Null);
         assert_eq!(row(1).await["bio_ct"], json!(bio));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn members_set_and_clear_their_own_encrypted_local_time() -> anyhow::Result<()> {
+        use crate::testing::{app, as_person};
+        let dir = tempfile::tempdir()?;
+        let app = app(dir.path(), 2).await?;
+        let server = keys::space(&app).id;
+        let mut conn = app.db.acquire().await?;
+        keys::init_space(&mut conn, &server).await?;
+        query("INSERT INTO key_epochs (scope_id, epoch, commitment) VALUES (?, 1, zeroblob(32))")
+            .bind(encode(&server))
+            .execute(&mut *conn)
+            .await?;
+        drop(conn);
+        let key = rusttalk_core::keys::random_key()?;
+        let me = crate::testing::person(2);
+        let sealed = |kind: Metadata, clear: &[u8]| {
+            kind.seal(&server, &me, 1, &key, clear)
+                .map(|ct| encode(&ct))
+        };
+        let set = |headers, body: Value| {
+            update_profile(
+                State(app.clone()),
+                headers,
+                Ok(Json(serde_json::from_value(body).unwrap())),
+            )
+        };
+        let row = |row: usize| {
+            let app = app.clone();
+            async move {
+                let Json(rows) = members(State(app), as_person(1)).await.unwrap();
+                serde_json::to_value(&rows[row]).unwrap()
+            }
+        };
+        // Present but null before anyone sets one, so clients know it is stored.
+        assert!(
+            row(1)
+                .await
+                .get("local_time_ct")
+                .is_some_and(Value::is_null)
+        );
+
+        let status = sealed(Metadata::Status, b"Lunch")?;
+        set(as_person(2), json!({ "status_ct": status })).await?;
+        let offset = sealed(Metadata::LocalTime, br#"{"offset":540}"#)?;
+        let code = set(as_person(2), json!({ "local_time_ct": offset })).await?;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        assert_eq!(row(1).await["local_time_ct"], json!(offset));
+        assert_eq!(row(1).await["status_ct"], json!(status));
+        assert_eq!(row(0).await["local_time_ct"], Value::Null);
+        let mut conn = app.db.acquire().await?;
+        let notice = profile(&mut conn, &me).await?.unwrap();
+        assert_eq!(notice.local_time_ct, Some(offset.clone()));
+        drop(conn);
+
+        let error = set(
+            axum::http::HeaderMap::new(),
+            json!({ "local_time_ct": offset }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status, StatusCode::UNAUTHORIZED);
+        // Null clears only the local time.
+        set(as_person(2), json!({ "local_time_ct": null })).await?;
+        assert_eq!(row(1).await["local_time_ct"], Value::Null);
+        assert_eq!(row(1).await["status_ct"], json!(status));
         Ok(())
     }
 
