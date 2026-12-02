@@ -9,7 +9,7 @@ on:
       source_sha:
         description: Experimental commit to build
         required: true
-        default: 6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7
+        default: 7ec3a1955e1603daaf4508fd847104fae11edf31
       release_tag:
         description: Tag for the experimental release
         required: true
@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       - id: version
         run: echo "version=$(python3 deploy/release/release.py version)" >> "$GITHUB_OUTPUT"
 
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       - run: rustup toolchain install
       # The client links LiveKit's WebRTC (clang 21+) and opens audio devices (ALSA).
       - run: |
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       - run: rustup toolchain install && rustup target add ${{ matrix.arch }}-pc-windows-msvc
       - name: Installer
         shell: pwsh
@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       - run: rustup toolchain install && rustup target add aarch64-linux-android
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "build-tools;36.0.0" >/dev/null
       - uses: gradle/actions/setup-gradle@v4
@@ -149,12 +149,12 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ inputs.release_tag || 'experimental-clients' }}
       NAME: ${{ inputs.release_name || 'RustTalk Experimental (2026-12-02)' }}
-      SOURCE_SHA: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+      SOURCE_SHA: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
+          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
