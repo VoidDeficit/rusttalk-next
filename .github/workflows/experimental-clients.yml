@@ -1,24 +1,23 @@
 name: Experimental clients
 
-# Build unsigned desktop clients and an experimental-signed Android APK from the
-# experimental branch, then publish them as a prerelease. Run by hand from the
-# Actions tab; the production Release workflow signs with the release keys and is
-# deliberately not used here.
+# Build RustTalk Experimental for Linux, Windows and Android from the experimental
+# branch, sign its own update manifest and publish the prerelease. The production
+# Release workflow keeps using the stable name, keys and update channel.
 on:
   workflow_dispatch:
     inputs:
       source_sha:
         description: Experimental commit to build
         required: true
-        default: d6ec0ddbf2f11131794e4a6db1586322893d31a9
+        default: 6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7
       release_tag:
-        description: Tag for the new prerelease
+        description: Tag for the experimental release
         required: true
-        default: experimental-clients-2026-12-02
+        default: experimental-clients
       release_name:
         description: Release title
         required: true
-        default: Experimental RustTalk clients (2026-12-02)
+        default: RustTalk Experimental (2026-12-02)
   # workflow_dispatch needs the file on the default branch; this temporary branch
   # triggers the same build with a push instead.
   push:
@@ -28,9 +27,10 @@ permissions:
   contents: read
 
 env:
-  # Embedded so the Windows packaging script accepts the build. These experimental
-  # clients are not signed with the matching release key and do not auto-update.
-  RUSTTALK_RELEASE_PUBLIC_KEY: 9ffc7b3717d06d1f6eaa5856cd8dc700b0c24a4fb4ad203898c4625c18177359
+  # The experimental release key, so these builds accept updates signed for the
+  # experimental channel only. The private key is a repository secret.
+  RUSTTALK_RELEASE_PUBLIC_KEY: 1cb957cda7df6c3d04d5bf62f7bfc55da7da2e40e9e241f9f9b1c26048242fe6
+  RUSTTALK_DEFAULT_UPDATE_URL: https://github.com/VoidDeficit/rusttalk-next/releases/download/experimental-clients/
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       - id: version
         run: echo "version=$(python3 deploy/release/release.py version)" >> "$GITHUB_OUTPUT"
 
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       - run: rustup toolchain install
       # The client links LiveKit's WebRTC (clang 21+) and opens audio devices (ALSA).
       - run: |
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       - run: rustup toolchain install && rustup target add ${{ matrix.arch }}-pc-windows-msvc
       - name: Installer
         shell: pwsh
@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       - run: rustup toolchain install && rustup target add aarch64-linux-android
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "build-tools;36.0.0" >/dev/null
       - uses: gradle/actions/setup-gradle@v4
@@ -147,33 +147,47 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      TAG: ${{ inputs.release_tag || 'experimental-clients-2026-12-02' }}
-      NAME: ${{ inputs.release_name || 'Experimental RustTalk clients (2026-12-02)' }}
-      SOURCE_SHA: ${{ inputs.source_sha || 'd6ec0ddbf2f11131794e4a6db1586322893d31a9' }}
+      TAG: ${{ inputs.release_tag || 'experimental-clients' }}
+      NAME: ${{ inputs.release_name || 'RustTalk Experimental (2026-12-02)' }}
+      SOURCE_SHA: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || '6e9c8ce33a5e85922cf1e8baf1a94226a9ad23a7' }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Check assets
         run: ls -lh dist
+      - name: Sign the update manifest
+        env:
+          RUSTTALK_RELEASE_KEY: ${{ secrets.RUSTTALK_EXPERIMENTAL_RELEASE_KEY }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RUSTTALK_RELEASE_KEY" > "$key"
+          RUSTTALK_RELEASE_KEY="$key" python3 deploy/release/release.py sign dist
       - name: Publish
         run: |
           cat > notes.md <<EOF
-          Experimental RustTalk clients built from the \`experimental\` branch at
+          RustTalk Experimental, built from the \`experimental\` branch at
           \`$SOURCE_SHA\`, version $VERSION.
 
-          - **Linux:** AppImage for x86_64 and aarch64. Unsigned.
-          - **Windows:** installer for x86_64 and aarch64. Unsigned; SmartScreen will warn.
-          - **Android:** arm64 APK signed with the experimental key. Uninstall a
-            production RustTalk first, since Android refuses an update signed by a
-            different key.
+          - **Linux:** AppImage for x86_64 and aarch64. Its desktop entry is named
+            RustTalk Experimental. In-app updates come from this release.
+          - **Windows:** installer for x86_64 and aarch64. It installs beside RustTalk
+            as RustTalk Experimental; SmartScreen will warn because it is unsigned.
+          - **Android:** arm64 APK with the
+            \`io.github.rusttalkcrew.rusttalk.experimental\` package, so it installs
+            beside the production app. Signed with the experimental key.
 
           These builds include the experimental Connections card and call overlay.
-          They are not signed with the production release key and do not auto-update.
-          Use them with the experimental server images from \`experimental-2026-11-29\`
-          or newer.
+          They check \`latest.json\` in this release for updates, signed with the
+          experimental key. Use them with the experimental server images from
+          \`experimental-2026-11-29\` or newer.
           EOF
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
