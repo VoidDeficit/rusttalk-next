@@ -1298,3 +1298,47 @@ fn friends_page_shows_who_is_active_now() {
         assert!(h.query_by_label(t!("friends.empty_all")).is_none());
     }
 }
+
+/// A dropped API connection (or a switch of network route) forgets the other
+/// rooms, but keeps the room of this device's call: the call can stay connected,
+/// and a terminal watched there must not stop as if its sharer left.
+#[test]
+fn a_dropped_connection_keeps_the_calls_room_and_watch() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = in_call(true, Vec2::new(1100.0, 700.0), data.path());
+    let other: Id = [77; 32];
+    {
+        let home = &mut h.state_mut().as_mut().unwrap().0;
+        let server = &mut home.servers[0];
+        let ann = (server.voice.get_mut(&PROJECTS).unwrap().iter_mut())
+            .find(|p| p.person == ANN)
+            .unwrap();
+        ann.terminal = Some("ann-shell".into());
+        let stale = ann.clone();
+        server.voice.insert(other, vec![stale]);
+        home.voice.terminals.watching = Some(("ann-shell".into(), None));
+    }
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let updates: [fn(url::Url) -> crate::net::Update; 2] =
+        [crate::net::Update::ConnectionEnded, |address| {
+            crate::net::Update::Status(address, Status::Offline)
+        }];
+    for update in updates {
+        let home = &mut h.state_mut().as_mut().unwrap().0;
+        let address = home.servers[0].address.clone();
+        home.servers[0].voice.insert(other, vec![]);
+        home.apply(&ctx, update(address), 0.0);
+        assert!(
+            !home.servers[0].voice.contains_key(&other),
+            "other rooms go"
+        );
+        assert!(
+            home.servers[0].voice.contains_key(&PROJECTS),
+            "the call's stays"
+        );
+        h.run_steps(2);
+        let home = &h.state().as_ref().unwrap().0;
+        assert_eq!(home.voice.terminals.watched(), Some("ann-shell"));
+    }
+}

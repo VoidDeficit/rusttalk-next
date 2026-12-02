@@ -756,6 +756,18 @@ impl Home {
         }
     }
 
+    /// Who is in which room on a server is stale once its connection ends; the next
+    /// one reloads it, so people who left meanwhile don't linger with a Join. The room
+    /// of this device's call stays: the call can outlast the connection, and a screen
+    /// or terminal watched there would stop when its sharer seems to leave.
+    fn forget_rooms(&mut self, index: usize) {
+        let server = &mut self.servers[index];
+        let call = (self.voice.call.as_ref())
+            .filter(|call| call.server == server.address)
+            .map(|call| call.channel);
+        server.voice.retain(|channel, _| Some(*channel) == call);
+    }
+
     /// Load every DM on a server that is online, so friend requests sent while this
     /// device was away show up without opening each chat.
     // shortcut: only each DM's newest page is read; a request buried under a long chat waits
@@ -1626,6 +1638,11 @@ impl Home {
                     self.load_dms(i);
                 }
             }
+            Update::ConnectionEnded(address) => {
+                if let Some(index) = self.index(&address) {
+                    self.forget_rooms(index);
+                }
+            }
             Update::Status(address, status) => {
                 let Some(index) = self.index(&address) else {
                     return;
@@ -1688,11 +1705,10 @@ impl Home {
                         }
                     }
                 }
-                // Who was in which room is stale once the connection drops; the next
-                // connection reloads it, so people who left meanwhile don't linger.
                 if matches!(status, Status::Offline | Status::Stopped(_)) {
-                    server.voice.clear();
+                    self.forget_rooms(index);
                 }
+                let server = &mut self.servers[index];
                 if matches!(status, Status::Stopped(_)) {
                     self.files.forget_full_pictures(&address);
                     server.chats.clear();
@@ -3431,20 +3447,22 @@ fn frame_when(ui: &Ui, picture: &Picture, play: bool) -> TextureHandle {
 /// "Quick switcher" with its shortcut as keys, at the top of the DM list.
 fn switcher_button(ui: &mut Ui) -> Response {
     let label = t!("switcher.button");
-    ui::row_button(ui, 32.0, label, |ui| {
+    ui::row_button(ui, ui::ROW_HEIGHT, label, |ui| {
         ui.add_space(ui::SPACE_XS);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.add_space(ui::SPACE_XS);
-            ui::key_chip(ui, "K");
-            ui::key_chip(
-                ui,
-                if cfg!(target_os = "macos") {
-                    "⌘"
-                } else {
-                    "Ctrl"
-                },
-            );
+            if !ui::TOUCH {
+                ui::key_chip(ui, "K");
+                ui::key_chip(
+                    ui,
+                    if cfg!(target_os = "macos") {
+                        "⌘"
+                    } else {
+                        "Ctrl"
+                    },
+                );
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(ui::caption(label)).truncate());
             });

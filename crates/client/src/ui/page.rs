@@ -271,11 +271,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
 }
 
 /// Short tabs side by side as pills, the open one filled, as wide as their words
-/// (not across the row), for a header. Returns whether the open tab changed.
+/// (not across the row), for a header; they wrap when the row is too narrow.
+/// Returns whether the open tab changed.
 pub fn pill_tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T, &str)]) -> bool {
     let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = SPACE_XS;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(SPACE_XS);
         for (choice, label) in choices {
             let on = *value == *choice;
             let c = colors(ui);
@@ -283,7 +284,12 @@ pub fn pill_tabs<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, choices: &[(T,
             let text = ui
                 .painter()
                 .layout_no_wrap((*label).to_owned(), font.clone(), c.strong);
-            let size = Vec2::new(text.size().x + 2.0 * SPACE_M, CONTROL_HEIGHT - 4.0);
+            let height = if crate::ui::TOUCH {
+                crate::ui::TOUCH_TARGET
+            } else {
+                CONTROL_HEIGHT - 4.0
+            };
+            let size = Vec2::new(text.size().x + 2.0 * SPACE_M, height);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             if response.clicked() && !on {
                 *value = *choice;
@@ -540,5 +546,46 @@ mod tests {
         assert_eq!(current_section(&tops, 1000.0, false), 2);
         assert_eq!(current_section(&tops, 390.0, true), 2);
         assert_eq!(current_section(&[], 0.0, true), 0);
+    }
+
+    /// The Friends header's tabs in Dutch, the longest words, with one pending
+    /// request: on a 390 pt phone they wrap instead of running off the screen.
+    #[test]
+    fn pill_tabs_wrap_on_a_phone() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let dutch = |key: &str| {
+            (include_str!("../../locales/nl.txt").lines())
+                .find_map(|line| line.strip_prefix(key)?.strip_prefix(" = "))
+                .unwrap()
+                .to_owned()
+        };
+        let labels = [
+            dutch("status.online"),
+            dutch("friends.tab_all"),
+            dutch("friends.tab_pending_count").replace("{number}", "1"),
+            dutch("friends.tab_blocked"),
+        ];
+        let title = format!("👥 {}", dutch("friends.title"));
+        let mut open = 0;
+        let width = 390.0;
+        let h = Harness::builder()
+            .with_size(Vec2::new(width, 200.0))
+            .with_context_setup(crate::ui::install)
+            .build_ui(move |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::Label::new(crate::ui::title(&title)));
+                    ui.add_space(SPACE_S);
+                    ui.separator();
+                    ui.add_space(SPACE_S);
+                    let choices: Vec<(usize, &str)> =
+                        labels.iter().map(String::as_str).enumerate().collect();
+                    pill_tabs(ui, &mut open, &choices);
+                });
+            });
+        let tabs: Vec<_> = h.get_all_by_role(Role::Tab).map(|t| t.rect()).collect();
+        assert_eq!(tabs.len(), 4);
+        for tab in &tabs {
+            assert!(tab.right() <= width, "{tab:?} runs off a {width} pt screen");
+        }
     }
 }

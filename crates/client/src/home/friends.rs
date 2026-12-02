@@ -263,7 +263,7 @@ impl Home {
     }
 }
 
-/// The top of the page: its name, then the tabs as pills beside it, like a header.
+/// The top of the page: its name and, beside it on a wide window, the tabs as pills.
 fn header(ui: &mut Ui, home: &mut Home) {
     let incoming = (home.friends.contacts())
         .filter(|(_, c)| c.relation == Relation::Incoming)
@@ -273,6 +273,23 @@ fn header(ui: &mut Ui, home: &mut Home) {
     } else {
         t!("friends.tab_pending").into()
     };
+    let title = format!("👥 {}", t!("friends.title"));
+    header_with(
+        ui,
+        &mut home.friends_tab,
+        &title,
+        [
+            t!("status.online"),
+            t!("friends.tab_all"),
+            pending.as_str(),
+            t!("friends.tab_blocked"),
+        ],
+    );
+}
+
+/// The header layout, with texts passed in so a test can use the longest language.
+/// Narrow windows put the title on its own row; the tabs then start at the left.
+fn header_with(ui: &mut Ui, tab: &mut Tab, title: &str, labels: [&str; 4]) {
     Panel::top("friends-title")
         .frame(Frame::new().inner_margin(Margin {
             left: 4,
@@ -282,23 +299,29 @@ fn header(ui: &mut Ui, home: &mut Home) {
         }))
         .show_separator_line(true)
         .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                super::header_back(ui);
-                ui.add(Label::new(ui::title(format!("👥 {}", t!("friends.title")))));
-                ui.add_space(ui::SPACE_S);
-                ui.separator();
-                ui.add_space(ui::SPACE_S);
-                ui::pill_tabs(
-                    ui,
-                    &mut home.friends_tab,
-                    &[
-                        (Tab::Online, t!("status.online")),
-                        (Tab::All, t!("friends.tab_all")),
-                        (Tab::Pending, &pending),
-                        (Tab::Blocked, t!("friends.tab_blocked")),
-                    ],
-                );
-            });
+            let choices = [
+                (Tab::Online, labels[0]),
+                (Tab::All, labels[1]),
+                (Tab::Pending, labels[2]),
+                (Tab::Blocked, labels[3]),
+            ];
+            if ui.available_width() < 560.0 {
+                ui.horizontal(|ui| {
+                    super::header_back(ui);
+                    ui.add(Label::new(ui::title(title)));
+                });
+                ui.add_space(ui::SPACE_XS);
+                ui::pill_tabs(ui, tab, &choices);
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    super::header_back(ui);
+                    ui.add(Label::new(ui::title(title)));
+                    ui.add_space(ui::SPACE_S);
+                    ui.separator();
+                    ui.add_space(ui::SPACE_S);
+                    ui::pill_tabs(ui, tab, &choices);
+                });
+            }
         });
 }
 
@@ -367,7 +390,7 @@ fn active_now(ui: &mut Ui, home: &mut Home) {
                                 peer.person,
                                 Some(channel.id),
                             );
-                            if let Some(pick) = person::interact(ui, &face, &target, false) {
+                            if let Some(pick) = person::interact(ui, &face, &target) {
                                 picked = Some((index, peer.person, pick));
                             }
                         }
@@ -651,5 +674,46 @@ pub fn line(signal: FriendSignal, name: &str) -> String {
     match signal {
         FriendSignal::Accept => t!("friends.line_accept", name = name),
         _ => t!("friends.line_request", name = name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    use super::*;
+
+    /// The real header, with the longest Dutch labels, on a 390 pt phone: the title
+    /// gets its own row and every tab starts at the left and stays on screen.
+    #[test]
+    fn header_tabs_fit_a_phone_in_dutch() {
+        let h = Harness::builder()
+            .with_size(Vec2::new(390.0, 200.0))
+            .with_context_setup(ui::install)
+            .build_ui(|ui| {
+                let mut tab = Tab::Online;
+                header_with(
+                    ui,
+                    &mut tab,
+                    "👥 Vrienden",
+                    ["Online", "Alle", "In afwachting (10)", "Geblokkeerd"],
+                );
+            });
+        let tabs: Vec<_> = h
+            .get_all_by_role(egui::Role::Tab)
+            .map(|tab| tab.rect())
+            .collect();
+        assert_eq!(tabs.len(), 4);
+        for tab in &tabs {
+            assert!(
+                tab.left() >= 0.0 && tab.right() <= 390.0,
+                "{tab:?} runs off a 390 pt phone"
+            );
+        }
+        assert!(
+            tabs[0].left() < 20.0,
+            "tabs start at the left: {:?}",
+            tabs[0]
+        );
     }
 }

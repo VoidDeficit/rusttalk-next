@@ -440,6 +440,9 @@ pub enum Update {
     /// How sending a report on a listed server went.
     Reported(Result<(), String>),
     Status(Url, Status),
+    /// The connection to this server ended, also when it reconnects at once on a new
+    /// network route: who is in which room is stale until the next one reloads it.
+    ConnectionEnded(Url),
     Cached(Url, Box<Directory>, Vec<(Id, Vec<Msg>)>),
     Inaccessible(Url, HashSet<Id>),
     ResetHistory(Url, Vec<(Id, Vec<Msg>)>),
@@ -1314,6 +1317,7 @@ async fn run(
         if revoked(&ctx, &url, &state, &records) {
             return;
         }
+        ctx.send(Update::ConnectionEnded(url.clone()));
         if route_changed {
             backoff.reset();
             continue;
