@@ -314,6 +314,7 @@ fn profile_and_part_notices_stay_readable_by_older_apps() {
             bio_ct: None,
             status_ct: None,
             local_time_ct: None,
+            banner_ct: None,
             hide_offline: true,
             avatar_initialized: true,
             voice_muted: false,

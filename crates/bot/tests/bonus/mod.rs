@@ -298,8 +298,18 @@ pub async fn profile(a: &mut KeyClient<'_>, b: &KeyClient<'_>) -> Result<()> {
     );
     b.set_local_time(None).await?;
     assert_eq!(member(a, &person).await?["local_time_ct"], Value::Null);
+    b.set_banner(Some(b"{\"style\":1}")).await?;
+    let row = member(a, &person).await?;
+    let banner = row["banner_ct"].as_str().context("missing banner")?;
+    ensure!(!banner.contains("style"), "banner is not encrypted");
+    assert_eq!(
+        a.decrypt_metadata(Metadata::Banner, person_id, banner)?,
+        b"{\"style\":1}"
+    );
+    b.set_banner(None).await?;
+    assert_eq!(member(a, &person).await?["banner_ct"], Value::Null);
     println!(
-        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio, custom status and local time cleared"
+        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio, custom status, local time and banner cleared"
     );
     Ok(())
 }
