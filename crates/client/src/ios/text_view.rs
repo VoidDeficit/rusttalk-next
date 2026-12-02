@@ -489,14 +489,15 @@ fn forget(ctx: &Context, view: &TextView, state: &mut State, focused: Option<Id>
 }
 
 /// At the frame end, before UIKit can type again: start the view over for the
-/// field with focus (`field`) if focus or its cursor moved this frame. Text typed
-/// that the field hasn't had yet (after a pending key) is kept.
+/// field with focus (`field`) if focus, its cursor or its text (sending empties
+/// it) changed other than through the view. Text typed that the field hasn't had
+/// yet (after a pending key) is kept, in order around the pending keys.
 fn restart(ctx: &Context, view: &TextView, state: &mut State, field: Option<Id>) {
     let Some(field) = field else { return };
     let Some(cursor) = cursor(ctx, field) else {
         return;
     };
-    if !state.start && state.bridge.follows(cursor) {
+    if !state.start && state.bridge.in_step(ctx, field, cursor) {
         return;
     }
     // A field shares itself from its first frame with focus. Until then the
@@ -513,27 +514,28 @@ fn restart(ctx: &Context, view: &TextView, state: &mut State, field: Option<Id>)
     let live = read(view);
     let on_focus = std::mem::take(&mut state.on_focus);
     let carried = &mut state.carried;
-    let at = start_keeping(
-        ctx,
-        &mut state.bridge,
-        field,
-        cursor,
-        on_focus,
-        &live,
-        carried,
-    );
-    state.start = false;
-    if at != cursor {
-        set_cursor(ctx, field, at);
-    }
-    let buffer = state.bridge.buffer();
-    write(view, buffer);
-    // Keys still waiting now follow the new text.
-    PENDING.with_borrow_mut(|pending| {
-        for (before, _) in pending.iter_mut() {
-            *before = buffer.clone();
+    let keyboard = PENDING.with_borrow_mut(|pending| {
+        let mut befores: Vec<Buffer> = pending.iter().map(|(before, _)| before.clone()).collect();
+        let (at, keyboard) = start_keeping(
+            ctx,
+            &mut state.bridge,
+            field,
+            cursor,
+            on_focus,
+            &mut befores,
+            &live,
+            carried,
+        );
+        for ((before, _), rebased) in pending.iter_mut().zip(befores) {
+            *before = rebased;
         }
+        if at != cursor {
+            set_cursor(ctx, field, at);
+        }
+        keyboard
     });
+    state.start = false;
+    write(view, &keyboard);
     ctx.request_repaint();
 }
 

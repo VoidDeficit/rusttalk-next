@@ -319,15 +319,47 @@ impl Bridge {
         self.expected == Some(cursor)
     }
 
+    /// Whether the buffer still stands for the field: its cursor is where the
+    /// last change left it, and the text it shared (`share_field`) is what the
+    /// buffer says is there. Not so when the app changed the text itself (sending
+    /// empties the draft, also with the cursor at the start).
+    pub fn in_step(&self, ctx: &Context, field: Id, cursor: (usize, usize)) -> bool {
+        if !self.follows(cursor) {
+            return false;
+        }
+        let Some(shared) = ctx
+            .data(|data| data.get_temp::<SharedField>(shared_id()))
+            .filter(|shared| shared.field == field)
+        else {
+            return true;
+        };
+        let end = self.anchor + self.region;
+        if end > shared.len || shared.cursor != cursor {
+            return false;
+        }
+        // Where the field's shared text and the buffer overlap, they agree.
+        let seed: Zeroizing<Vec<char>> = Zeroizing::new(shared.seed.text.chars().collect());
+        let from = self.anchor.max(shared.seed.start);
+        let to = end.min(shared.seed.start + seed.len());
+        (from..to)
+            .zip(self.last.text.chars().skip(from - self.anchor))
+            .all(|(at, c)| seed[at - shared.seed.start] == c)
+    }
+
     /// What `buffer` added to the buffer as last applied: typed text the field
     /// hasn't had yet.
     pub fn typed_since(&self, buffer: &Buffer) -> Zeroizing<String> {
-        let (prefix, suffix) = diff(&self.last.text, &buffer.text);
-        let added = buffer.text.chars().count() - prefix - suffix;
-        let mut typed = Zeroizing::new(String::with_capacity(buffer.text.len()));
-        typed.extend(buffer.text.chars().skip(prefix).take(added));
-        typed
+        typed_between(&self.last, buffer)
     }
+}
+
+/// What `new` added to `old`.
+fn typed_between(old: &Buffer, new: &Buffer) -> Zeroizing<String> {
+    let (prefix, suffix) = diff(&old.text, &new.text);
+    let added = new.text.chars().count() - prefix - suffix;
+    let mut typed = Zeroizing::new(String::with_capacity(new.text.len()));
+    typed.extend(new.text.chars().skip(prefix).take(added));
+    typed
 }
 
 /// Characters `old` and `new` share at the start and (not overlapping) at the end.
@@ -345,26 +377,41 @@ fn diff(old: &str, new: &str) -> (usize, usize) {
     (prefix, suffix)
 }
 
-/// Start the buffer over (`start`), keeping what the keyboard typed after the
-/// last change the field got (after a Return or a Backspace it waited for):
-/// that goes into the new buffer at its cursor, and to the field as `events`.
-/// Returns where the field's cursor goes.
+/// Start the buffer over (`start`), keeping what the keyboard typed that the
+/// field hasn't had yet. `pending` holds the keyboard's buffer just before each
+/// key or paste still waiting, `live` the buffer now. What was typed before the
+/// first goes into the new buffer at its cursor, and to the field as `events`;
+/// each `pending` buffer is rebased onto the new one, so what was typed between
+/// two of them stays between them. Returns where the field's cursor goes and
+/// what the keyboard's buffer should hold.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`start`'s, plus the keyboard's buffers"
+)]
 pub fn start_keeping(
     ctx: &Context,
     bridge: &mut Bridge,
     field: Id,
     cursor: (usize, usize),
     on_focus: bool,
+    pending: &mut [Buffer],
     live: &Buffer,
     events: &mut Vec<Event>,
-) -> (usize, usize) {
-    let typed = bridge.typed_since(live);
-    let at = start(ctx, bridge, field, cursor, on_focus);
-    if typed.is_empty() {
-        return at;
+) -> ((usize, usize), Buffer) {
+    let mut previous = pending.first().unwrap_or(live).clone();
+    let typed = bridge.typed_since(&previous);
+    let mut at = start(ctx, bridge, field, cursor, on_focus);
+    if !typed.is_empty() {
+        let buffer = bridge.buffer().typed(&typed);
+        at = bridge.update(at, &buffer, events).cursor.unwrap_or(at);
     }
-    let buffer = bridge.buffer().typed(&typed);
-    bridge.update(at, &buffer, events).cursor.unwrap_or(at)
+    let mut rebased = bridge.buffer().clone();
+    for before in pending.iter_mut() {
+        rebased = rebased.typed(&typed_between(&previous, before));
+        previous = std::mem::replace(before, rebased.clone());
+    }
+    let keyboard = rebased.typed(&typed_between(&previous, live));
+    (at, keyboard)
 }
 
 /// Wipe typed text from events egui is done with.
@@ -497,7 +544,11 @@ pub mod tests {
                     true => TextEdit::multiline(text),
                     false => TextEdit::singleline(text),
                 };
-                ui.add(edit.id(Id::unique(FIELD)));
+                let output = edit.id(Id::unique(FIELD)).show(ui);
+                if output.response.has_focus() {
+                    let (text, cursor) = (output.galley.text(), output.cursor_range);
+                    share_field(ui.ctx(), Id::unique(FIELD), text, cursor, false);
+                }
             });
             output.textures_delta.clear();
         }
@@ -755,10 +806,15 @@ pub mod tests {
     fn the_buffer_restarts_after_send() {
         let mut field = Field::new("", false, (0, 0));
         field.keyboard("hi", (2, 2));
-        // Return sent the message: the app emptied the field.
+        // Return sent the message: the app emptied the field (egui keeps the
+        // cursor in the text).
         field.text.clear();
-        set_cursor(&field.ctx, Id::unique(FIELD), (0, 0));
         field.frame(Vec::new());
+        assert!(
+            !field
+                .bridge
+                .in_step(&field.ctx, Id::unique(FIELD), field.cursor())
+        );
         assert!(field.keyboard("hi", (2, 2)).restart);
         assert_eq!(field.text, "");
         let seed = Seed::around(&field.text, field.cursor());
@@ -766,6 +822,28 @@ pub mod tests {
         assert!(field.bridge.buffer().text.is_empty());
         field.keyboard("N", (1, 1));
         assert_eq!(field.text, "N");
+    }
+
+    #[test]
+    fn sending_with_the_cursor_at_the_start_restarts_too() {
+        // "hello", the cursor moved to the start, Return: the app empties the
+        // draft and the cursor stays at 0, where the bridge expects it.
+        let mut field = Field::new("", false, (0, 0));
+        field.keyboard("hello", (5, 5));
+        field.keyboard("hello", (0, 0));
+        assert_eq!(field.cursor(), (0, 0));
+        assert!(field.bridge.in_step(&field.ctx, Id::unique(FIELD), (0, 0)));
+        field.text.clear();
+        field.frame(Vec::new());
+        assert_eq!(field.cursor(), (0, 0));
+        assert!(field.bridge.follows((0, 0)));
+        assert!(!field.bridge.in_step(&field.ctx, Id::unique(FIELD), (0, 0)));
+        // The same length but other text is out of step as well.
+        let mut field = Field::new("", false, (0, 0));
+        field.keyboard("hello", (5, 5));
+        field.text = "jello".into();
+        field.frame(Vec::new());
+        assert!(!field.bridge.in_step(&field.ctx, Id::unique(FIELD), (5, 5)));
     }
 
     #[test]
@@ -822,16 +900,18 @@ pub mod tests {
         };
         let mut events = Vec::new();
         let cursor = field.cursor();
-        let at = start_keeping(
+        let (at, keyboard) = start_keeping(
             &field.ctx,
             &mut field.bridge,
             Id::unique(FIELD),
             cursor,
             false,
+            &mut [],
             &live,
             &mut events,
         );
         assert_eq!(&*field.bridge.buffer().text, "b");
+        assert_eq!(&*keyboard.text, "b");
         set_cursor(&field.ctx, Id::unique(FIELD), at);
         field.frame(events);
         assert_eq!(field.text, "b");
@@ -847,16 +927,71 @@ pub mod tests {
         field.frame(Vec::new());
         let live = field.bridge.buffer().clone();
         let mut events = Vec::new();
-        let at = start_keeping(
+        let (at, keyboard) = start_keeping(
             &field.ctx,
             &mut field.bridge,
             Id::unique(FIELD),
             (0, 0),
             false,
+            &mut [],
             &live,
             &mut events,
         );
         assert_eq!(at, (0, 0));
+        assert_eq!(&*keyboard.text, "hello");
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn typing_between_pastes_stays_between_them() {
+        // Before the next frame, in an empty field: paste X, type a, paste Y,
+        // type b. Each paste waits with the keyboard's buffer just before it.
+        let buffer = |text: &str| Buffer {
+            text: Zeroizing::new(text.to_owned()),
+            selection: (text.chars().count(), text.chars().count()),
+        };
+        let mut field = Field::new("", false, (0, 0));
+        let mut pending = vec![(buffer(""), "X"), (buffer("a"), "Y")];
+        let live = buffer("ab");
+        let mut carried = Vec::new();
+        let mut keyboard = live.clone();
+        while !pending.is_empty() {
+            // A frame: what came before the first paste, then that paste.
+            let (before, paste) = pending.remove(0);
+            let mut events = std::mem::take(&mut carried);
+            let change = field.bridge.update(field.cursor(), &before, &mut events);
+            if let Some(range) = change.cursor {
+                set_cursor(&field.ctx, Id::unique(FIELD), range);
+            }
+            events.push(Event::Paste(paste.into()));
+            field.frame(events);
+            // The paste moved the cursor: start over at the frame end.
+            let cursor = field.cursor();
+            assert!(!field.bridge.in_step(&field.ctx, Id::unique(FIELD), cursor));
+            let mut befores: Vec<Buffer> = pending.iter().map(|(b, _)| b.clone()).collect();
+            let (at, now) = start_keeping(
+                &field.ctx,
+                &mut field.bridge,
+                Id::unique(FIELD),
+                cursor,
+                false,
+                &mut befores,
+                &keyboard,
+                &mut carried,
+            );
+            for ((before, _), rebased) in pending.iter_mut().zip(befores) {
+                *before = rebased;
+            }
+            set_cursor(&field.ctx, Id::unique(FIELD), at);
+            keyboard = now;
+        }
+        // The next frame: the rest, then what the keyboard has.
+        field.frame(std::mem::take(&mut carried));
+        let change = field.bridge.update(field.cursor(), &keyboard, &mut carried);
+        if let Some(range) = change.cursor {
+            set_cursor(&field.ctx, Id::unique(FIELD), range);
+        }
+        field.frame(carried);
+        assert_eq!(field.text, "XaYb");
     }
 }
