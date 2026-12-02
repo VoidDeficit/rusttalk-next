@@ -1185,6 +1185,7 @@ net.owner_leave = Mach zuerst jemand anderen zum Besitzer.
 net.messages_failed = Nachrichten konnten nicht geladen werden. Versuche es noch einmal.
 net.name_failed = Dein Name konnte nicht geändert werden. Versuche es noch einmal.
 net.bio_failed = „Über mich“ konnte nicht gespeichert werden. Versuche es noch einmal.
+net.status_failed = Dein Status konnte nicht gespeichert werden. Versuche es noch einmal.
 
 # crates/client/src/emoji/picker.rs
 picker.recent = Häufig benutzt

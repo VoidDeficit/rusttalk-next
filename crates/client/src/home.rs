@@ -213,6 +213,8 @@ pub struct Home {
     status_unsent: HashSet<url::Url>,
     /// When the person last used the window, in egui time.
     active_at: f64,
+    /// When `expire_custom_status` last looked, in egui seconds.
+    status_checked: f64,
     /// How long the whole computer has been without input, so using other apps counts.
     system_idle: crate::idle::SystemIdle,
     pub layout: layout::Layout,
@@ -522,6 +524,7 @@ impl Home {
             idle: false,
             status_unsent: HashSet::new(),
             active_at: 0.0,
+            status_checked: f64::NEG_INFINITY,
             system_idle: crate::idle::SystemIdle::start(),
             layout,
             notify: Notify::open(&data_dir, notify::unix_now()),
@@ -953,9 +956,48 @@ impl Home {
             if let Some(bio) = bio {
                 server.send(Command::SetBio(bio));
             }
+            let status = mine.status.as_ref();
+            if let Some(status) =
+                settings.reported_status(&server.address, status, server.dir.statuses)
+            {
+                server.send(Command::SetCustomStatus(status));
+            }
         }
         self.voice.audio.set_settings(settings);
         self.publish_settings();
+    }
+
+    /// Set or clear (empty) my custom status on every server and my other devices.
+    pub fn set_custom_status(&mut self, status: crate::profile::CustomStatus) {
+        self.status_checked = f64::NEG_INFINITY;
+        self.change_profile(|settings, servers| {
+            settings.set_custom_status(status.clone(), servers.iter());
+            (servers.into_iter())
+                .map(|server| (server, Command::SetCustomStatus(status.clone())))
+                .collect()
+        });
+    }
+
+    /// Clear my custom status once its time is up. Every device does this; the
+    /// servers just hear the same clear twice.
+    fn expire_custom_status(&mut self, ui: &Ui) {
+        let now = ui.input(|input| input.time);
+        if now - self.status_checked < 1.0 {
+            return;
+        }
+        self.status_checked = now;
+        let status = self.voice.audio.settings().custom_status;
+        let now = now_secs();
+        match status.until {
+            Some(until) if !status.text.is_empty() && until <= now => {
+                self.set_custom_status(Default::default());
+            }
+            Some(until) if !status.text.is_empty() => {
+                let left = (until - now).clamp(1, 30).unsigned_abs();
+                ui.ctx().request_repaint_after(Duration::from_secs(left));
+            }
+            _ => {}
+        }
     }
 
     /// The chat on screen: server index and channel or DM.
@@ -2406,6 +2448,7 @@ pub fn show(
         }
     }
     home.track_activity(ui);
+    home.expire_custom_status(ui);
     let settings = home.voice.audio.snapshot();
     ui::apply(ui.ctx(), settings.appearance());
     emoji::set_hover_only(ui.ctx(), settings.emoji_on_hover);
@@ -5764,6 +5807,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 presence: Presence::Offline,
                 hide_offline: false,
                 bio: None,
+                status: None,
                 voice_muted: false,
                 timeout_until: None,
             })
@@ -8732,6 +8776,7 @@ mod tests {
                         presence: Presence::Online,
                         hide_offline: false,
                         bio: None,
+                        status: None,
                         voice_muted: false,
                         timeout_until: None,
                     }]
@@ -8817,6 +8862,7 @@ mod tests {
                 presence: Presence::Online,
                 hide_offline: false,
                 bio: None,
+                status: None,
                 voice_muted: false,
                 timeout_until: None,
             }]
@@ -9028,6 +9074,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -9801,6 +9848,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         }]

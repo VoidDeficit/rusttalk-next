@@ -54,6 +54,7 @@ const SYNCED: [&str; 23] = [
     "allow_dms",
     "display_name",
     "bio",
+    "custom_status",
     "name_overrides",
     "server_order",
     "server_folders",

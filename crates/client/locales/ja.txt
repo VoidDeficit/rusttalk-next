@@ -1185,6 +1185,7 @@ net.owner_leave = 先にほかの人をオーナーにしてください。
 net.messages_failed = メッセージを読み込めませんでした。もう一度お試しください。
 net.name_failed = 名前を変更できませんでした。もう一度お試しください。
 net.bio_failed = 自己紹介を保存できませんでした。もう一度お試しください。
+net.status_failed = ステータスを保存できませんでした。もう一度お試しください。
 
 # crates/client/src/emoji/picker.rs
 picker.recent = よく使う

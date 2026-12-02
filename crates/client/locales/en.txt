@@ -1189,6 +1189,7 @@ net.owner_leave = Make someone else the owner first.
 net.messages_failed = Couldn't load messages. Try again.
 net.name_failed = Couldn't change your name. Try again.
 net.bio_failed = Couldn't save your bio. Try again.
+net.status_failed = Couldn't save your status. Try again.
 
 # crates/client/src/emoji/picker.rs
 picker.recent = Frequently used
