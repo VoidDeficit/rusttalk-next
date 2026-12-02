@@ -1169,7 +1169,7 @@ async fn run(
                 match connected {
                     Ok(mut client) => {
                         // What the session is kept as depends on how it ends.
-                        let previous = kept.take();
+                        let previous = kept.take().filter(|_| reusing);
                         state.order_unavailable = false;
                         tracing::info!(server = %fingerprint(&server.server_id), "connected to server");
                         let mut resumed = false;
@@ -4185,6 +4185,11 @@ mod protocol_tests {
         // One that loaded starts its tries over; one the server ended isn't kept.
         let kept = Kept::after(None, &session(10_000), &End::Closed(None), true);
         assert!(kept.is_some_and(|k| k.failures == 0));
+        // A fresh sign-in after a kept session was given up starts its own tries.
+        assert!(
+            Kept::after(None, &session(10_000), &End::Error, false)
+                .is_some_and(|k| k.usable(0).is_some())
+        );
         for reason in ["session_replaced", "token_expired"] {
             let end = End::Closed(Some(reason.into()));
             assert!(Kept::after(None, &session(10_000), &end, true).is_none());

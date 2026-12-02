@@ -73,14 +73,17 @@ pub fn https_client(
     build_https_client(pin.map(pinned_https_config).transpose()?)
 }
 
-/// Connect to the event stream using the same trust decision as the HTTPS API.
+/// Connect to the event stream using the same trust decision as the HTTPS API. An
+/// `anyhow` error keeps each cause reachable by `chain()`, such as a 401 answer.
 #[cfg(feature = "client")]
 pub(crate) async fn events_socket(
     server: &crate::auth::KnownServer,
     token: &str,
-) -> Result<Socket, Box<dyn std::error::Error + Send + Sync>> {
+) -> anyhow::Result<Socket> {
+    use anyhow::Context as _;
     let mut url = server.address.join("v1/events")?;
-    url.set_scheme("wss").map_err(|_| "invalid event origin")?;
+    url.set_scheme("wss")
+        .map_err(|_| anyhow::anyhow!("invalid event origin"))?;
     let mut request = url.as_str().into_client_request()?;
     request
         .headers_mut()
@@ -94,10 +97,13 @@ pub(crate) async fn events_socket(
         .map(pinned_config)
         .transpose()?
         .map(|config| Connector::Rustls(Arc::new(config)));
-    let host = url.host_str().ok_or("event origin has no host")?.to_owned();
+    let host = url
+        .host_str()
+        .context("event origin has no host")?
+        .to_owned();
     let port = url
         .port_or_known_default()
-        .ok_or("event origin has no port")?;
+        .context("event origin has no port")?;
     // Room for a full chat record inline, so a later server can stop leaving out larger ones.
     let limits = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(16_384))
@@ -231,6 +237,11 @@ mod tests {
             error
         };
         assert!(is_unauthorized(answer(401).as_ref()));
+        // As the event stream hands it on.
+        let handed: anyhow::Error = anyhow::Error::new(Socket::Http(
+            Response::builder().status(401).body(None).unwrap().into(),
+        ));
+        assert!(handed.chain().any(is_unauthorized));
         assert!(!is_unauthorized(answer(403).as_ref()));
         let refused = std::io::Error::other("connect to 10.0.40.1:4010 failed");
         assert!(!is_unauthorized(&refused));
@@ -336,6 +347,52 @@ mod tests {
             Some((stream.conn.alpn_protocol().map(<[u8]>::to_vec), start))
         });
         (port, server)
+    }
+
+    /// A server that turns the event stream's session away answers its upgrade with 401;
+    /// the error the client gets says so.
+    #[cfg(feature = "client")]
+    #[tokio::test]
+    async fn a_refused_event_stream_is_reported_as_unauthorized() {
+        use std::io::{Read, Write};
+        let _route = crate::route::tests::TEST_LOCK.lock().await;
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let config =
+            rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    rustls::pki_types::PrivateKeyDer::Pkcs8(
+                        cert.signing_key.serialize_der().into(),
+                    ),
+                )
+                .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(connection, socket);
+            let (mut request, mut buf) = (Vec::new(), [0; 1024]);
+            while !request.ends_with(b"\r\n\r\n") {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0, "the request ended early");
+                request.extend_from_slice(&buf[..n]);
+            }
+            let answer = b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n";
+            stream.write_all(answer).unwrap();
+            stream.flush().unwrap();
+        });
+        let known = crate::auth::KnownServer {
+            address: format!("https://127.0.0.1:{port}/").parse().unwrap(),
+            server_id: [0; 32],
+            tls_fingerprint: Some(fingerprint(cert.cert.der().as_ref())),
+        };
+        let error = events_socket(&known, "token").await.err().expect("refused");
+        server.join().unwrap();
+        assert!(error.chain().any(is_unauthorized), "{error:?}");
     }
 
     /// Offering HTTP/2 changes neither trust nor the event stream: the pinned API client
