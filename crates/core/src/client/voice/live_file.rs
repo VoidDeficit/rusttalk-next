@@ -316,6 +316,17 @@ impl DataLiveFiles {
         self.files.offers.remove(transfer);
     }
 
+    /// Drop expired offers (and what they hold) without waiting for the next offer;
+    /// call now and then.
+    pub fn prune_live_offers(&mut self) {
+        self.files.prune();
+    }
+
+    /// Whether any offer is still open.
+    pub fn has_live_offers(&self) -> bool {
+        !self.files.offers.is_empty()
+    }
+
     pub fn handle_live_file_event(&mut self, client: &KeyClient<'_>, event: &Event) -> Result<()> {
         self.check_client(client)?;
         self.files.handle(client, &self.channel, event, None)
@@ -364,13 +375,7 @@ impl LiveFiles {
             )
             .await
             .context("post live file offer")?;
-        self.offers.retain(|_, offer| {
-            offer.created.elapsed() < OFFER_LIFETIME
-                || offer
-                    .recipients
-                    .values()
-                    .any(|(_, task)| !task.is_finished())
-        });
+        self.prune();
         self.offers.insert(
             file.id,
             Upload {
@@ -382,6 +387,17 @@ impl LiveFiles {
             },
         );
         Ok(record)
+    }
+
+    /// Drop offers past their lifetime, letting transfers under way finish first.
+    fn prune(&mut self) {
+        self.offers.retain(|_, offer| {
+            offer.created.elapsed() < OFFER_LIFETIME
+                || offer
+                    .recipients
+                    .values()
+                    .any(|(_, task)| !task.is_finished())
+        });
     }
 
     fn arm(&mut self, acceptance: &DownloadSetup, reader: oneshot::Sender<ByteStreamReader>) {
@@ -841,4 +857,57 @@ async fn download(
         .map_err(|failure| failure.error)
         .context("save verified file")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    struct Flag(Arc<AtomicBool>);
+
+    impl Drop for Flag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn upload(created: Instant, dropped: &Arc<AtomicBool>) -> Upload {
+        Upload {
+            file: LiveAttachment {
+                id: [1; 32],
+                name: "photo.jpg".into(),
+                mime_type: "image/jpeg".into(),
+                size: 1,
+                chunk_size: LIVE_CHUNK_SIZE as u32,
+                key: random_key().unwrap(),
+            },
+            path: PathBuf::from("photo.jpg"),
+            _hold: Some(Box::new(Flag(dropped.clone()))),
+            created,
+            recipients: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn expired_offers_drop_what_they_hold() {
+        // A machine up for less than an offer's lifetime can't go back that far.
+        let Some(old) = Instant::now().checked_sub(OFFER_LIFETIME * 2) else {
+            return;
+        };
+        let (expired, fresh) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut files = LiveFiles::default();
+        files.offers.insert([1; 32], upload(old, &expired));
+        files.offers.insert([2; 32], upload(Instant::now(), &fresh));
+        files.prune();
+        assert!(expired.load(Ordering::Relaxed), "the expired copy is gone");
+        assert!(!fresh.load(Ordering::Relaxed));
+        assert_eq!(files.offers.len(), 1);
+        files.disconnect();
+        assert!(fresh.load(Ordering::Relaxed), "and the rest with the room");
+    }
 }

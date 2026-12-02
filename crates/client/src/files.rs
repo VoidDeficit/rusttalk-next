@@ -901,22 +901,16 @@ pub fn clear_opened() {
 /// `clear_opened` remove it later.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn keep_picked(from: &Path, name: &str) -> io::Result<PathBuf> {
-    keep_as(name, |path| fs::copy(from, path).map(drop))
-}
-
-/// Like `keep_picked`, for bytes made here (a photo without its details); only
-/// this user may read it.
-pub fn keep_written(name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     keep_as(name, |path| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        fs::copy(from, path)?;
+        // The copy takes the original's permissions; only this user may read it.
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        io::Write::write_all(&mut options.open(path)?, bytes)
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        Ok(())
     })
 }
 
-/// A file in a temporary folder of its own (`keep_written`), removed with its
+/// A file in a temporary folder of its own (`keep_picked`), removed with its
 /// folder when dropped: a live offer holds it while it lasts.
 pub struct TempCopy(pub PathBuf);
 

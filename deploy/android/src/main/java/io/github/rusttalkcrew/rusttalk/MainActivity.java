@@ -156,6 +156,8 @@ public class MainActivity extends GameActivity {
             Log.e("RustTalk", "Setting TMPDIR failed", error);
         }
         super.onCreate(state);
+        // A photo left from before the app last stopped may still hold its location.
+        forgetPhotos();
         voiceReady = initializeVoice(getApplicationContext());
         if (!voiceReady) Log.e("RustTalk", "WebRTC initialization failed; voice disabled");
         getOnBackPressedDispatcher().addCallback(this, back);
@@ -440,6 +442,8 @@ public class MainActivity extends GameActivity {
                     // Some camera apps report success without writing the file.
                     if (Boolean.TRUE.equals(taken) && photo != null && photo.length() > 0)
                         picked.add(photoUri(photo));
+                    else
+                        forgetPhotos();
                 }
                 pickDone();
             });
@@ -458,17 +462,23 @@ public class MainActivity extends GameActivity {
         return FileProvider.getUriForFile(this, getPackageName() + ".photos", file);
     }
 
+    /** Deletes the camera's photos: kept only until copied for the app. */
+    private void forgetPhotos() {
+        File[] photos = new File(getCacheDir(), "camera").listFiles();
+        if (photos != null) for (File file : photos) file.delete();
+    }
+
     private void openCamera() {
         try {
+            forgetPhotos();
             File folder = new File(getCacheDir(), "camera");
-            File[] old = folder.listFiles();
-            if (old != null) for (File file : old) file.delete();
             if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("No camera folder");
             photo = new File(folder, "photo.jpg");
             photoTaker.launch(photoUri(photo));
         } catch (IOException | IllegalArgumentException | ActivityNotFoundException | SecurityException error) {
             // SecurityException: the camera permission was taken back meanwhile.
             Log.e("RustTalk", "No camera app", error);
+            forgetPhotos();
             pickDone();
         }
     }
@@ -478,9 +488,18 @@ public class MainActivity extends GameActivity {
     }
 
     // Copies picked file `index` into `folder` under its own name; returns that name.
+    // A taken photo is deleted once copied, or once copying it failed.
     public String copyPicked(int index, String folder) throws IOException {
         Uri uri;
         synchronized (picked) { uri = picked.get(index); }
+        try {
+            return copyPicked(uri, folder);
+        } finally {
+            if (photo != null && uri.equals(photoUri(photo))) forgetPhotos();
+        }
+    }
+
+    private String copyPicked(Uri uri, String folder) throws IOException {
         ContentResolver resolver = getContentResolver();
         String name = null;
         try (Cursor cursor = resolver.query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {

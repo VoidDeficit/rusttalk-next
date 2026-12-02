@@ -484,14 +484,15 @@ fn as_jpeg(kept: PathBuf) -> PathBuf {
     if !crate::photo_details::may_be_heif(&kept) {
         return kept;
     }
-    let bytes = objc2::rc::autoreleasepool(|_| {
+    let bytes = objc2::rc::autoreleasepool(|_| -> Option<Vec<u8>> {
         let images = AnyClass::get(c"UIImage")?;
         let path = NSString::from_str(kept.to_str()?);
         // SAFETY: UIImage's documented class method, with the argument type it
         // takes; UIImage may be made off the main thread.
         let image: Option<Retained<AnyObject>> =
             unsafe { msg_send![images, imageWithContentsOfFile: &*path] };
-        jpeg(&image?)
+        let image = image?;
+        jpeg(&image)
     });
     let Some(bytes) = bytes else {
         tracing::warn!("turning a HEIC photo into JPEG failed");

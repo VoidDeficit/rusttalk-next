@@ -1664,6 +1664,9 @@ async fn serve(
     let mut avatar_retry =
         tokio::time::interval_at(tokio::time::Instant::now() + retry_every, retry_every);
     avatar_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Expired live offers go, with their temporary copies, even when no new one comes.
+    let mut prune_offers = tokio::time::interval(Duration::from_secs(60));
+    prune_offers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // Refresh ten minutes before the 12-hour token expires.
         let refresh = Duration::from_secs((client.expires_at() - 600 - now()).max(0) as u64);
@@ -1760,6 +1763,11 @@ async fn serve(
                 tracing::info!("session refreshed");
                 if let Err(error) = resume(ctx, url, client, state, false).await {
                     tracing::warn!(error = %format_args!("{error:#}"), "reloading after refresh failed");
+                }
+            }
+            _ = prune_offers.tick(), if state.chat_files.values().any(|files| files.has_live_offers()) => {
+                for files in state.chat_files.values_mut() {
+                    files.prune_live_offers();
                 }
             }
             _ = avatar_retry.tick(), if state.avatar_uninitialized && client.has_space_key() => {
