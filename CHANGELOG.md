@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 
 ## v0.13.0 - 2026-12-01
