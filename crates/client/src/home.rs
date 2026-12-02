@@ -1020,6 +1020,7 @@ impl Home {
 
     /// Choose my banner, or go back to the default from my key, on every server and my
     /// other devices.
+    #[allow(dead_code, reason = "the banner editor (#785) calls it")]
     pub fn set_banner(&mut self, mine: crate::banner::Mine) {
         self.change_profile(|settings, servers| {
             let banner = settings.set_banner(mine, servers.iter());
