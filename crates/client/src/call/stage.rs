@@ -847,6 +847,7 @@ pub fn stage(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
             focused,
             remote,
             typing,
+            covered,
         };
         let overlay = Overlay::new(&entry.tile, split.show_fps, split.nerd_stats, stats);
         let tools = (&mut *control, &mut *terms, &mut *diagrams);
@@ -940,6 +941,8 @@ struct TileState {
     remote: Option<bool>,
     /// Typing in this terminal we watch.
     typing: Typing,
+    /// A menu, card or dialog is open over the stage: a click closes it, nothing more.
+    covered: bool,
 }
 
 /// One tile: picture or video, speaking outline, name and badges, and its actions
@@ -1024,6 +1027,10 @@ fn tile(
         _ => None,
     };
     let controlling = state.remote == Some(true);
+    // A click on the tile's own buttons (even a disabled one) is not a click on the tile.
+    let bar = ui.data(|data| data.get_temp::<Rect>(tools_id(&entry.tile)));
+    let on_bar =
+        (bar.zip(response.interact_pointer_pos())).is_some_and(|(bar, at)| bar.contains(at));
     if controlling {
         // Clicks and keys here go to the shared screen, not to the stage.
         let label = t!("call.control_name", name = entry.name);
@@ -1041,7 +1048,8 @@ fn tile(
         let label = t!("call.focus_name", name = entry.name);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
         // A double click's second click may land on someone who moved into place.
-        if response.clicked() && !response.double_clicked() && !reveal {
+        if response.clicked() && !response.double_clicked() && !reveal && !on_bar && !state.covered
+        {
             acts.push(Act::Focus(entry.tile.clone()));
         }
     } else if let Some(screen) = watch_click {
@@ -1075,14 +1083,12 @@ fn tile(
     // itself: it focuses on a double click.
     let toggle = match entry.tile {
         Tile::Person(_) | Tile::Screen(_) | Tile::Preview => {
-            let bar = ui.data(|data| data.get_temp::<Rect>(tools_id(&entry.tile)));
-            let on_bar = (bar.zip(response.interact_pointer_pos()))
-                .is_some_and(|(bar, at)| bar.contains(at));
             // Not a double click's second click, which would let go right away.
             response.clicked()
                 && !response.double_clicked()
                 && !on_bar
                 && !reveal
+                && !state.covered
                 && !(state.spotlight && !state.big)
                 && watch_click.is_none()
         }
@@ -2294,6 +2300,7 @@ pub fn full_view(ui: &mut Ui, home: &mut Home) {
             _ => None,
         },
         typing,
+        covered,
     };
     let sharer = |entry: &Entry| {
         (!entry.peer.unknown).then(|| Person {

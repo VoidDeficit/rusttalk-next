@@ -3,10 +3,9 @@
 
 use eframe::egui::{
     self, Align, Align2, Area, Button, Color32, Context, CornerRadius, CursorIcon, FontId, Frame,
-    Id, Layout, Margin, Modal, ModalResponse, Order, Popup, PopupAnchor, PopupCloseBehavior,
-    PopupKind, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke, StrokeKind,
-    TextBuffer, TextEdit, Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, accesskit::Role,
-    text::LayoutJob,
+    Id, Layout, Margin, Modal, ModalResponse, Order, Popup, PopupCloseBehavior, PopupKind, Pos2,
+    Rect, RectAlign, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextBuffer, TextEdit,
+    Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, accesskit::Role, text::LayoutJob,
 };
 
 use super::{
@@ -685,8 +684,20 @@ pub fn card_at_pointer<R>(
     open: bool,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    let ctx = &anchor.ctx;
+    let at = id.with("card at");
+    if open {
+        // A lifted finger, or Enter with the pointer outside the window, leaves no
+        // pointer position, and a popup without one never shows or closes.
+        let pointer = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+        let pos = pointer.unwrap_or(anchor.rect.center());
+        ctx.data_mut(|data| data.insert_temp(at, pos));
+    }
+    let pos = ctx
+        .data(|data| data.get_temp(at))
+        .unwrap_or(anchor.rect.center());
     let popup = Popup::from_response(anchor)
-        .anchor(PopupAnchor::PointerFixed)
+        .at_position(pos)
         .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
     show_card(ui, popup, id, label, add)
 }
