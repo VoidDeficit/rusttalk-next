@@ -2394,3 +2394,4 @@ settings.guestbook_approve = Met goedkeuring
 settings.guestbook_open = Open
 settings.guestbook_waiting = {count} wachten op {server}
 settings.guestbook_review = Bekijken
+guestbook.remove = Verwijderen als moderator

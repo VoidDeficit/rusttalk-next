@@ -2398,3 +2398,4 @@ settings.guestbook_approve = With approval
 settings.guestbook_open = Open
 settings.guestbook_waiting = {count} waiting on {server}
 settings.guestbook_review = Review
+guestbook.remove = Remove as moderator

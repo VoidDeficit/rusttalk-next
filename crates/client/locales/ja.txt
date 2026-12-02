@@ -2394,3 +2394,4 @@ settings.guestbook_approve = 承認制
 settings.guestbook_open = オープン
 settings.guestbook_waiting = {server}で{count}件が承認待ち
 settings.guestbook_review = 確認
+guestbook.remove = モデレーターとして削除
