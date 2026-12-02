@@ -935,6 +935,23 @@ pub struct Msg {
     pub copy_files: Vec<(Url, Vec<Attachment>)>,
 }
 
+impl Msg {
+    /// A message shown in the chat, which moves its DM up the list: not an edit, poke,
+    /// voice request, poll vote, notice or one that can't be read. `net::latest` checks
+    /// the same at startup.
+    pub fn moves_dm(&self) -> bool {
+        self.edit_of.is_none()
+            && !matches!(
+                self.body,
+                Body::Poke(_)
+                    | Body::VoiceRequest(_)
+                    | Body::PollPart(_)
+                    | Body::Notice { .. }
+                    | Body::Unreadable
+            )
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Body {
     Text(String),
