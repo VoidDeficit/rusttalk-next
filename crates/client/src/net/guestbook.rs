@@ -29,7 +29,6 @@ pub struct Note {
 
 /// A change to a guestbook.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "the guestbook window (#789) uses it")]
 pub enum Change {
     /// Write or replace my note.
     Write(String),
