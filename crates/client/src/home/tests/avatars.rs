@@ -1452,3 +1452,36 @@ fn the_guestbook_window_keeps_its_server_draft_and_folds_blocked_notes() {
     h.run_steps(3);
     assert!(home_mut(&mut h).guestbook_view.is_none());
 }
+
+#[test]
+fn saving_a_note_while_viewing_as_a_role_doesnt_spin() {
+    use rusttalk_core::guestbook::{Mode, State};
+    let mut h = demo_window(Vec2::new(1100.0, 700.0), true);
+    h.run_steps(3);
+    let home = home_mut(&mut h);
+    let server = &mut home.servers[0];
+    for member in (server.dir.members.edit().iter_mut()).filter(|m| m.person == ANN) {
+        member.guestbook = Some(State {
+            mode: Mode::Open,
+            shown: 0,
+            rev: 1,
+        });
+    }
+    crate::home::view_as::show_as(server, Vec::new());
+    let address = server.address.clone();
+    crate::home::guestbook::open(home, 0, ANN);
+    home.guestbook_loaded(address, ANN, Some(Vec::new()));
+    h.run_steps(3);
+    let field = egui_kittest::kittest::by()
+        .role(egui::accesskit::Role::TextInput)
+        .label(t!("guestbook.write"));
+    h.get(field.clone()).focus();
+    h.run_steps(2);
+    h.get(field.clone()).type_text("Hello");
+    h.run_steps(3);
+    h.get_by_label(t!("guestbook.save")).click();
+    h.run_steps(3);
+    let view = home_mut(&mut h).guestbook_view.as_ref().unwrap();
+    assert!(!view.sending(), "nothing went, so nothing is on its way");
+    assert_eq!(h.get(field).value().as_deref(), Some("Hello"));
+}

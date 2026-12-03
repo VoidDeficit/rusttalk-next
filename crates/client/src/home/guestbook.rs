@@ -35,6 +35,11 @@ pub struct View {
 }
 
 impl View {
+    #[cfg(test)]
+    pub fn sending(&self) -> bool {
+        self.sending
+    }
+
     /// The server answered my note: keep the draft unless it was taken.
     pub fn written(&mut self, server: &Url, owner: Id, ok: bool) {
         if &self.server == server && self.owner == owner && self.sending {
@@ -302,7 +307,11 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
     });
     view.unfolded.extend(unfold);
     for change in changes {
-        home.change_guestbook(index, view.owner, change);
+        let write = matches!(change, Change::Write(_));
+        // A role preview drops it, so no answer comes to stop the spinner.
+        if !home.change_guestbook(index, view.owner, change) && write {
+            view.sending = false;
+        }
     }
     if retry {
         home.retry_guestbook(index, view.owner);
@@ -424,11 +433,10 @@ impl Home {
         }
     }
 
-    /// Change `owner`'s guestbook on server `index`.
-    pub fn change_guestbook(&mut self, index: usize, owner: Id, change: Change) {
-        if let Some(server) = self.servers.get(index) {
-            server.send(Command::Guestbook(owner, change));
-        }
+    /// Change `owner`'s guestbook on server `index`. Whether it went.
+    pub fn change_guestbook(&mut self, index: usize, owner: Id, change: Change) -> bool {
+        (self.servers.get(index))
+            .is_some_and(|server| server.sends(Command::Guestbook(owner, change)))
     }
 
     /// Who may write in my guestbook, on every server and my other devices.
