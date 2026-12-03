@@ -46,6 +46,7 @@ mod paste;
 mod phone;
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 mod phone_clipboard;
+mod photo_details;
 mod pokes;
 mod previews;
 mod profile;

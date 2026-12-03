@@ -1543,6 +1543,13 @@ async fn offline<T>(
                         ctx.send(Update::Failed(files::upload_problem(&error)));
                         stored.waiting
                     }
+                    // Only a problem comes back here; a ready file waits (`uploaded`).
+                    files::Finished::Live(_, live) => {
+                        if let Err(problem) = live {
+                            ctx.send(Update::Failed(problem));
+                        }
+                        VecDeque::new()
+                    }
                 };
                 // What waited behind it goes first once connected, or is turned down.
                 let waiting: Vec<Command> = waiting.into_iter().map(Command::from).collect();
@@ -1862,6 +1869,9 @@ async fn serve(
     let mut avatar_retry =
         tokio::time::interval_at(tokio::time::Instant::now() + retry_every, retry_every);
     avatar_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Expired live offers go, with their temporary copies, even when no new one comes.
+    let mut prune_offers = tokio::time::interval(Duration::from_secs(60));
+    prune_offers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Warm-up requests running beside the loop; dropped with this session.
     let mut warming = JoinSet::new();
     loop {
@@ -1977,6 +1987,11 @@ async fn serve(
                 tracing::info!("session refreshed");
                 if let Err(error) = resume(ctx, url, client, state, false).await {
                     tracing::warn!(error = %format_args!("{error:#}"), "reloading after refresh failed");
+                }
+            }
+            _ = prune_offers.tick(), if state.chat_files.values().any(|files| files.has_live_offers()) => {
+                for files in state.chat_files.values_mut() {
+                    files.prune_live_offers();
                 }
             }
             _ = avatar_retry.tick(), if state.avatar_uninitialized && client.has_space_key() => {
@@ -2444,6 +2459,21 @@ async fn uploaded(
         _sent,
     } = match done {
         files::Finished::Message(message) => *message,
+        files::Finished::Live(channel, live) => {
+            match live {
+                Ok(live) => {
+                    // The offer owns the copy: it goes when the offer fails or ends.
+                    let hold = live.copy.map(std::sync::Arc::new);
+                    let offered =
+                        voice::offer_chat_file(ctx, url, client, state, channel, live.path, hold);
+                    if let Err(error) = offered.await {
+                        report(ctx, error);
+                    }
+                }
+                Err(problem) => ctx.send(Update::Failed(problem)),
+            }
+            return;
+        }
         files::Finished::Share(stored) => {
             let waiting = files::stored(ctx, url, client, &mut state.jobs, *stored).await;
             for next in waiting {
@@ -3374,7 +3404,9 @@ async fn on_command(
                 ctx.send(Update::Failed(crate::route::media_error(&error)));
                 return Ok(());
             }
-            voice::offer_chat_file(ctx, url, client, state, channel, path).await?;
+            // Snapshotted (a photo without its details) off the loop; offered from
+            // `uploaded` once ready.
+            state.jobs.prepare_live(channel, path);
         }
         Command::AcceptFile(id, path) if state.transfers.get(&id).is_some_and(|t| t.chat) => {
             if let Err(error) = rusttalk_core::route::allow_realtime_media("Live file transfers") {

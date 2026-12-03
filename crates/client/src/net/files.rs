@@ -54,6 +54,9 @@ pub(super) struct Jobs {
     fetching: HashMap<task::Id, Download>,
     /// Messages with files uploading, by `lane`, with the ones sent after them.
     lanes: HashMap<Id, Lane>,
+    /// Files being made ready to offer live (`photo_details::live_copy`), by task:
+    /// the channel and the file, to ask again after a reconnect.
+    preparing: HashMap<task::Id, (Id, PathBuf)>,
     /// Saves, set once the file is being written.
     writing: HashMap<task::Id, Arc<AtomicBool>>,
     /// Uploads that finished while the connection was down, still holding their lane;
@@ -87,6 +90,8 @@ enum Done {
     Uploaded(Box<Upload>),
     /// A file for a channel's shared files, uploaded but not shared yet.
     Stored(Result<Attachment>),
+    /// A file ready to offer live, or the problem to show.
+    Live(Result<crate::photo_details::LiveCopy, String>),
 }
 
 /// The message body with its uploaded files, and what to remove after sending; `None`
@@ -136,6 +141,8 @@ enum Work {
 pub(super) enum Finished {
     Message(Box<Message>),
     Share(Box<Stored>),
+    /// A file to offer live in this channel, or the problem to show.
+    Live(Id, Result<crate::photo_details::LiveCopy, String>),
 }
 
 /// A message whose files finished uploading, or failed to.
@@ -166,6 +173,7 @@ impl Default for Jobs {
             downloads: Arc::new(Semaphore::new(DOWNLOADS)),
             fetching: HashMap::new(),
             lanes: HashMap::new(),
+            preparing: HashMap::new(),
             writing: HashMap::new(),
             parked: VecDeque::new(),
         }
@@ -276,6 +284,18 @@ impl Jobs {
         );
     }
 
+    /// Make a file ready to offer live off the loop, which goes on meanwhile; `next`
+    /// hands it back to offer.
+    pub(super) fn prepare_live(&mut self, channel: Id, path: PathBuf) {
+        let name = file_name(&path);
+        let original = path.clone();
+        let task = self.tasks.spawn(async move {
+            let live = task::spawn_blocking(move || crate::photo_details::live_copy(path, &name));
+            Done::Live(live.await.unwrap_or_else(|error| Err(error.to_string())))
+        });
+        self.preparing.insert(task.id(), (channel, original));
+    }
+
     pub(super) fn busy(&self) -> bool {
         !self.tasks.is_empty() || !self.parked.is_empty()
     }
@@ -337,6 +357,13 @@ impl Jobs {
             }
             return None;
         }
+        if let Some((channel, path)) = self.preparing.remove(&task) {
+            let live = match done {
+                Some(Done::Live(live)) => live,
+                _ => Err(t!("files.open_failed", name = file_name(&path))),
+            };
+            return Some(Finished::Live(channel, live));
+        }
         let lane = (self.lanes.iter())
             .find(|(_, lane)| lane.task == task)
             .map(|(lane, _)| *lane)?;
@@ -389,18 +416,25 @@ impl Jobs {
         let Self {
             fetching,
             lanes,
+            preparing,
             writing,
             parked,
             ..
         } = std::mem::take(self);
         let (kept, lanes): (HashMap<_, _>, HashMap<_, _>) = (lanes.into_iter())
             .partition(|(_, lane)| parked.iter().any(|(task, _)| *task == lane.task));
-        (self.lanes, self.parked) = (kept, parked);
+        // A live file made ready meanwhile waits for the connection too.
+        let (ready, preparing): (HashMap<_, _>, HashMap<_, _>) = (preparing.into_iter())
+            .partition(|(task, _)| parked.iter().any(|(parked, _)| parked == task));
+        (self.lanes, self.parked, self.preparing) = (kept, parked, ready);
         // A save whose file is being written has a single owner: that write.
         let mut again: Vec<Command> = (fetching.into_iter())
             .filter(|(task, _)| !writing.get(task).is_some_and(|w| w.load(Ordering::Relaxed)))
             .map(|(_, download)| Command::from(download))
             .collect();
+        again.extend(
+            (preparing.into_values()).map(|(channel, path)| Command::SendLive(channel, path)),
+        );
         for (lane, Lane { work, waiting, .. }) in lanes {
             again.push(match work {
                 Work::Message {
@@ -425,6 +459,8 @@ fn uploaded(done: &Option<Done>) -> bool {
     match done {
         Some(Done::Uploaded(upload)) => upload.1.is_some(),
         Some(Done::Stored(file)) => file.is_ok(),
+        // A live file made ready: offered once connected, not copied again.
+        Some(Done::Live(live)) => live.is_ok(),
         _ => false,
     }
 }
@@ -1002,7 +1038,8 @@ async fn upload(
     Ok(())
 }
 
-/// A file to upload, refusing one bigger than the server's blob limit.
+/// A file to upload, refusing one bigger than the server's blob limit; photos lose
+/// their details (see `photo_details`).
 async fn read(path: PathBuf) -> Result<Vec<u8>> {
     tokio::task::spawn_blocking(move || {
         let file = fs::File::open(&path)?;
@@ -1015,7 +1052,8 @@ async fn read(path: PathBuf) -> Result<Vec<u8>> {
         if bytes.len() as u64 > MAX_FILE {
             return Err(StoredFileTooLarge(bytes.len() as u64, file_name(&path)).into());
         }
-        Ok(bytes)
+        // Before encryption: photo details come off here, unless they are kept.
+        Ok(crate::photo_details::prepare(bytes, &file_name(&path))?)
     })
     .await?
 }
@@ -1228,6 +1266,9 @@ pub(super) fn upload_problem(error: &anyhow::Error) -> String {
     if let Some(StoredFileTooLarge(size, name)) = error.downcast_ref::<StoredFileTooLarge>() {
         return crate::files::too_big(name, *size);
     }
+    if let Some(unremovable) = error.downcast_ref::<crate::photo_details::Unremovable>() {
+        return unremovable.to_string();
+    }
     if error.downcast_ref::<MessageError>() == Some(&MessageError::ServerUpdateRequired) {
         return t!("net.rotation_update").into();
     }
@@ -1367,7 +1408,7 @@ mod tests {
     fn message(finished: Finished) -> Message {
         match finished {
             Finished::Message(message) => *message,
-            Finished::Share(_) => panic!("a share came back"),
+            Finished::Share(_) | Finished::Live(..) => panic!("not a message came back"),
         }
     }
 
@@ -1389,6 +1430,40 @@ mod tests {
 
     /// A message sent while files are being shared to its channel waits for them, so
     /// it doesn't take over their progress; a share waits for a message's files too.
+    /// Live files are made ready off the loop and handed back; a reconnect asks
+    /// for the ones still being made ready again.
+    #[tokio::test]
+    async fn live_files_are_made_ready_off_the_loop() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("notes.txt");
+        std::fs::write(&path, b"notes").unwrap();
+        let mut jobs = Jobs::default();
+        jobs.prepare_live([5; 32], path.clone());
+        let mut originals = ImageOriginals::default();
+        let Some(Finished::Live(channel, Ok(live))) = jobs.next(&mut originals).await else {
+            panic!("the live file wasn't handed back");
+        };
+        assert_eq!(channel, [5; 32]);
+        assert_eq!(std::fs::read(&live.path).unwrap(), b"notes");
+        assert!(!jobs.busy());
+        // One that can't be made ready (yet) is asked for again; one made ready
+        // waits for the connection with the parked uploads.
+        let gone = data.path().join("gone.txt");
+        jobs.prepare_live([6; 32], gone.clone());
+        let again = jobs.stop();
+        assert!(
+            matches!(again.as_slice(), [Command::SendLive(channel, again)] if *channel == [6; 32] && *again == gone)
+        );
+        jobs.prepare_live([7; 32], path.clone());
+        // Made ready while the connection is down: it waits, kept through a stop.
+        assert!(jobs.next_offline(&mut originals).await.is_none());
+        assert!(jobs.stop().is_empty(), "not copied again");
+        let Some(Finished::Live(channel, Ok(_))) = jobs.next(&mut originals).await else {
+            panic!("the ready live file wasn't handed back once connected");
+        };
+        assert_eq!(channel, [7; 32]);
+    }
+
     #[tokio::test]
     async fn a_share_and_chat_uploads_in_one_channel_go_in_order() {
         let mut jobs = Jobs::default();
@@ -1919,6 +1994,10 @@ mod tests {
             )),
             "Too many uploads right now. Try again in a moment."
         );
+        // A photo whose details couldn't be removed names itself and the way out.
+        let photo = anyhow::Error::from(crate::photo_details::Unremovable("IMG_1.HEIC".into()));
+        assert!(upload_problem(&photo).contains("IMG_1.HEIC"));
+        assert!(upload_problem(&photo).contains("Keep"));
         // Still asked to slow down after waiting a few times, such as when sharing files.
         let limited = anyhow::Error::from(RateLimited(Duration::from_secs(1)));
         assert_eq!(

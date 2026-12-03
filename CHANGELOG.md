@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- On a phone, the ➕ menu can take a photo with the camera. Photos you send lose their location, time and camera details unless you choose Keep under Settings → Privacy.
 - On iPhone and iPad the keyboard shows suggestions, autocorrects and checks spelling, and Japanese, Chinese and Korean keyboards type again.
 - Sending, opening a channel and scrolling back no longer wait behind loading in the background, connecting takes fewer round trips, older messages load before you reach the top, and more pictures download at once.
 - A short connection drop shows the server as reconnecting instead of offline, uploads keep going through it, and their percentage no longer jumps back.
