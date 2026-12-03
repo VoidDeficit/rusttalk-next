@@ -18,6 +18,11 @@ use image::metadata::Orientation;
 /// The person chose "Keep" (see `audio::Settings::keep_photo_details`).
 static KEEP: AtomicBool = AtomicBool::new(false);
 
+/// Tests that change `KEEP`, or rely on it being off, take this: the whole test
+/// process shares it.
+#[cfg(test)]
+pub static KEEP_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Follow the setting; called when settings load or change.
 pub fn keep(on: bool) {
     KEEP.store(on, Ordering::Relaxed);

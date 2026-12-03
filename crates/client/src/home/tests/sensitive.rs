@@ -361,6 +361,7 @@ fn privacy_settings_have_sensitive_media() {
 /// Photo details (see `photo_details`) are removed unless Keep is chosen.
 #[test]
 fn privacy_settings_choose_photo_details() {
+    let _keep = crate::photo_details::KEEP_TEST.blocking_lock();
     for size in [Vec2::new(1100.0, 700.0), Vec2::new(390.0, 844.0)] {
         for dark in [true, false] {
             let mut f = fixture(size, dark, Prefs::default());

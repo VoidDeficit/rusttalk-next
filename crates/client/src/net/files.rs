@@ -1434,6 +1434,8 @@ mod tests {
     /// for the ones still being made ready again.
     #[tokio::test]
     async fn live_files_are_made_ready_off_the_loop() {
+        // Kept details would offer even a missing file as it is.
+        let _keep = crate::photo_details::KEEP_TEST.lock().await;
         let data = tempfile::tempdir().unwrap();
         let path = data.path().join("notes.txt");
         std::fs::write(&path, b"notes").unwrap();
