@@ -1319,7 +1319,7 @@ impl Home {
                 }
                 To::Dm(peer) => {
                     let targets: Vec<usize> = (self.shared(&peer).into_iter())
-                        .filter(|index| self.servers[*index].status == Status::Online)
+                        .filter(|index| self.servers[*index].status.takes_messages())
                         .collect();
                     let me = *self.identity.certificate.person_id();
                     let chat = &mut self.threads.entry(peer).or_default().chat;
@@ -2135,7 +2135,7 @@ impl Home {
             }
             Update::Uploading(address, channel, what) => {
                 if let Some(index) = self.index(&address) {
-                    self.chat(index, channel).uploading = what;
+                    self.chat(index, channel).upload(&address, what);
                 }
             }
             Update::SlowDown(address, channel, waiting) => {
@@ -2273,6 +2273,10 @@ impl Home {
                     Some(peer) => &mut self.threads.entry(peer).or_default().chat,
                     None => server.chats.entry(draft.channel).or_default(),
                 };
+                // Its upload, stopped or turned down, shows no more.
+                if !draft.files.is_empty() {
+                    chat.upload(&address, None);
+                }
                 // Shown in the chat while sending: it stays there, marked failed.
                 let Some(draft) = chat.unsent(draft) else {
                     return;
@@ -3464,6 +3468,12 @@ fn channel_list(ui: &mut Ui, home: &mut Home, index: usize) {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.weak(t!("common.connecting"));
+            });
+        }
+        Status::Reconnecting => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak(t!("home.reconnecting"));
             });
         }
         Status::Offline => {
@@ -5682,6 +5692,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         At::Channel(index, channel) => (Some(index), vec![index], Some((index, channel)), channel),
         At::Dm(peer) => {
             let online = |index: &usize| home.servers[*index].status == Status::Online;
+            let writable = |index: &usize| home.servers[*index].status.takes_messages();
             let replicas = home.replicas(&peer);
             let named = home.dm_server(&peer);
             // The copy on the server shown, so mentions treat it as a DM.
@@ -5689,7 +5700,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 .find(|(index, _)| Some(*index) == named)
                 .map_or(peer, |(_, channel)| *channel);
             let live_at = replicas.into_iter().find(|(index, _)| online(index));
-            let targets = home.shared(&peer).into_iter().filter(online).collect();
+            let targets = home.shared(&peer).into_iter().filter(writable).collect();
             (named, targets, live_at, key)
         }
     };
@@ -5752,6 +5763,8 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     };
     let dir = named.map_or(&fallback, |index| &servers[index].dir);
     let online = !read_only && targets.iter().any(|i| servers[*i].status == Status::Online);
+    // A reconnecting server keeps what is written until it is back.
+    let writable = !read_only && targets.iter().any(|i| servers[*i].status.takes_messages());
     let now = ui.input(|input| input.time);
     // A DM has its own title, with their profile (`dm_title`).
     if !in_voice && !dm {
@@ -5784,14 +5797,14 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             .collect();
         (!input.raw.hovered_files.is_empty(), dropped)
     });
-    if online
+    if writable
         && !dropped.is_empty()
         && let Some(problem) = files::stage(chat, dropped, max_files)
     {
         *toast = Some((problem, now + 6.0));
     }
     // Ctrl+V in this composer may attach a picture or copied files (see paste.rs).
-    if online
+    if writable
         && ui.memory(|memory| memory.has_focus(composer_id(key)))
         && crate::paste::wanted(ui.ctx())
     {
@@ -5862,7 +5875,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 ui,
                 chat,
                 dir,
-                online,
+                writable,
                 key,
                 &hint,
                 (emoji_picker, &scope),
@@ -5913,7 +5926,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
         (Some(true), _, None) => *toast = Some((t!("home.waiting_try_again").into(), now + 6.0)),
         (None, ..) => {}
     }
-    if online && hovered {
+    if writable && hovered {
         drop_zone(ui, &title, max_files);
     }
     // The server a message's files and live offer come from.
@@ -6151,7 +6164,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             }
             let start = after != Some((out.person, false));
             after = Some((out.person, false));
-            if let Some(retry) = outgoing(ui, chat, out, start, dir, key, online) {
+            if let Some(retry) = outgoing(ui, chat, out, start, dir, key, writable) {
                 resend = Some((out.draft.id, retry));
             }
         }
@@ -6396,7 +6409,7 @@ fn send_dm(
     });
     let mut sent = 0;
     for server in targets.iter().map(|index| &servers[*index]) {
-        if server.status != Status::Online
+        if !server.status.takes_messages()
             || holders.is_some_and(|holders| !holders.contains(&server.address))
         {
             continue;
