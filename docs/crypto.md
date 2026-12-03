@@ -185,6 +185,23 @@ The key signs `challenge || "rusttalk-server-v1"`. Clients verify both this
 proof and their TLS trust before sending device credentials. Self-signed TLS
 uses an explicit DER certificate pin in addition to the application key pin.
 
+### TLS key exchange
+
+Every app connection to a server (the HTTPS API, the event WebSocket and
+LiveKit signaling, with or without a certificate pin) uses rustls with the
+aws-lc-rs provider. The client offers the hybrid post-quantum group
+X25519MLKEM768 (X25519 combined with ML-KEM-768) first and plain X25519 as
+the fallback, so TLS negotiates the hybrid group where the server supports
+it and X25519 otherwise. Traffic recorded today then stays safe from a
+later quantum computer that could break X25519 alone. The Caddy in
+`deploy/docker-compose.yml` (built with Go 1.26) offers X25519MLKEM768 by
+default and terminates TLS for LiveKit signaling too. Older apps and
+servers keep working on X25519. Certificate checks are unchanged: a pin
+still checks the exact leaf certificate, otherwise the system's trust
+roots (Android and iOS: the bundled web roots). Call media (WebRTC DTLS)
+is not covered; its frames are end-to-end encrypted as described under
+Media encryption.
+
 Challenges expire in 60 seconds and are deleted on consumption. The API
 verifies device certificates in memory and checks stored revocations before
 minting a session. A token is 32 bytes from the OS random number generator.
