@@ -284,6 +284,8 @@ common.save = Opslaan
 home.my_name_help = Mensen in deze server zien je onder deze naam in plaats van je standaardnaam.
 home.use_default_name = Mijn standaardnaam gebruiken ({name})
 person.about = Over mij
+person.key_colors = Sleutelkleuren voor {fingerprint}
+person.key_colors_hint = Gemaakt van hun sleutel. Zelfde naam maar een andere strook betekent een ander persoon. Dit is geen volledige sleutelcontrole. Klik om hun ID te kopiëren.
 person.profile = Profiel
 common.create = Maken
 home.kind_text = Tekst
@@ -2288,3 +2290,13 @@ chat.months = januari|februari|maart|april|mei|juni|juli|augustus|september|okto
 # crates/client/src/home.rs server rail order (#737), machine translated
 home.move_server_up = Omhoog verplaatsen
 home.move_server_down = Omlaag verplaatsen
+
+# crates/client/src/home/rail_order.rs server folders (#738), machine translated
+rail.folder = Map
+rail.folder_settings = Mapinstellingen
+rail.folder_name_help = Laat leeg om de map naar zijn servers te noemen.
+rail.folder_color = Kleur
+rail.move_to_folder = Naar map verplaatsen
+rail.new_folder = Nieuwe map
+rail.remove_from_folder = Uit map halen
+rail.remove_folder = Map opheffen
