@@ -536,6 +536,7 @@ mod tests {
                 avatar_hash: None,
                 bio_ct: None,
                 status_ct: None,
+                local_time_ct: None,
                 hide_offline: false,
                 avatar_initialized: true,
                 voice_muted: false,

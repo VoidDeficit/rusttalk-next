@@ -1677,6 +1677,21 @@ impl<'a> KeyClient<'a> {
         Ok(())
     }
 
+    /// Encrypt and replace the UTC offset others see this member's local time in (#779);
+    /// `None` stops showing it. The plaintext format belongs to the app.
+    pub async fn set_local_time(&self, offset: Option<&[u8]>) -> Result<()> {
+        let me = self.identity.certificate.person_id();
+        let local_time_ct = offset
+            .map(|offset| self.encrypt_metadata(Metadata::LocalTime, me, offset))
+            .transpose()?;
+        self.request(Method::PUT, "/v1/me/profile")
+            .json(&json!({"local_time_ct": local_time_ct}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Create a category with an encrypted name.
     pub async fn create_category(&self, name: &[u8]) -> Result<[u8; 32]> {
         let id = *keys::random_key()?;
