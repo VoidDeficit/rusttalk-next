@@ -967,6 +967,7 @@ pub(super) fn close(ctx: &Ctx, state: &mut State) -> Option<Id> {
 /// old and the new channel. Our other devices still in it come back with that refetch.
 fn left_room(state: &mut State, channel: &Id, me: &Id) {
     if let Some(roster) = state.rooms.get_mut(channel) {
+        state.rooms_touched.insert(*channel);
         roster.people.retain(|person| person != me);
     }
 }
@@ -1231,6 +1232,7 @@ pub(super) async fn room_changed(
     channel: Id,
 ) -> Result<()> {
     let people = client.voice_participants(&channel).await?;
+    state.rooms_touched.insert(channel);
     state.rooms.insert(channel, people);
     send_room(ctx, url, client, state, channel);
     Ok(())

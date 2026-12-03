@@ -351,6 +351,7 @@ impl Thread {
 
     /// Drop copies belonging to a removed server or an obsolete session.
     pub fn forget(&mut self, server: &Url) {
+        self.chat.upload(server, None);
         self.pages.retain(|(at, _), _| at != server);
         if let Some(at) = self.recent.iter().position(|(at, _)| at == server) {
             self.recent.remove(at);
