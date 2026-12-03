@@ -49,6 +49,7 @@ mod phone_clipboard;
 mod pokes;
 mod previews;
 mod profile;
+mod rail;
 mod reorder;
 mod route;
 mod screen;

@@ -6955,6 +6955,7 @@ dependencies = [
  "futures-util",
  "hkdf 0.12.4",
  "hpke",
+ "http",
  "image",
  "jpeg-decoder",
  "livekit",
