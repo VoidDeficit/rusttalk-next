@@ -25,7 +25,7 @@ pub fn open(home: &mut Home) {
 /// What `mine` draws for me: the chosen banner, or the default from my key.
 pub fn shown(mine: Mine, me: &[u8; 32]) -> Banner {
     if mine.chosen {
-        mine.banner
+        mine.banner.clamped()
     } else {
         Banner::from_key(me)
     }
@@ -135,5 +135,14 @@ mod tests {
             banner: Banner::default(),
         };
         assert_eq!(shown(chosen, &me), Banner::default());
+        // A palette from a newer version picks a swatch this one has.
+        let newer = Mine {
+            chosen: true,
+            banner: Banner {
+                palette: 200,
+                ..Banner::default()
+            },
+        };
+        assert!(usize::from(shown(newer, &me).palette) < crate::banner::palettes());
     }
 }
