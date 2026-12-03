@@ -22,6 +22,8 @@ use crate::{
 
 /// The owner's role rank on the server; nobody outranks it.
 const OWNER_RANK: i64 = 1000;
+/// How tall the generated banner on top of a profile card is (#782).
+const BANNER_HEIGHT: f32 = 64.0;
 
 /// What was picked on someone's card or in their menu.
 pub enum Pick {
@@ -185,6 +187,13 @@ impl<'a> Person<'a> {
         let member = self.member();
         let name = self.server.member_name(&self.person);
         let presence = member.map_or(Presence::Offline, |m| m.presence);
+        // Their own banner, or the one from their key: no card is empty.
+        let banner = (member.and_then(|m| m.banner))
+            .unwrap_or_else(|| crate::banner::Banner::from_key(&self.person));
+        let size = eframe::egui::vec2(ui.available_width(), BANNER_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, eframe::egui::Sense::hover());
+        crate::banner::paint(ui.painter(), rect, &banner);
+        ui.add_space(ui::SPACE_S);
         ui.horizontal(|ui| {
             member_face(ui, member, &self.person, &name, 56.0, true);
             ui.vertical(|ui| {
@@ -511,6 +520,7 @@ mod tests {
             bio: None,
             status: None,
             local_time: None,
+            banner: None,
             voice_muted: false,
             timeout_until: None,
         }

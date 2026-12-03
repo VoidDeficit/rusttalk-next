@@ -16,6 +16,7 @@ mod android;
 mod app;
 mod audio;
 mod back;
+mod banner;
 mod call;
 mod camera;
 mod crop;

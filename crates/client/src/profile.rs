@@ -1,4 +1,4 @@
-//! This person's name, bio (#201), custom status (#774) and local time (#779): one default name for every server, which a
+//! This person's name, bio (#201), custom status (#774), local time (#779) and banner (#782): one default name for every server, which a
 //! server can override with a name of its own, and one bio. The default, the bio and
 //! which servers have their own name sync to the person's other devices. Each device
 //! also keeps the servers it still has to tell about a change made there, like
@@ -28,6 +28,8 @@ pub struct Pending {
     pub status: BTreeMap<String, CustomStatus>,
     /// The offset to publish there, `None` to clear it.
     pub local_time: BTreeMap<String, Option<i16>>,
+    /// The banner to store there, `None` for the default from my key.
+    pub banner: BTreeMap<String, Option<crate::banner::Banner>>,
 }
 
 /// `text` cut to the bio's line and character caps, as the editor keeps it.
@@ -227,6 +229,20 @@ impl Settings {
         offset
     }
 
+    /// The person chose a banner or went back to the default: every server gets it.
+    #[allow(dead_code, reason = "the banner editor (#785) calls it")]
+    pub fn set_banner<'a>(
+        &mut self,
+        mine: crate::banner::Mine,
+        servers: impl Iterator<Item = &'a Url>,
+    ) -> Option<crate::banner::Banner> {
+        self.banner = mine;
+        for server in servers {
+            (self.profile_pending.banner).insert(server.to_string(), mine.published());
+        }
+        mine.published()
+    }
+
     /// The person saved `name` for `server` only. Their default name there counts as
     /// no name of its own, so it follows later changes.
     pub fn name_on(&mut self, server: &Url, name: &str) {
@@ -266,6 +282,9 @@ impl Settings {
         if let Some(offset) = self.local_time.published(device_offset()) {
             (self.profile_pending.local_time).insert(server.to_string(), Some(offset));
         }
+        if let Some(banner) = self.banner.published() {
+            (self.profile_pending.banner).insert(server.to_string(), Some(banner));
+        }
     }
 
     /// A server this person is no longer in has nothing left to be told.
@@ -274,6 +293,7 @@ impl Settings {
         self.profile_pending.bio.remove(server.as_str());
         self.profile_pending.status.remove(server.as_str());
         self.profile_pending.local_time.remove(server.as_str());
+        self.profile_pending.banner.remove(server.as_str());
     }
 
     /// After taking over synced values from another device: what this device still
@@ -294,6 +314,9 @@ impl Settings {
         let offset = self.local_time.published(device_offset());
         for value in pending.local_time.values_mut() {
             *value = offset;
+        }
+        for value in pending.banner.values_mut() {
+            *value = self.banner.published();
         }
     }
 
@@ -364,6 +387,24 @@ impl Settings {
             Some(want) if stored && *want != theirs => Some(*want),
             Some(_) => {
                 self.profile_pending.local_time.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Like [`Self::reported_status`] for the banner `theirs` on `server`.
+    pub fn reported_banner(
+        &mut self,
+        server: &Url,
+        theirs: Option<crate::banner::Banner>,
+        stored: bool,
+    ) -> Option<Option<crate::banner::Banner>> {
+        let key = server.as_str();
+        match self.profile_pending.banner.get(key) {
+            Some(want) if stored && *want != theirs => Some(*want),
+            Some(_) => {
+                self.profile_pending.banner.remove(key);
                 None
             }
             None => None,
@@ -651,6 +692,46 @@ mod tests {
         let synced = crate::device_sync::synced(&me);
         let adopted = crate::device_sync::adopt(&Settings::default(), &synced);
         assert_eq!(adopted.local_time_device, None);
+    }
+
+    #[test]
+    fn banners_reach_every_server_and_the_default_syncs() {
+        use crate::banner::{Banner, Mine, Style};
+        let (a, b, old) = (server(1), server(2), server(3));
+        let mut me = Settings::default();
+        let stars = Banner {
+            style: Style::Stars,
+            ..Banner::default()
+        };
+        let chosen = Mine {
+            chosen: true,
+            banner: stars,
+        };
+        assert_eq!(
+            me.set_banner(chosen, [&a, &b, &old].into_iter()),
+            Some(stars)
+        );
+        assert_eq!(me.reported_banner(&a, None, true), Some(Some(stars)));
+        assert_eq!(me.reported_banner(&a, Some(stars), true), None);
+        assert_eq!(me.reported_banner(&old, None, false), None);
+        // Back to the default clears it until the server shows none.
+        me.set_banner(Mine::default(), [&a].into_iter());
+        assert_eq!(me.reported_banner(&a, Some(stars), true), Some(None));
+        assert_eq!(me.reported_banner(&a, None, true), None);
+        me.left(&b);
+        assert!(me.profile_pending.banner.is_empty());
+        // A new server is told a chosen banner.
+        me.set_banner(chosen, std::iter::empty());
+        me.joined(&b, "Ann");
+        assert_eq!(me.profile_pending.banner[b.as_str()], Some(stars));
+        // The default picked on another device syncs here too.
+        let mut other = me.clone();
+        other.banner = Mine::default();
+        let synced = crate::device_sync::synced(&other);
+        let mut adopted = crate::device_sync::adopt(&me, &synced);
+        adopted.adopt_pending();
+        assert!(!adopted.banner.chosen);
+        assert_eq!(adopted.profile_pending.banner[b.as_str()], None);
     }
 
     #[test]

@@ -239,6 +239,8 @@ pub enum Command {
     SetCustomStatus(crate::profile::CustomStatus),
     /// Show my local time here as this UTC offset in minutes, or stop (`None`).
     SetLocalTime(Option<i16>),
+    /// Store my generated banner here, or `None` for the default from my key.
+    SetBanner(Option<crate::banner::Banner>),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),
     /// Online, away or invisible.
@@ -1642,6 +1644,7 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         | Command::SetBio(_)
         | Command::SetCustomStatus(_)
         | Command::SetLocalTime(_)
+        | Command::SetBanner(_)
         | Command::CheckGone(..)
         | Command::Backfill(_) => {}
         Command::ShareApp(app) => {
@@ -3558,6 +3561,14 @@ async fn on_command(
             }
         }
         Command::SetLocalTime(_) => {}
+        Command::SetBanner(banner) if client.has_space_key() => {
+            let sealed = banner.map(|banner| banner.sealed());
+            if let Err(error) = client.set_banner(sealed.as_deref()).await {
+                tracing::warn!(error = %format_args!("{error:#}"), "setting banner failed");
+                ctx.send(Update::Failed(t!("net.banner_failed").into()));
+            }
+        }
+        Command::SetBanner(_) => {}
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;
