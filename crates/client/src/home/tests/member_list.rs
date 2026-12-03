@@ -53,6 +53,7 @@ fn crowd(dir: &mut Directory) {
             hide_offline: n.is_multiple_of(9),
             bio: None,
             status: None,
+            local_time: None,
             voice_muted: false,
             timeout_until: None,
         }
@@ -161,6 +162,7 @@ fn member_groups_list_online_then_dnd_then_away_then_offline_by_name() {
         hide_offline: false,
         bio: None,
         status: None,
+        local_time: None,
         voice_muted: false,
         timeout_until: None,
     };
@@ -394,6 +396,7 @@ fn link_named(dir: &mut Directory) {
         hide_offline: false,
         bio: None,
         status: None,
+        local_time: None,
         voice_muted: false,
         timeout_until: None,
     };

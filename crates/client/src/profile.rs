@@ -1,4 +1,4 @@
-//! This person's name, bio (#201) and custom status (#774): one default name for every server, which a
+//! This person's name, bio (#201), custom status (#774) and local time (#779): one default name for every server, which a
 //! server can override with a name of its own, and one bio. The default, the bio and
 //! which servers have their own name sync to the person's other devices. Each device
 //! also keeps the servers it still has to tell about a change made there, like
@@ -26,6 +26,8 @@ pub struct Pending {
     pub name: BTreeMap<String, String>,
     pub bio: BTreeMap<String, String>,
     pub status: BTreeMap<String, CustomStatus>,
+    /// The offset to publish there, `None` to clear it.
+    pub local_time: BTreeMap<String, Option<i16>>,
 }
 
 /// `text` cut to the bio's line and character caps, as the editor keeps it.
@@ -103,6 +105,63 @@ impl CustomStatus {
     }
 }
 
+/// Offsets in use on Earth, in minutes from UTC: −12:00 to +14:00.
+pub const OFFSETS: std::ops::RangeInclusive<i16> = -720..=840;
+
+/// Whether `minutes` is a real UTC offset: in [`OFFSETS`] and on a 15-minute step.
+pub fn valid_offset(minutes: i16) -> bool {
+    OFFSETS.contains(&minutes) && minutes % 15 == 0
+}
+
+/// This device's current UTC offset in minutes, daylight saving time included.
+pub fn device_offset() -> i16 {
+    let seconds = chrono::Local::now().offset().local_minus_utc();
+    i16::try_from(seconds / 60).unwrap_or_default()
+}
+
+/// Showing my local time on my profile (#779). Off by default. Only the offset in
+/// minutes leaves the device, sealed as `Metadata::LocalTime`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalTime {
+    pub shown: bool,
+    /// A fixed offset in minutes; `None` follows this device.
+    pub fixed: Option<i16>,
+}
+
+impl LocalTime {
+    /// The offset others should see while this device is at `device`, if shown.
+    pub fn published(self, device: i16) -> Option<i16> {
+        let offset = self
+            .fixed
+            .filter(|fixed| valid_offset(*fixed))
+            .unwrap_or(device);
+        (self.shown && valid_offset(offset)).then_some(offset)
+    }
+
+    /// Whether a device now at `device`, which last published at `last`, should publish
+    /// again: only when following the device and its own offset changed.
+    pub fn moved(self, last: Option<i16>, device: i16) -> bool {
+        self.shown && self.fixed.is_none() && last.is_some_and(|last| last != device)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Offset {
+    offset: i16,
+}
+
+/// What is sealed and sent for `offset`.
+pub fn sealed_offset(offset: i16) -> Vec<u8> {
+    serde_json::to_vec(&Offset { offset }).unwrap_or_default()
+}
+
+/// Someone's offset as decrypted; anything but a real offset is none.
+pub fn received_offset(clear: &[u8]) -> Option<i16> {
+    let Offset { offset } = serde_json::from_slice(clear).ok()?;
+    valid_offset(offset).then_some(offset)
+}
+
 impl Settings {
     /// Whether this person picked a name of its own on `server`.
     pub fn own_name(&self, server: &Url) -> bool {
@@ -152,6 +211,22 @@ impl Settings {
         self.custom_status = status;
     }
 
+    /// The person changed whether and how their local time shows: every server gets
+    /// what it publishes with this device at `device` minutes from UTC.
+    pub fn set_local_time<'a>(
+        &mut self,
+        local_time: LocalTime,
+        device: i16,
+        servers: impl Iterator<Item = &'a Url>,
+    ) -> Option<i16> {
+        self.local_time = local_time;
+        let offset = local_time.published(device);
+        for server in servers {
+            (self.profile_pending.local_time).insert(server.to_string(), offset);
+        }
+        offset
+    }
+
     /// The person saved `name` for `server` only. Their default name there counts as
     /// no name of its own, so it follows later changes.
     pub fn name_on(&mut self, server: &Url, name: &str) {
@@ -188,6 +263,9 @@ impl Settings {
         if !self.custom_status.text.is_empty() {
             (self.profile_pending.status).insert(server.to_string(), self.custom_status.clone());
         }
+        if let Some(offset) = self.local_time.published(device_offset()) {
+            (self.profile_pending.local_time).insert(server.to_string(), Some(offset));
+        }
     }
 
     /// A server this person is no longer in has nothing left to be told.
@@ -195,6 +273,7 @@ impl Settings {
         self.profile_pending.name.remove(server.as_str());
         self.profile_pending.bio.remove(server.as_str());
         self.profile_pending.status.remove(server.as_str());
+        self.profile_pending.local_time.remove(server.as_str());
     }
 
     /// After taking over synced values from another device: what this device still
@@ -211,6 +290,10 @@ impl Settings {
         }
         for status in pending.status.values_mut() {
             status.clone_from(&self.custom_status);
+        }
+        let offset = self.local_time.published(device_offset());
+        for value in pending.local_time.values_mut() {
+            *value = offset;
         }
     }
 
@@ -263,6 +346,24 @@ impl Settings {
             Some(want) if statuses && *want != theirs => Some(want.clone()),
             Some(_) => {
                 self.profile_pending.status.remove(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Like [`Self::reported_status`] for the local time offset `theirs` on `server`.
+    pub fn reported_local_time(
+        &mut self,
+        server: &Url,
+        theirs: Option<i16>,
+        stored: bool,
+    ) -> Option<Option<i16>> {
+        let key = server.as_str();
+        match self.profile_pending.local_time.get(key) {
+            Some(want) if stored && *want != theirs => Some(*want),
+            Some(_) => {
+                self.profile_pending.local_time.remove(key);
                 None
             }
             None => None,
@@ -472,6 +573,84 @@ mod tests {
             adopted.profile_pending.status[b.as_str()],
             CustomStatus::default()
         );
+    }
+
+    #[test]
+    fn only_real_offsets_are_shown_and_received() {
+        assert!(valid_offset(0) && valid_offset(330) && valid_offset(-720) && valid_offset(840));
+        assert!(!valid_offset(7) && !valid_offset(-735) && !valid_offset(855));
+        assert_eq!(received_offset(&sealed_offset(540)), Some(540));
+        assert_eq!(received_offset(br#"{"offset":10000}"#), None);
+        assert_eq!(received_offset(br#"{"offset":61}"#), None);
+        assert_eq!(received_offset(b"9"), None);
+        // Off by default; on, it follows the device unless fixed.
+        let mut local = LocalTime::default();
+        assert_eq!(local.published(60), None);
+        local.shown = true;
+        assert_eq!(local.published(60), Some(60));
+        local.fixed = Some(-300);
+        assert_eq!(local.published(60), Some(-300));
+        local.fixed = Some(13);
+        assert_eq!(local.published(60), Some(60));
+    }
+
+    #[test]
+    fn local_time_reaches_every_server_and_turning_it_off_syncs() {
+        let (a, b, old) = (server(1), server(2), server(3));
+        let mut me = Settings::default();
+        let on = LocalTime {
+            shown: true,
+            fixed: None,
+        };
+        assert_eq!(
+            me.set_local_time(on, 60, [&a, &b, &old].into_iter()),
+            Some(60)
+        );
+        assert_eq!(me.reported_local_time(&a, None, true), Some(Some(60)));
+        assert_eq!(me.reported_local_time(&a, Some(60), true), None);
+        assert_eq!(me.reported_local_time(&old, None, false), None);
+        // Off clears it until the server shows none.
+        me.set_local_time(LocalTime::default(), 60, [&a].into_iter());
+        assert_eq!(me.reported_local_time(&a, Some(60), true), Some(None));
+        assert_eq!(me.reported_local_time(&a, None, true), None);
+        me.left(&b);
+        assert!(me.profile_pending.local_time.is_empty());
+        // Turned off on another device: off here too, and that is what is still to send.
+        me.set_local_time(on, 60, [&b].into_iter());
+        let mut other = me.clone();
+        other.local_time = LocalTime::default();
+        let synced = crate::device_sync::synced(&other);
+        let mut adopted = crate::device_sync::adopt(&me, &synced);
+        adopted.adopt_pending();
+        assert!(!adopted.local_time.shown);
+        assert_eq!(adopted.profile_pending.local_time[b.as_str()], None);
+    }
+
+    #[test]
+    fn only_this_devices_own_move_publishes_its_local_time() {
+        let auto = LocalTime {
+            shown: true,
+            fixed: None,
+        };
+        // Berlin turned it on, then the clocks went forward: publish.
+        assert!(auto.moved(Some(60), 120));
+        assert!(!auto.moved(Some(60), 60));
+        // A device that never published here (on elsewhere, synced) stays quiet.
+        assert!(!auto.moved(None, 60));
+        let fixed = LocalTime {
+            fixed: Some(540),
+            ..auto
+        };
+        assert!(!fixed.moved(Some(60), 120));
+        assert!(!LocalTime::default().moved(Some(60), 120));
+        // The device's last offset never syncs.
+        let me = Settings {
+            local_time_device: Some(60),
+            ..Settings::default()
+        };
+        let synced = crate::device_sync::synced(&me);
+        let adopted = crate::device_sync::adopt(&Settings::default(), &synced);
+        assert_eq!(adopted.local_time_device, None);
     }
 
     #[test]

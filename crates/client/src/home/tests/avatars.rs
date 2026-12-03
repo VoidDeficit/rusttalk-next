@@ -102,6 +102,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 hide_offline: false,
                 bio: None,
                 status: None,
+                local_time: None,
                 voice_muted: false,
                 timeout_until: None,
             },
@@ -115,6 +116,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 hide_offline: false,
                 bio: None,
                 status: None,
+                local_time: None,
                 voice_muted: false,
                 timeout_until: None,
             },
@@ -922,6 +924,87 @@ fn a_custom_status_is_set_from_the_menu_and_shows_everywhere() {
                 "time left on the card"
             );
             save(&mut h, "-card");
+        }
+    }
+}
+
+/// Local time (#779): Ann shows hers on her card, and my own switch and time zone in
+/// Settings → Profile. Set `RUSTTALK_LOCAL_TIME_SCREENSHOTS` to a folder to save
+/// captures in both themes at desktop and phone size.
+#[test]
+fn a_local_time_shows_on_the_card_and_in_settings() {
+    let dir = std::env::var("RUSTTALK_LOCAL_TIME_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    let ahead = crate::profile::device_offset() + 540;
+    let ann = if crate::profile::valid_offset(ahead) {
+        ahead
+    } else {
+        -300
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            let mut h = demo_window(size, dark);
+            let home = home_mut(&mut h);
+            let mut settings = home.voice.audio.settings();
+            settings.local_time.shown = true;
+            home.voice.audio.set_settings(settings);
+            for server in &mut home.servers {
+                let mut members = server.dir.members.edit();
+                for member in members.iter_mut() {
+                    if member.name.as_deref() == Some("Ann") {
+                        member.local_time = Some(ann);
+                    }
+                }
+            }
+            h.run_steps(3);
+            let save = |h: &mut Harness<'static, Option<Screen>>, part: &str| {
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}{part}.png"))
+                        .unwrap();
+                }
+            };
+            h.query_all_by_role_and_label(egui::Role::Button, "Ann")
+                .min_by(|a, b| a.rect().width().total_cmp(&b.rect().width()))
+                .expect("Ann")
+                .click();
+            h.run_steps(4);
+            assert!(h.query_by_label_contains("for Ann").is_some());
+            save(&mut h, "-card");
+            h.key_press(Key::Escape);
+            home_mut(&mut h).settings = Some(Tab::Profile);
+            h.run_steps(4);
+            let switch = || {
+                egui_kittest::kittest::by()
+                    .role(egui::accesskit::Role::Switch)
+                    .label(t!("settings.local_time"))
+            };
+            // Phones open on the list of pages first; the profile is under My account.
+            if h.query(switch()).is_none() {
+                h.query_all_by_label(t!("settings.my_account"))
+                    .next()
+                    .expect("My account")
+                    .click();
+                h.run_steps(4);
+            }
+            h.get(switch()).scroll_to_me();
+            h.run_steps(3);
+            assert!(h.query_all_by_label(t!("settings.time_zone")).count() >= 1);
+            save(&mut h, "-settings");
         }
     }
 }

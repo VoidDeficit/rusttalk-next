@@ -33,7 +33,7 @@ use crate::{
 /// Voice and video preferences, dismissed official servers, the appearance and language,
 /// and the profile name and bio, that follow the person to their other devices.
 /// The microphone, speakers and camera differ per computer and stay in `voice.json` only.
-const SYNCED: [&str; 24] = [
+const SYNCED: [&str; 25] = [
     "push_to_talk",
     "key",
     "threshold",
@@ -55,6 +55,7 @@ const SYNCED: [&str; 24] = [
     "display_name",
     "bio",
     "custom_status",
+    "local_time",
     "name_overrides",
     "server_order",
     "server_folders",

@@ -185,6 +185,8 @@ pub struct Settings {
     pub bio: String,
     /// The custom status (#774), the same on every server. Synced.
     pub custom_status: crate::profile::CustomStatus,
+    /// Whether and how my local time shows on my profile (#779). Synced.
+    pub local_time: crate::profile::LocalTime,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
     /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
@@ -193,6 +195,9 @@ pub struct Settings {
     pub server_folders: Vec<crate::rail::Folder>,
     /// The folders open in the rail; this device only.
     pub open_folders: Vec<String>,
+    /// This device's offset from UTC when it last published my local time; this device
+    /// only, so a device that stayed home doesn't overwrite one that travelled.
+    pub local_time_device: Option<i16>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
     /// The SIP account for phone calls into a voice room; its password is in the
@@ -283,10 +288,12 @@ impl Default for Settings {
             display_name: String::new(),
             bio: String::new(),
             custom_status: Default::default(),
+            local_time: Default::default(),
             name_overrides: Vec::new(),
             server_order: Vec::new(),
             server_folders: Vec::new(),
             open_folders: Vec::new(),
+            local_time_device: None,
             profile_pending: Default::default(),
             phone: Default::default(),
             phone_contacts: Vec::new(),
