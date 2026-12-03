@@ -209,6 +209,7 @@ home.upload_file = ファイルをアップロード
 home.upload_file_help = サーバーに保存されます (32 MB まで)
 home.send_live = ファイルをライブ送信
 home.send_live_help = いまオンラインの人に直接送ります
+home.take_photo = 写真を撮る
 home.emoji_picker = 絵文字を選ぶ
 home.sticker_picker = スタンプ
 home.send = 送信
@@ -1230,6 +1231,7 @@ files.zip = Zip ファイル
 files.show_in_folder = フォルダーで表示
 files.open_failed = {name} を開けませんでした。
 files.too_big = {name}（{size}）は保存用アップロードには大きすぎます。アプリの上限は{limit}です。
+files.photo_details_failed = {name} から写真の詳細情報を削除できなかったため、送信しませんでした。先に JPEG で保存するか、そのまま送るには 設定 → プライバシー → 写真の詳細情報 で「残す」を選んでください。
 files.too_many = 一度に送れるファイルは {max} 個までです。
 files.bytes.one = {count} バイト
 files.bytes.other = {count} バイト
@@ -1487,6 +1489,10 @@ home.allow_dms_members = サーバーのメンバー
 home.allow_dms_members_help = フレンドからの DM はそのまま届きます。同じサーバーにいるそれ以外の人からのメッセージは、音なしで「メッセージリクエスト」に入ります。振り分けはアプリが行うので、サーバーには誰がフレンドかわかりません。
 home.allow_dms_friends = フレンドのみ
 home.allow_dms_friends_help = DM が届くのはフレンドだけです。それ以外の人もフレンド申請は送れますが、メッセージは表示されません。振り分けはアプリが行うので、サーバーには誰がフレンドかわかりません。
+home.photo_details = 写真の詳細情報
+home.photo_details_help = 写真には、撮影場所 (GPS の位置情報)、撮影日時、撮影したスマートフォンなどの情報が含まれていることがあります。「削除」を選ぶと、送信前にこれらを取り除きます。「残す」を選ぶと撮影したままの写真を送るので、ほかの人が撮影場所を確認できます。
+home.photo_details_remove = 削除
+home.photo_details_keep = 残す
 
 sounds.section = 通話サウンド
 sounds.enabled = 通話サウンドを再生
@@ -1958,10 +1964,12 @@ view_as.read_only = これらのロールはこのチャンネルを読むこと
 view_as.menu_off = プレビュー：ここでは何も使えません。
 # crates/client/src/home/switcher.rs
 switcher.title = 移動先
-switcher.hint = ユーザー、チャンネル、設定を検索
+switcher.hint = チャンネル、人、サーバーを検索
 switcher.people = ユーザー
 switcher.channels = チャンネル
+switcher.servers = サーバー
 switcher.recent = 最近
+switcher.narrow = 検索の先頭に {keys} を付けると結果を絞り込めます。
 
 # crates/client/src/call/diagram.rs
 diagram.failed = ダイアグラムを開始できませんでした。

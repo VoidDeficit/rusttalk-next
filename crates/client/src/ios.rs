@@ -20,7 +20,7 @@ pub mod picker;
 mod text_view;
 pub mod voice;
 
-pub use picker::{Pick, pick};
+pub use picker::{Pick, pick, take_photo};
 pub use text_view::show_keyboard;
 
 use std::{

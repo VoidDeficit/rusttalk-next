@@ -4139,7 +4139,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                     ui.add(Label::new(text).truncate());
                 });
                 let target = person::Person::of(home, server, member.person);
-                if let Some(picked) = person::interact(ui, &row, &target, false) {
+                if let Some(picked) = person::interact(ui, &row, &target) {
                     pick = Some((member.person, picked));
                 }
             }
@@ -4504,6 +4504,7 @@ pub fn privacy_tab(ui: &mut Ui, home: &mut Home, keystore: &mut crate::keystore:
         }
     }
     sensitive_media(ui, &mut settings.sensitive);
+    photo_details(ui, &mut settings.keep_photo_details);
     ui::page_section(ui, t!("previews.section"));
     for provider in previews::PROVIDERS {
         let mut on = settings.link_previews.get(provider.id()) == Some(&true);
@@ -4603,6 +4604,22 @@ fn sensitive_media(ui: &mut Ui, prefs: &mut crate::sensitive::Prefs) {
         &mut prefs.show_all,
         t!("sensitive.show_all"),
         t!("sensitive.show_all_help"),
+    );
+}
+
+/// Remove (default) or keep photos' location, time and camera when sending them
+/// (see `photo_details`).
+fn photo_details(ui: &mut Ui, keep: &mut bool) {
+    ui::page_section(ui, t!("home.photo_details"));
+    ui.label(ui::caption(t!("home.photo_details_help")));
+    ui.add_space(ui::SPACE_XS);
+    ui::segmented(
+        ui,
+        keep,
+        &[
+            (false, t!("home.photo_details_remove"), ""),
+            (true, t!("home.photo_details_keep"), ""),
+        ],
     );
 }
 
@@ -4984,6 +5001,49 @@ fn time(at: i64) -> String {
     }
 }
 
+/// How tall a voice channel's header is where it floats over the call.
+const FLOATING_HEADER: f32 = 44.0;
+/// The narrowest call the header floats over: its eight buttons take about 240
+/// points, and the channel's name needs some room too.
+const FLOATING_MIN_WIDTH: f32 = 360.0;
+/// The narrowest header that fits all eight buttons (with spacing, about 300
+/// points) beside a short name.
+const NARROW_HEADER: f32 = 320.0;
+
+/// A voice channel's header floating over its call, `fade` faded: a dark band along
+/// the call's top with the name, the files buttons and `controls`.
+fn floating_header(
+    ui: &mut Ui,
+    home: &mut Home,
+    call: Rect,
+    fade: f32,
+    title: &str,
+    channel: Id,
+    controls: impl FnOnce(&mut Ui, &mut Home) -> bool,
+) {
+    let band = Rect::from_min_size(call.min, Vec2::new(call.width(), FLOATING_HEADER));
+    let r = ui::RADIUS;
+    let corners = egui::CornerRadius {
+        nw: r,
+        ne: r,
+        sw: 0,
+        se: 0,
+    };
+    let shade = ui::colors(ui).rail.gamma_multiply(0.85 * fade);
+    ui.painter().rect_filled(band, corners, shade);
+    let inner = band.shrink2(Vec2::new(ui::SPACE_S, 0.0));
+    let layout = Layout::right_to_left(Align::Center);
+    let builder = UiBuilder::new().scope_id(egui::Id::unique("call floating header"));
+    let mut header = ui.new_child(builder.max_rect(inner).layout(layout));
+    header.multiply_opacity(fade);
+    controls(&mut header, home);
+    files_button(&mut header, channel);
+    gallery::button(&mut header, channel);
+    header.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.add(Label::new(ui::title(title)).truncate());
+    });
+}
+
 /// A voice channel shares its chat pane with the stage only while someone is in voice.
 /// Returns whether the member list's edge under the call is being dragged.
 fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
@@ -4998,27 +5058,56 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         .chat_title(&channel)
         .map(|(name, _)| name)
         .unwrap_or_default();
+    let title = format!("🔊 {title}");
     let mut join = false;
     let mut split = home.layout.call_split();
-    pane_title_with(
-        ui,
-        "room-title",
-        &format!("🔊 {title}"),
-        Some(channel),
-        |ui| {
-            layout::members_button(ui, &mut home.layout);
-            ui.add_space(ui::SPACE_S);
-            if occupied {
-                layout::split_buttons(ui, &mut split);
-            } else {
-                join = ui
-                    .add_enabled_ui(server.status == Status::Online, |ui| {
-                        ui::primary(ui, t!("call.join_voice")).clicked()
-                    })
-                    .inner;
+    // A header too narrow for all eight buttons keeps the call's own in one menu,
+    // so none is cut off.
+    let narrow_header = ui.available_width() < NARROW_HEADER;
+    // The header's buttons, right to left. True when Join voice was clicked.
+    let controls = |ui: &mut Ui, home: &mut Home, split: &mut layout::Split| {
+        layout::members_button(ui, &mut home.layout);
+        ui.add_space(ui::SPACE_S);
+        if occupied {
+            layout::split_buttons(ui, split);
+            // The call's own buttons, here so the call gets its room.
+            if !split.stage_hidden {
+                ui.add_space(ui::SPACE_S);
+                let stage = &mut home.voice.stage;
+                let tools = if narrow_header {
+                    call::stage_tools_menu
+                } else {
+                    call::stage_tools
+                };
+                tools(
+                    ui,
+                    stage,
+                    &mut split.video_only,
+                    joined,
+                    layout::SPLIT_BUTTON,
+                );
             }
-        },
-    );
+            false
+        } else {
+            let online = home.servers[index].status == Status::Online;
+            (ui.add_enabled_ui(online, |ui| ui::primary(ui, t!("call.join_voice")))
+                .inner)
+                .clicked()
+        }
+    };
+    // Touch has no hover to bring the header and the chat button back, so they stay.
+    let touch = home.layout.phone || ui::TOUCH || ui.input(|i| i.has_touch_screen());
+    // With the call shown and wide enough, the header floats over the call instead
+    // (`floating_header`). The header only takes height, so the call's width is known.
+    let call_width = layout::split(ui.available_rect_before_wrap(), &split)
+        .0
+        .map_or(0.0, |call| call.width());
+    let floating = occupied && !split.stage_hidden && !touch && call_width >= FLOATING_MIN_WIDTH;
+    if !floating {
+        pane_title_with(ui, "room-title", &title, Some(channel), |ui| {
+            join = controls(ui, home, &mut split);
+        });
+    }
     home.layout.set_call_split(split);
     focus::banner(ui, home.servers[index].channel(&channel));
     if join {
@@ -5036,7 +5125,8 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         let top = area.bottom() - ui::TOUCH_TARGET;
         let bar = Rect::from_min_max(egui::pos2(area.left(), top), area.max);
         area.max.y = top - ui::SPACE_S;
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(bar));
+        let builder = UiBuilder::new().scope_id(egui::Id::unique("call phone controls"));
+        let mut ui = ui.new_child(builder.max_rect(bar));
         call::phone_controls(&mut ui, home);
     }
     let (stage, divider, chat) = if occupied {
@@ -5045,8 +5135,17 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
         (None, None, Some(area))
     };
     if let Some(rect) = stage {
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(rect));
-        call::stage(&mut ui, home, index, channel);
+        // The tiles sit between a strip for the floating header and one for the
+        // chat button, so neither covers a tile's own buttons.
+        ui.painter()
+            .rect_filled(rect, ui::RADIUS, ui::colors(ui).rail);
+        let mut tiles = rect;
+        if floating {
+            tiles.min.y += FLOATING_HEADER - ui::SPACE_S;
+        }
+        tiles.max.y -= ui::ICON_BUTTON + ui::SPACE_S;
+        let mut stage_ui = ui.new_child(UiBuilder::new().id_salt("call stage").max_rect(tiles));
+        call::stage(&mut stage_ui, home, index, channel);
     }
     let mut members_dragging = false;
     if let Some(mut rect) = chat {
@@ -5077,6 +5176,51 @@ fn voice_pane(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) -> bool {
                 layout::MEMBERS_RANGE,
             );
         }
+    }
+    // Over the call: the header when it floats, and the chat button. Shown while the
+    // pointer is on the call, a menu of theirs is open or one of them has keyboard
+    // focus; otherwise drawn faded out, so screen readers still find them. Last, so
+    // nothing of the call lies over them and takes their clicks.
+    if let Some(rect) = stage {
+        let ctx = ui.ctx().clone();
+        let size = Vec2::splat(ui::ICON_BUTTON);
+        let corner = Rect::from_min_size(
+            egui::pos2(
+                rect.left() + ui::SPACE_S,
+                rect.bottom() - ui::SPACE_S - size.y,
+            ),
+            size,
+        );
+        let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), FLOATING_HEADER));
+        let focused = ctx
+            .memory(|m| m.focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|focused| {
+                let at = focused.rect.center();
+                corner.contains(at) || (floating && band.contains(at))
+            });
+        let on_call = ctx.pointer_hover_pos().is_some_and(|at| rect.contains(at))
+            || egui::Popup::is_any_open(&ctx)
+            || focused;
+        let fade = if touch {
+            1.0
+        } else {
+            ctx.animate_bool_with_time(egui::Id::unique("call chrome"), on_call, ui::HOVER_SECONDS)
+        };
+        let mut split = home.layout.call_split();
+        if floating {
+            floating_header(ui, home, rect, fade, &title, channel, |ui, home| {
+                controls(ui, home, &mut split)
+            });
+        }
+        // Show or hide the chat, at the call's bottom left.
+        // Fixed ids, not counted by place: showing the chat adds panes before
+        // these, and a button would hand its keyboard focus to another.
+        let builder = UiBuilder::new().scope_id(egui::Id::unique("call chat button"));
+        let mut corner_ui = ui.new_child(builder.max_rect(corner));
+        corner_ui.multiply_opacity(fade);
+        layout::chat_button(&mut corner_ui, &mut split, size);
+        home.layout.set_call_split(split);
     }
     home.layout.split_dragging = divider
         .is_some_and(|divider| layout::split_divider(ui, divider, area, &mut home.layout.split));
@@ -5987,18 +6131,19 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             attach
         })
         .inner;
+    let stored = |at: &At| match *at {
+        At::Channel(index, channel) => Ask::Attach(servers[index].address.clone(), channel),
+        At::Dm(peer) => Ask::AttachDm(peer),
+    };
     match (attach, at, live_at) {
-        (Some(false), At::Channel(index, channel), _) => {
-            files.ask(
-                ui.ctx(),
-                Ask::Attach(servers[index].address.clone(), channel),
-            );
-        }
-        (Some(false), At::Dm(peer), _) => files.ask(ui.ctx(), Ask::AttachDm(peer)),
-        (Some(true), _, Some((index, channel))) => {
+        (Some(Attach::Upload), at, _) => files.ask(ui.ctx(), stored(&at)),
+        (Some(Attach::Photo), at, _) => files.take_photo(ui.ctx(), stored(&at)),
+        (Some(Attach::Live), _, Some((index, channel))) => {
             files.ask(ui.ctx(), Ask::Live(servers[index].address.clone(), channel));
         }
-        (Some(true), _, None) => *toast = Some((t!("home.waiting_try_again").into(), now + 6.0)),
+        (Some(Attach::Live), _, None) => {
+            *toast = Some((t!("home.waiting_try_again").into(), now + 6.0));
+        }
         (None, ..) => {}
     }
     if writable && hovered {
@@ -6672,7 +6817,7 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                     ui.label(ui::title(&name));
                 });
                 let row = row.response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                pick = person::interact(ui, &row, &target, false);
+                pick = person::interact(ui, &row, &target);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let size = Vec2::splat(ui::ICON_BUTTON);
                     let button =
@@ -6682,7 +6827,6 @@ fn dm_title(ui: &mut Ui, home: &Home, peer: Id) -> Option<(usize, person::Pick)>
                         person::popup_id(&button, &target),
                         &button,
                         &name,
-                        false,
                         |ui| target.card(ui),
                     );
                     pick = pick.take().or(card.flatten());
@@ -6785,7 +6929,18 @@ pub fn toast_line(ui: &mut Ui, toast: &mut Option<(String, f64)>) {
     }
 }
 
-/// Returns a message to send, and whether a file was chosen to attach: stored (`false`) or live.
+/// What the composer's ➕ menu chose to attach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Attach {
+    /// Stored files, from the picker.
+    Upload,
+    /// A file sent directly to people online now.
+    Live,
+    /// Phones: a photo taken with the camera, stored like an upload.
+    Photo,
+}
+
+/// Returns a message to send, and what was chosen to attach.
 #[allow(clippy::too_many_arguments)]
 fn composer(
     ui: &mut Ui,
@@ -6796,7 +6951,7 @@ fn composer(
     hint: &str,
     (emoji_picker, scope): (&mut Picker, &picker::Scope),
     (toast, now): (&mut Option<(String, f64)>, f64),
-) -> (Option<Command>, Option<bool>) {
+) -> (Option<Command>, Option<Attach>) {
     // Slow mode: after a new message here, the next waits (edits and reactions don't).
     let slow = slow_mode::wait(dir, &channel);
     let waiting = slow_mode::left(chat, now);
@@ -6892,13 +7047,19 @@ fn composer(
                         .hint(t!("home.upload_file_help"))
                         .enabled(files::PICKER && !new);
                     if m.add(upload).clicked() {
-                        attach = Some(false);
+                        attach = Some(Attach::Upload);
+                    }
+                    if files::TAKE_PHOTO {
+                        let photo = Item::new("📷", t!("home.take_photo")).enabled(!new);
+                        if m.add(photo).clicked() {
+                            attach = Some(Attach::Photo);
+                        }
                     }
                     let live = Item::new("📡", t!("home.send_live"))
                         .hint(t!("home.send_live_help"))
                         .enabled(files::PICKER && !new);
                     if m.add(live).on_hover_text(t!("call.direct_chat")).clicked() {
-                        attach = Some(true);
+                        attach = Some(Attach::Live);
                     }
                     let poll = Item::new("📊", t!("polls.create")).hint(t!("polls.create_help"));
                     if m.add(poll).clicked() {
@@ -7686,7 +7847,7 @@ fn message(
     let can_report = live && report::reportable(&msg.body, mine);
     let mut pick = invite;
     if let (Some(trigger), Some((index, profile))) = (&trigger, profile)
-        && let Some(action) = person::profile(ui, trigger, &profile, false)
+        && let Some(action) = person::profile(ui, trigger, &profile)
     {
         pick = Some(Pick::Profile(index, msg.person, action));
     }
