@@ -1376,6 +1376,7 @@ mod tests {
             display_name_ct: Some("new".into()),
             avatar_hash: Some("h1".into()),
             bio_ct: Some("bio".into()),
+            status_ct: None,
             hide_offline: true,
             avatar_initialized: true,
             voice_muted: true,
