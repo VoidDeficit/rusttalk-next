@@ -151,6 +151,7 @@ pub fn allowed(command: &Command) -> bool {
             | StickerFile(..)
             | Save(..)
             | SharedFiles(_)
+            | LoadGuestbook(_)
             | SetStatus(_)
             | SetHideOffline(_)
             | SyncVoiceStatus
@@ -368,6 +369,7 @@ mod tests {
                 status: None,
                 local_time: None,
                 banner: None,
+                guestbook: None,
                 voice_muted: false,
                 timeout_until: None,
             }]

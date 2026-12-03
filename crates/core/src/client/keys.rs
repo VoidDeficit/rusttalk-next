@@ -1738,12 +1738,12 @@ impl<'a> KeyClient<'a> {
         let signature =
             crate::guestbook::sign(self.identity, &server_id, owner, &decode_bytes(&note_ct)?)?;
         let path = format!("/v1/members/{}/guestbook", encode(owner));
-        self.request(Method::PUT, &path)
+        let reply = self
+            .request(Method::PUT, &path)
             .json(&json!({"note_ct": note_ct, "signature": encode(&signature)}))
             .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+            .await?;
+        guestbook_accepted(reply).await
     }
 
     /// Open a note listed for `owner`'s guestbook, once its writer's certified, unrevoked
@@ -1781,23 +1781,17 @@ impl<'a> KeyClient<'a> {
     /// guestbook, or, with Delete Messages, anyone's.
     pub async fn remove_guestbook_note(&self, owner: &PersonId, writer: &PersonId) -> Result<()> {
         let path = format!("/v1/members/{}/guestbook/{}", encode(owner), encode(writer));
-        self.request(Method::DELETE, &path)
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        guestbook_accepted(self.request(Method::DELETE, &path).send().await?).await
     }
 
     /// Show `writer`'s waiting note in my guestbook: the one with this `signature`, as
     /// listed. If they replaced it since, the server refuses with `409 note_changed`.
     pub async fn approve_guestbook_note(&self, writer: &PersonId, signature: &str) -> Result<()> {
         let path = format!("/v1/me/guestbook/{}/approve", encode(writer));
-        self.request(Method::POST, &path)
-            .json(&json!({"signature": signature}))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        let request = self
+            .request(Method::POST, &path)
+            .json(&json!({"signature": signature}));
+        guestbook_accepted(request.send().await?).await
     }
 
     /// Create a category with an encrypted name.
@@ -2163,6 +2157,21 @@ where
         .context("event stream stopped answering pings")??;
     alive.heard();
     Ok(frame.transpose()?)
+}
+
+/// Ok if the server took a guestbook change, or a `guestbook::Refused` with its code.
+async fn guestbook_accepted(reply: Response) -> Result<()> {
+    let status = reply.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body: Value = reply.json().await.unwrap_or_default();
+    let code = body["error"].as_str().unwrap_or_default().to_owned();
+    Err(crate::guestbook::Refused {
+        status: status.as_u16(),
+        code,
+    }
+    .into())
 }
 
 #[cfg(test)]

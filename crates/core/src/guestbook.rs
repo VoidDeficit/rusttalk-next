@@ -152,6 +152,14 @@ pub fn verify_certified(
     )
 }
 
+/// The server refused a guestbook change, with its error code such as `guestbook_full`.
+#[derive(Debug, thiserror::Error)]
+#[error("guestbook change refused ({status}): {code}")]
+pub struct Refused {
+    pub status: u16,
+    pub code: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
