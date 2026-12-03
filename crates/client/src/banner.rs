@@ -152,9 +152,9 @@ fn shapes(rect: Rect, banner: &Banner) -> Vec<Shape> {
                 let phase = rng.unit() * TAU;
                 let points: Vec<Pos2> = (0..=48)
                     .map(|step| {
-                        let x = rect.left() + w * step as f32 / 48.0;
-                        let y = base + amplitude * (x * frequency + phase).sin();
-                        pos2(x, y)
+                        let dx = w * step as f32 / 48.0;
+                        let y = base + amplitude * (dx * frequency + phase).sin();
+                        pos2(rect.left() + dx, y)
                     })
                     .collect();
                 out.push(Shape::line(points, Stroke::new(width, pick(&mut rng))));
@@ -263,6 +263,30 @@ mod tests {
             .map(|shape| shape.visual_bounding_rect().bottom())
             .fold(0.0, f32::max);
         assert!(bottom > 60.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_banner_looks_the_same_wherever_it_is_drawn() {
+        let size = vec2(320.0, 80.0);
+        let here = Rect::from_min_size(Pos2::ZERO, size);
+        let there = Rect::from_min_size(pos2(517.0, 230.0), size);
+        for style in STYLES {
+            let banner = Banner {
+                style,
+                wild: SLIDER_MAX,
+                ..Banner::default()
+            };
+            let moved: Vec<Rect> = (shapes(there, &banner).iter())
+                .map(|shape| shape.visual_bounding_rect().translate(-there.min.to_vec2()))
+                .collect();
+            let drawn: Vec<Rect> = (shapes(here, &banner).iter())
+                .map(Shape::visual_bounding_rect)
+                .collect();
+            assert_eq!(moved.len(), drawn.len());
+            for (a, b) in moved.iter().zip(&drawn) {
+                assert!((a.min - b.min).length() < 0.01, "{style:?}");
+            }
+        }
     }
 
     #[test]
