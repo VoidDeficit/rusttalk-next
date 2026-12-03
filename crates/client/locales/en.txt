@@ -2399,3 +2399,4 @@ settings.guestbook_open = Open
 settings.guestbook_waiting = {count} waiting on {server}
 settings.guestbook_review = Review
 guestbook.remove = Remove as moderator
+audit.guestbook_note_removed = {actor} removed {target}'s note from {owner}'s guestbook
