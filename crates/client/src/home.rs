@@ -8476,6 +8476,7 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
             ui.add_space(6.0);
             ui.label(t!("home.detail_id", fingerprint = fingerprint(person)));
             if let Some(member) = server.dir.members.iter().find(|m| m.person == *person) {
+                person::connections_section(ui, member);
                 ui::section(ui, t!("home.devices"));
                 for device in &member.devices {
                     ui.label(format!("{}  {}", device.name, device.fingerprint));

@@ -183,19 +183,28 @@ impl<'a> Person<'a> {
         let member = self.member();
         let name = self.server.member_name(&self.person);
         let presence = member.map_or(Presence::Offline, |m| m.presence);
-        ui.horizontal(|ui| {
-            member_face(ui, member, &self.person, &name, 56.0, true);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let roles = member.map_or(&[][..], |m| &m.roles);
-                let mut text = ui::bold(&name).size(ui::TEXT_TITLE);
-                if let Some(color) = dir.name_color(roles) {
-                    text = text.color(color);
-                }
-                ui.add(Label::new(text).truncate());
-                ui.add(Label::new(ui::caption(status_text(presence))).truncate());
-            });
-        });
+        let mut pick = None;
+        let header = ui
+            .horizontal(|ui| {
+                member_face(ui, member, &self.person, &name, 56.0, true);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let roles = member.map_or(&[][..], |m| &m.roles);
+                    let mut text = ui::bold(&name).size(ui::TEXT_TITLE);
+                    if let Some(color) = dir.name_color(roles) {
+                        text = text.color(color);
+                    }
+                    ui.add(Label::new(text).truncate());
+                    ui.add(Label::new(ui::caption(status_text(presence))).truncate());
+                });
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(t!("person.profile"));
+        if header.clicked() {
+            pick = Some(Pick::Details);
+        }
         let roles: Vec<_> = (dir.roles.iter())
             .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))
             .collect();
@@ -221,7 +230,6 @@ impl<'a> Person<'a> {
         }
         // What they are listening to, then what they are playing, while they are around
         // (a card stays behind after someone leaves).
-        let mut pick = None;
         if let Some(music) = member
             .filter(|_| presence != Presence::Offline)
             .and_then(|mine| mine.activity.music.as_ref())
@@ -273,38 +281,6 @@ impl<'a> Person<'a> {
             ui.add_space(ui::SPACE_S);
             ui::caption_label(ui, t!("person.about"));
             super::markdown::bio(ui, dir, bio);
-        }
-        // The profiles they linked, one per line, each opening on its own site.
-        let links: Vec<(Provider, &str)> = member
-            .map(|mine| mine.activity.shown().collect())
-            .unwrap_or_default();
-        if !links.is_empty() {
-            ui.add_space(ui::SPACE_S);
-            ui::caption_label(ui, t!("connections.card_links"));
-            for (provider, handle) in links {
-                let url = provider.url(handle);
-                let verified = provider == Provider::Steam
-                    && member
-                        .is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
-                let name = if provider != Provider::Steam || verified {
-                    member.and_then(|mine| mine.activity.link_name(provider, handle))
-                } else {
-                    None
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-                    connections::icon(ui, provider, 20.0);
-                    let text = format!(
-                        "{} · {} ↗",
-                        connections::name(provider),
-                        name.unwrap_or(handle)
-                    );
-                    ui.hyperlink_to(ui::caption(text), url);
-                    if verified {
-                        ui::badge(ui, t!("connections.verified"), ui::colors(ui).success);
-                    }
-                });
-            }
         }
         ui.add_space(ui::SPACE_M);
         ui.horizontal(|ui| {
@@ -478,6 +454,40 @@ pub(crate) fn popup_id(response: &Response, person: &Person) -> eframe::egui::Id
     response
         .id
         .with((person.server.known.server_id, person.person))
+}
+
+/// The profiles a person linked, as the large profile view shows them. The small
+/// card leaves these out and keeps to music and the game.
+pub(super) fn connections_section(ui: &mut Ui, member: &Member) {
+    let links: Vec<(Provider, &str)> = member.activity.shown().collect();
+    if links.is_empty() {
+        return;
+    }
+    ui.add_space(ui::SPACE_S);
+    ui::caption_label(ui, t!("connections.card_links"));
+    for (provider, handle) in links {
+        let url = provider.url(handle);
+        let verified =
+            provider == Provider::Steam && member.activity.steam_verified(&member.person, handle);
+        let name = if provider != Provider::Steam || verified {
+            member.activity.link_name(provider, handle)
+        } else {
+            None
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+            connections::icon(ui, provider, 20.0);
+            let text = format!(
+                "{} · {} ↗",
+                connections::name(provider),
+                name.unwrap_or(handle)
+            );
+            ui.hyperlink_to(ui::caption(text), url);
+            if verified {
+                ui::badge(ui, t!("connections.verified"), ui::colors(ui).success);
+            }
+        });
+    }
 }
 
 /// Do what was picked for `person` on server `index`.
@@ -1115,26 +1125,45 @@ mod tests {
     }
 
     #[test]
-    fn the_card_says_what_they_play_and_links_their_profiles() {
+    fn the_small_card_says_what_they_play_but_keeps_links_for_the_large_view() {
         let (mut harness, _sent, _other) = kick_harness(false);
-        {
-            let home = harness.state_mut().as_mut().unwrap();
-            let mut edit = home.servers[0].dir.members.edit();
-            let ann = edit.iter_mut().find(|member| member.person == ANN).unwrap();
-            ann.activity.playing = "Hades II".into();
-            ann.activity.links.push(rusttalk_core::connections::Link {
-                provider: "steam".into(),
-                handle: "menno".into(),
-                name: None,
-            });
-        }
+        link_ann(harness.state_mut().as_mut().unwrap());
         harness.run_steps(4);
         (harness.get_by_role_and_label(eframe::egui::accesskit::Role::Button, "Ann")).click();
         harness.run_steps(4);
         let playing = t!("connections.card_playing", game = "Hades II");
         assert!(shown(&harness, &playing));
-        // The link row names the site and the handle, and opens that profile.
-        assert!(shown(&harness, "Steam · menno ↗"));
+        // The small card keeps to music and the game.
+        assert!(!shown(&harness, "Steam · menno ↗"));
+    }
+
+    #[test]
+    fn the_large_profile_view_shows_the_links() {
+        let (mut fixture, _sent, _other) = kick_harness(false);
+        let mut home = fixture.state_mut().take().unwrap();
+        link_ann(&mut home);
+        home.dialog = Some(Dialog::Member(0, ANN));
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(720.0, 720.0))
+            .with_context_setup(ui::install)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, home: &mut Home| super::super::dialogs(ui.ctx(), home),
+                home,
+            );
+        h.run_steps(4);
+        assert!(h.query_by_label("Steam · menno ↗").is_some());
+    }
+
+    fn link_ann(home: &mut Home) {
+        let mut edit = home.servers[0].dir.members.edit();
+        let ann = edit.iter_mut().find(|member| member.person == ANN).unwrap();
+        ann.activity.playing = "Hades II".into();
+        ann.activity.links.push(rusttalk_core::connections::Link {
+            provider: "steam".into(),
+            handle: "menno".into(),
+            name: None,
+        });
     }
 
     #[test]
