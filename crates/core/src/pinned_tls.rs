@@ -5,7 +5,9 @@ use std::time::Duration;
 use rustls::{
     ClientConfig, DigitallySignedStruct, Error, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{WebPkiSupportedAlgorithms, ring, verify_tls12_signature, verify_tls13_signature},
+    crypto::{
+        WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls12_signature, verify_tls13_signature,
+    },
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use sha2::{Digest, Sha256};
@@ -24,6 +26,16 @@ pub(crate) type Socket = WebSocketStream<MaybeTlsStream<crate::route::RouteStrea
 mod livekit;
 #[cfg(feature = "livekit-tls")]
 pub use livekit::register;
+
+/// Make aws-lc-rs the process's TLS provider. It offers the hybrid post-quantum key
+/// exchange X25519MLKEM768 first and plain X25519 as the fallback, so an older server
+/// still connects. reqwest and tungstenite take it for the connections they set up
+/// themselves (no pin: the configured trust roots); reqwest panics without one, so
+/// every program calls this before it builds an HTTP client. Later calls do nothing.
+pub fn install_crypto_provider() {
+    // Fails only when a provider is already installed.
+    let _ = aws_lc_rs::default_provider().install_default();
+}
 
 pub fn fingerprint(der: &[u8]) -> Fingerprint {
     Sha256::digest(der).into()
@@ -81,6 +93,7 @@ pub(crate) async fn events_socket(
     token: &str,
 ) -> anyhow::Result<Socket> {
     use anyhow::Context as _;
+    install_crypto_provider();
     let mut url = server.address.join("v1/events")?;
     url.set_scheme("wss")
         .map_err(|_| anyhow::anyhow!("invalid event origin"))?;
@@ -128,7 +141,7 @@ fn pinned_https_config(pin: Fingerprint) -> Result<ClientConfig, rustls::Error> 
 }
 
 fn pinned_config(pin: Fingerprint) -> Result<ClientConfig, rustls::Error> {
-    let provider = ring::default_provider();
+    let provider = aws_lc_rs::default_provider();
     let verifier = Arc::new(PinnedCertificate {
         pin,
         algorithms: provider.signature_verification_algorithms,
@@ -152,6 +165,7 @@ fn build_https_client(
     tls: Option<ClientConfig>,
 ) -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
     use std::time::Duration;
+    install_crypto_provider();
     let mut builder = reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
@@ -253,7 +267,7 @@ mod tests {
         let other = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let verifier = PinnedCertificate {
             pin: fingerprint(cert.cert.der().as_ref()),
-            algorithms: ring::default_provider().signature_verification_algorithms,
+            algorithms: aws_lc_rs::default_provider().signature_verification_algorithms,
         };
         let ip = "192.0.2.1".try_into().unwrap();
         let now = UnixTime::now();
@@ -278,7 +292,7 @@ mod tests {
         let served = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let pinned = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let config = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
@@ -323,7 +337,7 @@ mod tests {
         use std::io::Read;
 
         let mut config =
-            rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
@@ -358,7 +372,7 @@ mod tests {
         let _route = crate::route::tests::TEST_LOCK.lock().await;
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let config =
-            rustls::ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            rustls::ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_no_client_auth()
@@ -437,5 +451,117 @@ mod tests {
         let (alpn, start) = server.join().unwrap().unwrap();
         assert_eq!(alpn, None);
         assert!(start.starts_with(b"GET /v1/events HTTP/1.1"));
+    }
+
+    /// The key exchange a test server agreed on, and whether its handshake finished.
+    #[cfg(feature = "client")]
+    type Agreed = (Option<rustls::NamedGroup>, bool);
+
+    /// Accept one TLS connection on a server that knows only `groups`. The group is
+    /// agreed before the client checks the certificate, so it is known even when the
+    /// client then turns the server down.
+    #[cfg(feature = "client")]
+    fn serve_key_exchange(
+        cert: &rcgen::CertifiedKey<rcgen::KeyPair>,
+        groups: Vec<&'static dyn rustls::crypto::SupportedKxGroup>,
+    ) -> (u16, std::thread::JoinHandle<Agreed>) {
+        let provider = rustls::crypto::CryptoProvider {
+            kx_groups: groups,
+            ..aws_lc_rs::default_provider()
+        };
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into()),
+            )
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            drop(listener);
+            socket
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut connection = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let finished = connection.complete_io(&mut socket).is_ok();
+            let group = connection.negotiated_key_exchange_group();
+            (group.map(|group| group.name()), finished)
+        });
+        (port, server)
+    }
+
+    /// Every app connection offers the hybrid post-quantum key exchange: a server that
+    /// accepts nothing but X25519MLKEM768 agrees on it with the pinned API client, the
+    /// event stream, and the clients reqwest and tungstenite set up themselves for a
+    /// server with a public certificate (no pin). Those last two then turn this test
+    /// server's self-signed certificate down, as they should.
+    #[cfg(feature = "client")]
+    #[tokio::test]
+    async fn every_connection_negotiates_the_post_quantum_key_exchange() {
+        use rustls::{NamedGroup, crypto::aws_lc_rs::kx_group};
+        let _route = crate::route::tests::TEST_LOCK.lock().await;
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pin = fingerprint(cert.cert.der().as_ref());
+        let hybrid_only = || serve_key_exchange(&cert, vec![kx_group::X25519MLKEM768]);
+        let hybrid = Some(NamedGroup::X25519MLKEM768);
+
+        for pin in [Some(pin), None] {
+            let (port, server) = hybrid_only();
+            let _ = https_client(pin)
+                .unwrap()
+                .get(format!("https://127.0.0.1:{port}/v1/health"))
+                .send()
+                .await;
+            assert_eq!(server.join().unwrap(), (hybrid, pin.is_some()));
+
+            let (port, server) = hybrid_only();
+            let known = crate::auth::KnownServer {
+                address: format!("https://127.0.0.1:{port}/").parse().unwrap(),
+                server_id: [0; 32],
+                tls_fingerprint: pin,
+            };
+            let _ = events_socket(&known, "token").await;
+            assert_eq!(server.join().unwrap(), (hybrid, pin.is_some()));
+        }
+
+        // LiveKit signaling uses `pinned_config` and `build_https_client` as well.
+        assert_eq!(
+            pinned_config(pin).unwrap().crypto_provider().kx_groups[0].name(),
+            NamedGroup::X25519MLKEM768
+        );
+        let default = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(default.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
+    }
+
+    /// A server that knows only classic X25519, such as an older one, still connects.
+    #[cfg(feature = "client")]
+    #[tokio::test]
+    async fn a_server_without_post_quantum_key_exchange_still_connects() {
+        use rustls::{NamedGroup, crypto::aws_lc_rs::kx_group};
+        let _route = crate::route::tests::TEST_LOCK.lock().await;
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pin = fingerprint(cert.cert.der().as_ref());
+        let classic = (Some(NamedGroup::X25519), true);
+
+        let (port, server) = serve_key_exchange(&cert, vec![kx_group::X25519]);
+        let _ = https_client(Some(pin))
+            .unwrap()
+            .get(format!("https://127.0.0.1:{port}/v1/health"))
+            .send()
+            .await;
+        assert_eq!(server.join().unwrap(), classic);
+
+        let (port, server) = serve_key_exchange(&cert, vec![kx_group::X25519]);
+        let known = crate::auth::KnownServer {
+            address: format!("https://127.0.0.1:{port}/").parse().unwrap(),
+            server_id: [0; 32],
+            tls_fingerprint: Some(pin),
+        };
+        let _ = events_socket(&known, "token").await;
+        assert_eq!(server.join().unwrap(), classic);
     }
 }

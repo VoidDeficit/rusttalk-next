@@ -11,6 +11,9 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- In a private channel, the member list shows only the people who can see it. "Show everyone" at the top lists the whole server again.
+- Connections to servers use post-quantum encryption (X25519MLKEM768) where the server supports it, so recorded traffic stays safe from future quantum computers. Older servers keep working.
+
 ## v0.14.0 - 2026-12-03
 
 - On a phone, the ➕ menu can take a photo with the camera. Photos you send lose their location, time and camera details unless you choose Keep under Settings → Privacy.
@@ -19,6 +22,7 @@ Unreleased under the new version and date.
 - A short connection drop shows the server as reconnecting instead of offline, uploads keep going through it, and their percentage no longer jumps back.
 - Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.
 - Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
+- Profile cards have a guestbook: others leave you a short note, and you choose whether notes need your approval first, show right away, or the guestbook is closed (Settings → Profile). Each server has its own guestbook. Moderators can remove notes.
 - Pick your own profile banner in Settings → Profile: style, colours, mood and shape size, with Shuffle and a way back to the default.
 - Profile cards now have a banner on top. Everyone gets one made from their key, so no two look the same. It's drawn by the app, not uploaded.
 - Show your local time on your profile card, if you want: others see the time where you are and how far ahead or behind it is. It's off by default and only shares your offset from UTC.

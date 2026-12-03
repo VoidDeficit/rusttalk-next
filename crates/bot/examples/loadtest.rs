@@ -131,6 +131,7 @@ impl Drop for InCall<'_> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    rusttalk_core::pinned_tls::install_crypto_provider();
     match run(Args::parse()).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -324,6 +325,7 @@ async fn leave_server(
 async fn key_step(keys: &mut KeyClient<'_>, step: Result<Option<Step>>) -> Result<()> {
     match step? {
         Some(Step::Sync) => keys.sync_queued().await,
+        // Only sent after `defer_wraps`, which the load test doesn't call.
         Some(Step::Wrap) => keys.sync().await,
         Some(Step::Update(_)) => Ok(()),
         None => Err(anyhow!("event stream closed")),
