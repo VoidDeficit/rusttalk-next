@@ -795,6 +795,7 @@ fn account_page(ui: &mut Ui, home: &mut Home) {
     });
     name_row(ui, home);
     bio_editor(ui, home);
+    banner_row(ui, home);
     local_time_rows(ui, home);
     ui::page_section(ui, t!("settings.your_id"));
     ui.weak(t!("settings.your_id_help"));
@@ -858,6 +859,26 @@ fn name_row(ui: &mut Ui, home: &mut Home) {
                 .map(|server| (server, Command::SetDisplayName(name.clone())))
                 .collect()
         });
+    }
+}
+
+/// The banner on my profile card (#782): a preview and Edit, which opens the editor.
+fn banner_row(ui: &mut Ui, home: &mut Home) {
+    use crate::home::banner_editor;
+    let me = *home.identity.certificate.person_id();
+    let mine = home.voice.audio.snapshot().banner;
+    let help = if mine.chosen {
+        t!("settings.banner_help")
+    } else {
+        t!("settings.banner_default")
+    };
+    let mut edit = false;
+    ui::setting_row(ui, t!("settings.banner"), help, |ui| {
+        edit = ui::secondary(ui, t!("settings.banner_edit")).clicked();
+    });
+    banner_editor::preview(ui, &banner_editor::shown(mine, &me), 48.0);
+    if edit {
+        banner_editor::open(home);
     }
 }
 
