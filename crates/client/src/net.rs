@@ -57,6 +57,7 @@ pub mod diagram;
 mod directory;
 mod files;
 mod find;
+pub mod guestbook;
 mod phone;
 mod recent;
 pub mod reports;
@@ -245,6 +246,12 @@ pub enum Command {
     SetLocalTime(Option<i16>),
     /// Store my generated banner here, or `None` for the default from my key.
     SetBanner(Option<crate::banner::Banner>),
+    /// Who may write in my guestbook here (#786).
+    SetGuestbookMode(rusttalk_core::guestbook::Mode),
+    /// Load the notes of this person's guestbook I may see.
+    LoadGuestbook(Id),
+    /// Change this person's guestbook: my note, or theirs if it's mine.
+    Guestbook(Id, guestbook::Change),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),
     /// Online, away or invisible.
@@ -444,6 +451,9 @@ pub enum Update {
     /// How sending a report on a listed server went.
     Reported(Result<(), String>),
     Status(Url, Status),
+    /// The connection to this server ended, also when it reconnects at once on a new
+    /// network route: who is in which room is stale until the next one reloads it.
+    ConnectionEnded(Url),
     Cached(Url, Box<Directory>, Vec<(Id, Vec<Msg>)>),
     Inaccessible(Url, HashSet<Id>),
     ResetHistory(Url, Vec<(Id, Vec<Msg>)>),
@@ -539,6 +549,14 @@ pub enum Update {
     SlowDown(Url, Id, bool),
     /// A channel's shared files, newest first; empty when loading them failed.
     SharedFiles(Url, Id, Vec<rusttalk_core::client::SharedFile>),
+    /// The notes of a person's guestbook I may see; `None` when loading failed.
+    Guestbook(Url, Id, Option<Vec<guestbook::Note>>),
+    /// These guestbooks had notes under a space key that has now arrived: load them again.
+    GuestbookKeys(Url, Vec<Id>),
+    /// These writer devices were revoked: drop their notes from the loaded guestbooks.
+    GuestbookRevoked(Url, Vec<(Id, Id)>),
+    /// Whether the server took my note for that owner's guestbook.
+    GuestbookWritten(Url, Id, bool),
     /// How far saving a stored file got (0 to 1), by blob ID.
     SaveProgress(Id, f32),
     /// A picture's frames with their delays in ms, by blob ID, or why not: `true` when it
@@ -918,6 +936,7 @@ struct State {
     // True when this record arrived live, so only those asks may ring after key recovery.
     waiting: HashMap<Id, HashMap<Id, bool>>,
     last: Option<Directory>,
+    guestbooks: guestbook::Tracked,
     /// What `last` was built from, so a notice can refetch only the part it changed.
     raw: Option<directory::Sources>,
     order_unavailable: bool,
@@ -1321,6 +1340,7 @@ async fn run(
         if revoked(&ctx, &url, &state, &records) {
             return;
         }
+        ctx.send(Update::ConnectionEnded(url.clone()));
         if route_changed {
             backoff.reset();
             continue;
@@ -1659,6 +1679,7 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         | Command::SetCustomStatus(_)
         | Command::SetLocalTime(_)
         | Command::SetBanner(_)
+        | Command::SetGuestbookMode(_)
         | Command::CheckGone(..)
         | Command::DropFriend(_)
         | Command::Backfill(_) => {}
@@ -1705,6 +1726,13 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         Command::Save(file, _) => ctx.send(Update::Saved(file.id, Err(false))),
         Command::SharedFiles(channel) => {
             ctx.send(Update::SharedFiles(url.clone(), channel, Vec::new()));
+            ctx.send(Update::Failed(t!("admin.offline").into()));
+        }
+        Command::LoadGuestbook(owner) => ctx.send(Update::Guestbook(url.clone(), owner, None)),
+        Command::Guestbook(owner, change) => {
+            if matches!(change, guestbook::Change::Write(_)) {
+                ctx.send(Update::GuestbookWritten(url.clone(), owner, false));
+            }
             ctx.send(Update::Failed(t!("admin.offline").into()));
         }
         // A share the connection stopped may still show its progress.
@@ -2456,6 +2484,10 @@ fn apply_keys(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) {
         )
     {
         ctx.send(Update::Directory(url.clone(), Box::new(dir.clone())));
+    }
+    if !state.guestbooks.waiting.is_empty() && client.has_space_key() {
+        let owners = state.guestbooks.waiting.drain().collect();
+        ctx.send(Update::GuestbookKeys(url.clone(), owners));
     }
 }
 
@@ -3648,6 +3680,18 @@ async fn on_command(
             }
         }
         Command::SetBanner(_) => {}
+        Command::SetGuestbookMode(mode) => {
+            if let Err(error) = client.set_guestbook_mode(mode).await {
+                tracing::warn!(error = %format_args!("{error:#}"), "setting guestbook mode failed");
+                ctx.send(Update::Failed(t!("guestbook.failed").into()));
+            }
+        }
+        Command::LoadGuestbook(owner) => {
+            guestbook::load(ctx, url, client, &mut state.guestbooks, owner).await
+        }
+        Command::Guestbook(owner, change) => {
+            guestbook::change(ctx, url, client, owner, change).await;
+        }
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;

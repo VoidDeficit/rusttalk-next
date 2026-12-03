@@ -246,7 +246,7 @@ messages and reading them again after a restart.
 - The APK was a debug build: debuggable, so anyone with the phone and a USB
   cable could read the app's files (phase 2 changed that).
 - `deploy/ios/build.sh` makes an unsigned IPA. iOS can't be checked from Linux:
-  `ring`, `cxx`, `webrtc-sys` and `coreaudio-sys` compile C, C++ and bindings
+  `ring`, `aws-lc-sys`, `cxx`, `webrtc-sys` and `coreaudio-sys` compile C, C++ and bindings
   against the iOS SDK through `xcrun`. The macOS runner in
   `.github/workflows/mobile.yml` is the real iOS check.
 - Phone-sized windows (narrower than `ui::PHONE_WIDTH`, 600 points) show the

@@ -132,6 +132,8 @@ pub fn sensitive_check(dir: Option<std::ffi::OsString>) -> ExitCode {
 }
 
 fn start(android: Option<Android>) -> ExitCode {
+    // Before any HTTP client: update checks, link cards and the server API.
+    rusttalk_core::pinned_tls::install_crypto_provider();
     let command = env::args_os().nth(1);
     if command.as_deref() == Some("--version".as_ref()) {
         println!("{}", env!("CARGO_PKG_VERSION"));
