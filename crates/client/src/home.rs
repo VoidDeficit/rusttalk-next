@@ -108,6 +108,7 @@ struct Embeds<'a> {
 }
 const TOOLBAR_BUTTON: Vec2 = Vec2::new(30.0, 26.0);
 
+mod custom_status;
 pub(crate) mod embed;
 pub(crate) mod events;
 pub(crate) mod focus;
@@ -189,6 +190,8 @@ pub struct Home {
     pub server_settings: Option<admin::Settings>,
     pub kick: Option<admin::Kick>,
     pub timeout: Option<admin::timeout::Dialog>,
+    /// The open "Custom status" dialog (#774).
+    custom_status: Option<custom_status::Dialog>,
     /// The crop step for a picked profile picture or server icon.
     pub(crate) crop: Option<crate::crop::Crop>,
     /// My account: the default name being edited, and the bio as typed, unsaved.
@@ -512,6 +515,7 @@ impl Home {
             server_settings: None,
             kick: None,
             timeout: None,
+            custom_status: None,
             crop: None,
             name_draft: None,
             bio_draft: None,
@@ -986,14 +990,14 @@ impl Home {
             return;
         }
         self.status_checked = now;
-        let status = self.voice.audio.settings().custom_status;
+        let status = self.voice.audio.snapshot().custom_status.clone();
         let now = now_secs();
         match status.until {
             Some(until) if !status.text.is_empty() && until <= now => {
                 self.set_custom_status(Default::default());
             }
             Some(until) if !status.text.is_empty() => {
-                let left = (until - now).clamp(1, 30).unsigned_abs();
+                let left = until.saturating_sub(now).clamp(1, 30).unsigned_abs();
                 ui.ctx().request_repaint_after(Duration::from_secs(left));
             }
             _ => {}
@@ -2800,6 +2804,7 @@ pub fn show(
     crop_dialog(ui.ctx(), home);
     admin::kick_dialog(ui.ctx(), home);
     admin::timeout::dialog(ui.ctx(), home);
+    custom_status::dialog(ui.ctx(), home);
     switcher::show(ui.ctx(), home);
     action
 }
@@ -4088,6 +4093,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     let dir = &server.dir;
     let grouped = MemberGroups::cached(ui.ctx(), dir);
     let show_you = home.voice.audio.snapshot().show_you;
+    let now = crate::notify::unix_now();
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(ui::SPACE_XS);
@@ -4136,7 +4142,18 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                     } else {
                         emoji::text(&label)
                     };
-                    ui.add(Label::new(text).truncate());
+                    match member.status.as_ref().and_then(|s| s.live(now)) {
+                        Some(status) => {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.add(Label::new(text).truncate());
+                                let line = custom_status::line(status);
+                                let line = ui::caption(line).family(emoji::family(false));
+                                ui.add(Label::new(line).truncate());
+                            });
+                        }
+                        None => _ = ui.add(Label::new(text).truncate()),
+                    }
                 });
                 let target = person::Person::of(home, server, member.person);
                 if let Some(picked) = person::interact(ui, &row, &target) {

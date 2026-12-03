@@ -55,6 +55,11 @@ pub fn clean_bio(text: &str) -> String {
     fit_bio(text.trim()).trim_end().to_owned()
 }
 
+/// Why `text` can't be a status, if it can't: like names, everyone sees it, so no links.
+pub fn status_problem(text: &str) -> Option<String> {
+    rusttalk_core::names::contains_link(text).then(|| t!("custom_status.no_links").into())
+}
+
 /// A custom status is at most this many characters, emoji included.
 pub const STATUS_CHARS: usize = 80;
 
@@ -94,7 +99,7 @@ impl CustomStatus {
     pub fn received(clear: &[u8]) -> Option<Self> {
         let status: Self = serde_json::from_slice(clear).ok()?;
         let status = Self::new(&status.text, status.until);
-        (!status.text.is_empty()).then_some(status)
+        (!status.text.is_empty() && status_problem(&status.text).is_none()).then_some(status)
     }
 }
 
@@ -430,6 +435,8 @@ mod tests {
         assert_eq!((hostile.text.as_str(), hostile.until), ("a", Some(7)));
         assert_eq!(CustomStatus::received(b"not json"), None);
         assert_eq!(CustomStatus::received(br#"{"text":""}"#), None);
+        let link = CustomStatus::new("join rusttalk://a.test/i/x", None).sealed_text();
+        assert_eq!(CustomStatus::received(&link.unwrap()), None);
     }
 
     #[test]
