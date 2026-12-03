@@ -359,7 +359,7 @@ fn row(
     );
     let id = crate::home::person::popup_id(&more, person);
     let menu = ui::menu_with_id(&more, id, |m| person.menu(m)).flatten();
-    interact(ui, &row, person, false).or(menu)
+    interact(ui, &row, person).or(menu)
 }
 
 /// The name on one line and the roles as a caption under it, wrapping onto a second

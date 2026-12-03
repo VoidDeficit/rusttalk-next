@@ -874,8 +874,7 @@ pub fn room_list(ui: &mut Ui, home: &Home, server: &Server, channel: &Id) -> Opt
             (row.response.interact(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
         row.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
         if !peer.unknown
-            && let Some(picked) =
-                person::interact(ui, &row, &Person::of(home, server, peer.person), false)
+            && let Some(picked) = person::interact(ui, &row, &Person::of(home, server, peer.person))
         {
             pick = Some((peer.person, picked));
         }

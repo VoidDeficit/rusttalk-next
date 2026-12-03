@@ -936,6 +936,134 @@ fn share_dialog_picks_from_pictures() {
     }
 }
 
+/// The biggest "Ann" button: the sidebar lists her too.
+fn ann_tile(h: &Harness<'_, Option<Screen>>) -> egui::Rect {
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .map(|node| node.rect())
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap()
+}
+
+/// A left click at `pos` at `time` seconds.
+fn click_at(h: &mut Harness<'_, Option<Screen>>, pos: egui::Pos2, time: f64) {
+    h.input_mut().time = Some(time);
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+/// A click on someone's tile focuses them and a later one lets go; a double click
+/// (two clicks within egui's 0.3 seconds) focuses once instead of flashing.
+#[test]
+fn a_click_focuses_a_tile_and_a_double_click_keeps_it() {
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    let mut h = in_call(true, size, data.path());
+    let before = ann_tile(&h).area();
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 10.0);
+    let focused = ann_tile(&h).area();
+    assert!(focused > before * 1.5, "{before} -> {focused}");
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 12.0);
+    assert!(ann_tile(&h).area() < focused, "a later click lets go");
+
+    let spot = ann_tile(&h).center();
+    click_at(&mut h, spot, 20.0);
+    click_at(&mut h, spot, 20.2);
+    let area = ann_tile(&h).area();
+    assert!(area > before * 1.5, "still focused: {before} -> {area}");
+}
+
+/// A right click on a tile keeps the person menu, and its Profile item opens the
+/// card with their bio, in whole-call full screen too.
+#[test]
+fn a_tiles_menu_keeps_its_items_and_opens_the_card() {
+    const BIO: &str = "Plays the cello on Sundays";
+    let data = tempfile::tempdir().unwrap();
+    let size = Vec2::new(1100.0, 700.0);
+    for whole in [false, true] {
+        let mut h = in_call(true, size, data.path());
+        {
+            let home = &mut h.state_mut().as_mut().unwrap().0;
+            let mut members = home.servers[0].dir.members.edit();
+            let ann = members.iter_mut().find(|m| m.person == ANN).unwrap();
+            ann.bio = Some(BIO.into());
+            drop(members);
+            home.voice.stage.whole = whole;
+        }
+        h.run_steps(3);
+        h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+            .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+            .unwrap()
+            .click_secondary();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label(t!("common.details")).is_some(),
+            "the person menu"
+        );
+        assert!(h.query_by_label(BIO).is_none(), "no card yet");
+        h.get_by_label(t!("person.profile")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(BIO).is_some(), "the card, whole: {whole}");
+        assert_eq!(h.state().as_ref().unwrap().0.voice.stage.whole, whole);
+    }
+}
+
+/// On a touch screen, a long press on a tile opens the person menu and a tap on
+/// Profile shows the card, though a lifted finger leaves no pointer position.
+#[test]
+fn a_long_press_on_a_tile_opens_the_card_on_touch() {
+    use super::touch::finger;
+    use egui::TouchPhase;
+    const BIO: &str = "Plays the cello on Sundays";
+    let data = tempfile::tempdir().unwrap();
+    let mut h = in_call(true, Vec2::new(1100.0, 700.0), data.path());
+    {
+        let home = &mut h.state_mut().as_mut().unwrap().0;
+        let mut members = home.servers[0].dir.members.edit();
+        let ann = members.iter_mut().find(|m| m.person == ANN).unwrap();
+        ann.bio = Some(BIO.into());
+    }
+    h.run_steps(3);
+    let spot = ann_tile(&h).center();
+    finger(&mut h, TouchPhase::Start, spot);
+    h.run_steps(8);
+    finger(&mut h, TouchPhase::End, spot);
+    h.run_steps(2);
+    let profile = h.get_by_label(t!("person.profile")).rect().center();
+    finger(&mut h, TouchPhase::Start, profile);
+    finger(&mut h, TouchPhase::End, profile);
+    h.run_steps(3);
+    assert!(h.query_by_label(BIO).is_some(), "the card shows");
+}
+
+/// A click on a tile that closes an open menu only closes it.
+#[test]
+fn a_click_that_closes_a_menu_does_not_focus() {
+    let data = tempfile::tempdir().unwrap();
+    let mut h = in_call(true, Vec2::new(1100.0, 700.0), data.path());
+    let before = ann_tile(&h).area();
+    h.get_all_by_role_and_label(egui::Role::Button, "Ann")
+        .max_by(|a, b| a.rect().area().total_cmp(&b.rect().area()))
+        .unwrap()
+        .click_secondary();
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("common.details")).is_some(), "the menu");
+    let spot = ann_tile(&h).left_top() + Vec2::splat(12.0);
+    click_at(&mut h, spot, 10.0);
+    assert!(h.query_by_label(t!("common.details")).is_none(), "closed");
+    let after = ann_tile(&h).area();
+    assert!(after < before * 1.5, "not focused: {before} -> {after}");
+}
+
 /// Off the call the floating header is only faded out, so screen readers still
 /// find it, and it shows while one of its buttons has keyboard focus.
 #[test]

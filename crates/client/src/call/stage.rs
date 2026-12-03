@@ -901,6 +901,7 @@ pub fn stage(ui: &mut Ui, home: &mut Home, index: usize, channel: Id) {
             focused,
             remote,
             typing,
+            covered,
         };
         let overlay = Overlay::new(&entry.tile, split.show_fps, split.nerd_stats, stats);
         let tools = (&mut *control, &mut *terms, &mut *diagrams);
@@ -994,6 +995,8 @@ struct TileState {
     remote: Option<bool>,
     /// Typing in this terminal we watch.
     typing: Typing,
+    /// A menu, card or dialog is open over the stage: a click closes it, nothing more.
+    covered: bool,
 }
 
 /// One tile: picture or video, speaking outline, name and badges, and its actions
@@ -1078,6 +1081,10 @@ fn tile(
         _ => None,
     };
     let controlling = state.remote == Some(true);
+    // A click on the tile's own buttons (even a disabled one) is not a click on the tile.
+    let bar = ui.data(|data| data.get_temp::<Rect>(tools_id(&entry.tile)));
+    let on_bar =
+        (bar.zip(response.interact_pointer_pos())).is_some_and(|(bar, at)| bar.contains(at));
     if controlling {
         // Clicks and keys here go to the shared screen, not to the stage.
         let label = t!("call.control_name", name = entry.name);
@@ -1094,7 +1101,9 @@ fn tile(
     } else if state.spotlight && !state.big {
         let label = t!("call.focus_name", name = entry.name);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-        if response.clicked() && !reveal {
+        // A double click's second click may land on someone who moved into place.
+        if response.clicked() && !response.double_clicked() && !reveal && !on_bar && !state.covered
+        {
             acts.push(Act::Focus(entry.tile.clone()));
         }
     } else if let Some(screen) = watch_click {
@@ -1122,7 +1131,24 @@ fn tile(
         };
         response.widget_info(|| WidgetInfo::labeled(role, true, &entry.name));
     }
-    if response.double_clicked() && !controlling {
+    // A person's or a watched screen's tile: one click focuses it, or lets go (a tap
+    // shows its buttons first; the strip's own click already focuses, and a click on
+    // a screen not watched yet watches it). A terminal or diagram takes its clicks
+    // itself: it focuses on a double click.
+    let toggle = match entry.tile {
+        Tile::Person(_) | Tile::Screen(_) | Tile::Preview => {
+            // Not a double click's second click, which would let go right away.
+            response.clicked()
+                && !response.double_clicked()
+                && !on_bar
+                && !reveal
+                && !state.covered
+                && !(state.spotlight && !state.big)
+                && watch_click.is_none()
+        }
+        Tile::Terminal(_) | Tile::Diagram(_) => response.double_clicked(),
+    };
+    if toggle && !controlling {
         acts.push(if state.focused {
             Act::Unfocus
         } else {
@@ -1140,17 +1166,17 @@ fn tile(
             video: (others && entry.peer.camera.is_some()).then_some(entry.video),
             moderate: true,
         };
-        // In the strip a click focuses the tile, so only the menu is there.
-        let picked = if !entry.peer.screens.is_empty() || reveal || (state.spotlight && !state.big)
-        {
-            ui::context_menu(&response, |m| {
-                screen_choices(m, entry, acts);
-                target.menu(m)
-            })
-            .flatten()
-        } else {
-            person::interact(ui, &response, &target, true)
-        };
+        // A click focuses the tile, so the card opens from the menu's Profile item.
+        let mut card = false;
+        let picked = ui::context_menu(&response, |m| {
+            screen_choices(m, entry, acts);
+            if m.item("👤", t!("person.profile")).clicked() {
+                card = true;
+            }
+            target.menu(m)
+        })
+        .flatten();
+        let picked = picked.or(person::card_at_pointer(ui, &response, &target, card));
         if let Some(picked) = picked {
             acts.push(Act::Person(person, picked));
         }
@@ -1751,6 +1777,11 @@ fn stream_badge(ui: &Ui, tile: Rect, entry: &Tile, viewers: Option<usize>) -> Re
     spot
 }
 
+/// Where a tile's buttons were last drawn (`tools`).
+fn tools_id(tile: &Tile) -> UiId {
+    UiId::unique(("tile tools", tile))
+}
+
 /// The hover buttons at the top right of a tile: focus, minimize, full screen,
 /// stop watching and volume, as many as fit.
 fn tools(
@@ -1762,6 +1793,7 @@ fn tools(
     acts: &mut Vec<Act>,
     tapped: bool,
 ) {
+    ui.data_mut(|data| data.remove::<Rect>(tools_id(&entry.tile)));
     let person = entry.peer.person;
     let is_person = matches!(entry.tile, Tile::Person(_));
     // Kept while the volume menu is open, which the pointer leaves the tile for.
@@ -1803,6 +1835,8 @@ fn tools(
         pos2(rect.right() - GAP - width, rect.top() + GAP),
         vec2(width, tool.y),
     );
+    // Clicks here are the buttons', even a disabled one's: never the tile's focus.
+    ui.data_mut(|data| data.insert_temp(tools_id(&entry.tile), bar));
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(bar)
@@ -2320,6 +2354,7 @@ pub fn full_view(ui: &mut Ui, home: &mut Home) {
             _ => None,
         },
         typing,
+        covered,
     };
     let sharer = |entry: &Entry| {
         (!entry.peer.unknown).then(|| Person {
