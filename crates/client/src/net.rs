@@ -37,6 +37,7 @@ use serde_json::Value;
 use tokio::{
     runtime::Runtime,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinSet,
 };
 use url::Url;
 
@@ -452,6 +453,8 @@ pub enum Update {
         page: Option<(bool, Option<Id>)>,
     },
     Deleted(Url, Id, Id),
+    /// Deleting a message failed: server, channel and message, to show it again.
+    NotDeleted(Url, Id, Id),
     /// A deleted DM copy is missing: server, DM channel and message.
     CopyGone(Url, Id, Id),
     /// Loading a page of a channel failed; `true` when its cursor is gone from the server.
@@ -917,6 +920,13 @@ struct State {
     server_id: Id,
     /// Who the server says is in each voice channel.
     rooms: HashMap<Id, VoiceRoster>,
+    /// Voice channels whose roster changed since the warm-up asked for every roster.
+    rooms_touched: HashSet<Id>,
+    /// Messages deleted since the warm-up asked for each channel's newest.
+    deleted_meanwhile: HashSet<Id>,
+    /// The API session was replaced while serving (voice recovery): warm-up still running
+    /// belongs to the old one.
+    session_replaced: bool,
     voice: Option<Live>,
     /// A voice join still connecting.
     joining: Option<voice::Joining>,
@@ -962,8 +972,8 @@ async fn bounded<F: Future>(requests: Vec<F>) -> Vec<F::Output> {
         .await
 }
 
-/// Loading after (re)connecting that waits until no command or event is ready, so a click,
-/// send or call join isn't queued behind it.
+/// Loading after (re)connecting that starts once no command or event is ready, and runs
+/// in a task of its own, so a click, send or call join isn't queued behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warmup {
     /// Who is in each voice channel.
@@ -1024,10 +1034,22 @@ async fn run(
     let mut queued = VecDeque::new();
     // Transfers the last connection stopped, asked again on the next one.
     let mut retries = retry::Retries::default();
-    // Once an attempt fails or the session drops, stay Offline until recovery.
+    // Until when a dropped session shows as reconnecting, keeping what is asked meanwhile.
+    let mut grace = None;
+    // The session a dropped connection had, to reconnect with.
+    let mut kept: Option<Kept> = None;
+    // Once an attempt fails, or the session dropped over RECONNECT_GRACE ago, stay Offline
+    // until recovery.
     ctx.send(Update::Status(url.clone(), Status::Connecting));
     loop {
         let route_snap = route_rx.borrow_and_update().clone();
+        if !route_snap.status.is_active() || api_generation != route_snap.generation {
+            // A new route must not inherit transfers: they are asked again once it is up.
+            for command in retries.stopped(state.jobs.stop()) {
+                refuse(&ctx, &url, command);
+            }
+            kept = None;
+        }
         if !route_snap.status.is_active() {
             api = None;
             if let Some(channel) = voice::close(&ctx, &mut state) {
@@ -1035,6 +1057,10 @@ async fn run(
             }
             state.chat_files.clear();
             state.transfers.clear();
+            grace = None;
+            for command in std::mem::take(&mut queued) {
+                refuse(&ctx, &url, command);
+            }
             ctx.send(Update::Status(url.clone(), Status::Offline));
             let wait_route = async {
                 let _ = route_rx.changed().await;
@@ -1047,6 +1073,7 @@ async fn run(
                 &mut removals,
                 wait_route,
                 None,
+                Some(&mut grace),
             )
             .await
             .is_none()
@@ -1066,6 +1093,11 @@ async fn run(
         }
         let expected_generation = route_snap.generation;
         retries.requeue(&mut queued);
+        let reuse = (kept.as_ref())
+            .and_then(|kept| kept.usable(now()))
+            .filter(|_| api.is_some() && admission.is_none());
+        let reusing = reuse.is_some();
+        let features = (state.dm_backfill, state.max_files);
         let connecting = {
             let (ctx, server, api, admission, route_rx, verified) = (
                 &ctx,
@@ -1077,8 +1109,10 @@ async fn run(
             );
             async move {
                 let attempt = async {
-                    let (api, session, features) =
-                        session(ctx, server, api, admission.as_ref()).await?;
+                    let (api, session, features) = match reuse {
+                        Some(session) => (api.as_ref().expect("checked"), session, features),
+                        None => session(ctx, server, api, admission.as_ref()).await?,
+                    };
                     if admission.take().is_some() {
                         tracing::info!(server = %fingerprint(&server.server_id), "joined server");
                         let joined = vec![Edit::Join(api.known_server().clone())];
@@ -1112,6 +1146,7 @@ async fn run(
             &mut removals,
             connecting,
             Some(&mut queued),
+            Some(&mut grace),
         )
         .await
         else {
@@ -1132,6 +1167,8 @@ async fn run(
             ConnectStep::Done(connected) => connected,
         };
         let mut route_changed = false;
+        // The event stream failed, so the API connection may have too.
+        let mut dropped = false;
         let mut stopped = Vec::new();
         match connected {
             Ok((connected, pins, (dm_backfill, max_files))) => {
@@ -1141,6 +1178,8 @@ async fn run(
                 state.pins_saved = pins.unwrap_or_default();
                 match connected {
                     Ok(mut client) => {
+                        // What the session is kept as depends on how it ends.
+                        let previous = kept.take().filter(|_| reusing);
                         state.order_unavailable = false;
                         tracing::info!(server = %fingerprint(&server.server_id), "connected to server");
                         let mut resumed = false;
@@ -1158,6 +1197,10 @@ async fn run(
                         )
                         .await;
                         backoff.after_session(resumed);
+                        let had = Kept::after(previous, client.sync_peer().1, &end, resumed);
+                        if resumed {
+                            grace = None;
+                        }
                         state.identities.get(&client, &state.server_id);
                         // A join needs the API connection to finish, so it ends with it.
                         if let Some(mut joining) = state.joining.take() {
@@ -1169,9 +1212,12 @@ async fn run(
                                 }
                             }
                         }
-                        // Transfers stop with the connection (a new route must not inherit
-                        // them) and are asked again, in order, once it is back.
-                        stopped = state.jobs.stop();
+                        // Transfers outlive a dropped connection: they have a connection of
+                        // their own, and what they finish is picked up once it is back. A
+                        // new route must not inherit them, so they stop and are asked again.
+                        if stops_transfers(&end) {
+                            stopped = state.jobs.stop();
+                        }
                         ctx.sync.set_peer(&url, None);
                         match end {
                             End::Quit => return,
@@ -1206,12 +1252,27 @@ async fn run(
                                     "event stream closed"
                                 );
                                 verified = client.verified();
+                                dropped = true;
                             }
-                            End::Error => verified = client.verified(),
+                            End::Error => {
+                                verified = client.verified();
+                                dropped = true;
+                            }
+                        }
+                        if dropped {
+                            kept = had;
+                        }
+                        // It was online: show it as reconnecting for a while, not offline.
+                        if dropped && resumed {
+                            grace = Some(tokio::time::Instant::now() + RECONNECT_GRACE);
+                            ctx.send(Update::Status(url.clone(), Status::Reconnecting));
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(error = %format_args!("{error:#}"), "opening the event stream failed")
+                        tracing::warn!(error = %format_args!("{error:#}"), "opening the event stream failed");
+                        if reusing && let Some(reused) = &mut kept {
+                            reused.failed(&error);
+                        }
                     }
                 }
             }
@@ -1223,12 +1284,26 @@ async fn run(
             }
             Err(Failure::Retry) => {}
         }
-        // What was asked while connecting can't be done now, nor transfers tried too often.
+        // Verified once is kept, but a request mustn't wait on a dead connection.
+        if dropped
+            && let Some(verified_api) = &mut api
+            && let Err(error) = verified_api.fresh_connections()
+        {
+            tracing::warn!(error = %format_args!("{error:#}"), "new API connection failed");
+            api = None;
+        }
+        // Transfers tried too often can't be done now.
         for command in retries.ended(stopped, &mut queued) {
             refuse(&ctx, &url, command);
         }
-        for command in std::mem::take(&mut queued) {
-            refuse(&ctx, &url, command);
+        // Nor what was asked while connecting, once the server has been away a while.
+        if grace.is_some_and(|until| tokio::time::Instant::now() >= until) {
+            grace = None;
+        }
+        if grace.is_none() {
+            for command in std::mem::take(&mut queued) {
+                refuse(&ctx, &url, command);
+            }
         }
         if revoked(&ctx, &url, &state, &records) {
             return;
@@ -1237,12 +1312,19 @@ async fn run(
             backoff.reset();
             continue;
         }
-        ctx.send(Update::Status(url.clone(), Status::Offline));
+        if grace.is_none() {
+            ctx.send(Update::Status(url.clone(), Status::Offline));
+        }
         let wait = async {
             tokio::select! {
                 _ = tokio::time::sleep(backoff.next_wait(random_u16())) => false,
                 _ = route_rx.changed() => true,
             }
+        };
+        let keep = if grace.is_some() {
+            Some(&mut queued)
+        } else {
+            None
         };
         let Some(woke_for_route) = offline(
             &ctx,
@@ -1251,7 +1333,8 @@ async fn run(
             &mut commands,
             &mut removals,
             wait,
-            None,
+            keep,
+            Some(&mut grace),
         )
         .await
         else {
@@ -1262,6 +1345,69 @@ async fn run(
             backoff.reset();
         }
     }
+}
+
+/// The session a dropped connection had. Reconnecting with it, rather than signing in
+/// again, keeps file transfers still running on its token working: a sign-in ends the
+/// device's earlier sessions on the server.
+struct Kept {
+    session: Session,
+    failures: u32,
+}
+
+/// Reconnects tried with a kept session before signing in again anyway.
+const KEPT_TRIES: u32 = 3;
+
+impl Kept {
+    /// The session to reconnect with, while it is well before its refresh is due.
+    fn usable(&self, now: i64) -> Option<Session> {
+        (self.failures < KEPT_TRIES && self.session.expires_at - 600 > now)
+            .then(|| self.session.clone())
+    }
+
+    /// What to keep after a session that ended with `end`. One the server ended is
+    /// dead. One whose state never loaded counts as a failed try, so a session that keeps
+    /// failing that way is given up.
+    fn after(previous: Option<Kept>, session: &Session, end: &End, resumed: bool) -> Option<Kept> {
+        if let End::Closed(Some(reason)) = end
+            && matches!(reason.as_str(), "session_replaced" | "token_expired")
+        {
+            return None;
+        }
+        let failures = match resumed {
+            true => 0,
+            false => previous.map_or(0, |kept| kept.failures) + 1,
+        };
+        Some(Kept {
+            session: session.clone(),
+            failures,
+        })
+    }
+
+    /// A reconnect with it failed: one the server turned away ends it at once.
+    fn failed(&mut self, error: &anyhow::Error) {
+        let refused = error.chain().any(|cause| {
+            (cause.downcast_ref::<reqwest::Error>())
+                .and_then(reqwest::Error::status)
+                .is_some_and(|status| status == StatusCode::UNAUTHORIZED)
+                || rusttalk_core::pinned_tls::is_unauthorized(cause)
+        });
+        self.failures = if refused {
+            KEPT_TRIES
+        } else {
+            self.failures + 1
+        };
+    }
+}
+
+/// How long a dropped server shows as reconnecting, and keeps what is asked meanwhile,
+/// before it shows as offline. Long enough for a Wi-Fi blip or a server restart.
+const RECONNECT_GRACE: Duration = Duration::from_secs(10);
+
+/// Only a new network route stops transfers: a dropped event stream leaves them running
+/// on their own connection, and one that is truly dead ends as stalled.
+fn stops_transfers(end: &End) -> bool {
+    matches!(end, End::RouteChanged)
 }
 
 /// Reconnect waits double from 1 s up to this, so a restart or Wi-Fi blip recovers in
@@ -1345,6 +1491,7 @@ fn revoked(
 /// keeps going: remote control and leaving work now (the other side may still be online),
 /// and other room events wait for the connection. Other commands wait in `queued` while
 /// connecting, and are refused otherwise. `None` when the window closed.
+#[allow(clippy::too_many_arguments)]
 async fn offline<T>(
     ctx: &Ctx,
     url: &Url,
@@ -1353,13 +1500,64 @@ async fn offline<T>(
     removals: &mut tokio::sync::watch::Receiver<()>,
     until: impl Future<Output = T>,
     mut queued: Option<&mut VecDeque<Command>>,
+    // Given while the connection is down: when its grace period ends, what was kept is
+    // turned down and the server shows as offline. Transfers that fail meanwhile are
+    // handed back too.
+    mut grace: Option<&mut Option<tokio::time::Instant>>,
 ) -> Option<T> {
     tokio::pin!(until);
     // A capture that ends by itself (its window closed) still stops sharing, and control.
     let mut finished = tokio::time::interval(Duration::from_secs(2));
+    let down = grace.is_some();
     loop {
+        let deadline = grace.as_deref().copied().flatten();
         tokio::select! {
             biased;
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                if let Some(grace) = grace.as_deref_mut() {
+                    *grace = None;
+                }
+                for command in queued.take().into_iter().flat_map(std::mem::take) {
+                    refuse(ctx, url, command);
+                }
+                ctx.send(Update::Status(url.clone(), Status::Offline));
+            }
+            Some(failed) = state.jobs.next_offline(&mut state.image_originals), if down && state.jobs.running() => {
+                let waiting = match failed {
+                    files::Finished::Message(message) => {
+                        let files::Message { draft, upload, waiting, .. } = *message;
+                        ctx.send(Update::Unsent(url.clone(), draft));
+                        if upload.is_none() {
+                            ctx.send(Update::Failed(t!("admin.failed").into()));
+                        }
+                        waiting
+                    }
+                    // The files after it in the share aren't shared either, as online.
+                    files::Finished::Share(stored) => {
+                        let error = match stored.file {
+                            Some(Err(error)) => error,
+                            _ => anyhow::anyhow!("the upload task stopped"),
+                        };
+                        tracing::warn!(error = %format_args!("{error:#}"), "sharing a file failed");
+                        ctx.send(Update::Uploading(url.clone(), stored.channel, None));
+                        ctx.send(Update::Failed(files::upload_problem(&error)));
+                        stored.waiting
+                    }
+                    // Only a problem comes back here; a ready file waits (`uploaded`).
+                    files::Finished::Live(_, live) => {
+                        if let Err(problem) = live {
+                            ctx.send(Update::Failed(problem));
+                        }
+                        VecDeque::new()
+                    }
+                };
+                // What waited behind it goes first once connected, or is turned down.
+                let waiting: Vec<Command> = waiting.into_iter().map(Command::from).collect();
+                match queued.as_deref_mut() {
+                    Some(queued) => waiting.into_iter().rev().for_each(|next| queued.push_front(next)),
+                    None => waiting.into_iter().for_each(|next| refuse(ctx, url, next)),
+                }
+            }
             _ = removals.changed() => {
                 let records = rusttalk_core::client::revocations::Revocations::in_profile(&ctx.data);
                 if revoked(ctx,url,state,&records) { return None; }
@@ -1471,6 +1669,10 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         Command::Send(mut draft) => {
             let _sent = std::mem::take(&mut draft.queued);
             ctx.send(Update::Unsent(url.clone(), draft));
+            ctx.send(Update::Failed(t!("admin.offline").into()));
+        }
+        Command::Delete(channel, id, ..) => {
+            ctx.send(Update::NotDeleted(url.clone(), channel, id));
             ctx.send(Update::Failed(t!("admin.offline").into()));
         }
         Command::Image(file, fetch) => {
@@ -1633,6 +1835,8 @@ async fn serve(
             return End::RouteChanged;
         }
     }
+    // Key wraps for other devices wait on a timer in `next_step` below, not in the loop.
+    client.defer_wraps();
     let loaded = tokio::select! {
         biased;
         _ = route_rx.changed() => {
@@ -1668,6 +1872,8 @@ async fn serve(
     // Expired live offers go, with their temporary copies, even when no new one comes.
     let mut prune_offers = tokio::time::interval(Duration::from_secs(60));
     prune_offers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Warm-up requests running beside the loop; dropped with this session.
+    let mut warming = JoinSet::new();
     loop {
         // Refresh ten minutes before the 12-hour token expires.
         let refresh = Duration::from_secs((client.expires_at() - 600 - now()).max(0) as u64);
@@ -1707,6 +1913,23 @@ async fn serve(
                         apply_keys(ctx, url, client, state);
                         tracing::warn!(error = %format_args!("{error:#}"), "key sync for new events failed");
                         return End::Error;
+                    }
+                }
+                // Only wraps for other devices wait on this: a failure is tried again
+                // later, and keys it learned apply right away.
+                Ok(Some(Step::Wrap)) => {
+                    let synced = client.sync().await;
+                    apply_keys(ctx, url, client, state);
+                    match synced {
+                        Ok(()) => {
+                            save_pins(ctx, url, client, state);
+                            if let Err(error) = retry_messages(ctx, url, client, state).await {
+                                tracing::warn!(%error, "retrying messages after wrapping keys failed");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %format_args!("{error:#}"), "wrapping keys failed; trying again later");
+                        }
                     }
                 }
                 Ok(Some(Step::Update(Pushed::Presence(PresenceEvent::PresenceChanged { person_id, status, chosen })))) => {
@@ -1789,6 +2012,12 @@ async fn serve(
                 if !recover_voice(ctx, url, client, state, commands, removals, queued).await {
                     return End::Quit;
                 }
+                if std::mem::take(&mut state.session_replaced) {
+                    // Dropping the old set stops its tasks; the warm-up starts over, also
+                    // a pictures step that was running.
+                    warming = JoinSet::new();
+                    state.pictures_pending = true;
+                }
                 if state.voice.as_ref().is_some_and(|live| live.transport_closed) {
                     stop_finished_shares(ctx, url, Some(client), state).await;
                     continue;
@@ -1801,17 +2030,13 @@ async fn serve(
                 voice::name_audio(ctx, client, state);
                 voice_stats(ctx, url, client, state).await;
             }
+            Some(done) = warming.join_next(), if !warming.is_empty() => match done {
+                Ok(done) => warmed(ctx, url, client, state, &mut warming, done).await,
+                Err(error) => tracing::warn!(%error, "a warm-up task failed"),
+            },
             // Last, so anything else that is ready goes first.
-            () = std::future::ready(()), if !state.warmup.is_empty() || state.pictures_pending => {
-                match state.warmup.pop_front() {
-                    Some(Warmup::Rooms) => rooms(ctx, url, client, state).await,
-                    Some(Warmup::Latest) => latest(ctx, url, client, state).await,
-                    None => {
-                        if let Err(error) = directory::fill_pictures(ctx, url, client, state).await {
-                            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
-                        }
-                    }
-                }
+            () = std::future::ready(()), if warming.is_empty() && (!state.warmup.is_empty() || state.pictures_pending) => {
+                start_warmup(client, state, &mut warming);
             }
         }
     }
@@ -2008,6 +2233,7 @@ async fn recover_voice(
             client.join_voice(&channel).await
         }),
         Some(queued),
+        None,
     )
     .await;
     if joined.is_none() {
@@ -2017,6 +2243,9 @@ async fn recover_voice(
     }
     let (api, session) = client.sync_peer();
     ctx.sync.set_peer(url, Some((api.clone(), session.clone())));
+    // Events between the two sessions were missed: load rosters and unread marks again.
+    state.session_replaced = true;
+    state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
     // An explicit leave or switch received during authorization wins.
     let wanted = state
         .voice
@@ -2195,11 +2424,11 @@ async fn send(
     state: &mut State,
     draft: Draft,
     target: files::Target,
-    dm: bool,
+    peer: Option<Id>,
     body: MessageBody,
     leftover: (usize, Vec<rusttalk_core::client::Attachment>),
 ) -> Result<()> {
-    let sent = files::post(ctx, url, client, state, target, dm, body, leftover).await;
+    let sent = files::post(ctx, url, client, state, target, peer, body, leftover).await;
     if let Err(error) = &sent
         && let Some(wait) = error.downcast_ref::<rusttalk_core::client::SlowMode>()
     {
@@ -2255,7 +2484,7 @@ async fn uploaded(
     };
     match upload {
         Some((body, Some(leftover))) => {
-            let (dm, kept) = (draft.peer.is_some(), draft.keep.len());
+            let (peer, kept) = (draft.peer, draft.keep.len());
             let sent = send(
                 ctx,
                 url,
@@ -2263,7 +2492,7 @@ async fn uploaded(
                 state,
                 draft,
                 target,
-                dm,
+                peer,
                 body,
                 (kept, leftover),
             );
@@ -2509,85 +2738,179 @@ async fn reload_pages(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &
     state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
 }
 
-/// Who is in every voice channel.
-async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) {
-    let voice = (state.last.iter())
-        .flat_map(|dir| &dir.categories)
-        .flat_map(|category| &category.channels)
-        .filter(|channel| channel.voice)
-        .map(|channel| channel.id)
-        .collect::<Vec<_>>();
-    let rosters = bounded(
-        (voice.into_iter())
-            .map(|channel| async move { (channel, client.voice_participants(&channel).await) })
-            .collect(),
-    )
-    .await;
+/// Warm-up whose requests ran in a task of their own, for [`warmed`] to take in.
+enum Warmed {
+    /// Each voice channel's roster.
+    Rooms(Vec<(Id, Result<VoiceRoster>)>),
+    /// Each channel's newest record, with the DM peer it must come from.
+    Latest(Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
+    Pictures(Result<directory::FoundPictures>),
+    Decoded(Result<directory::Decoded>),
+    Saved(Result<()>),
+}
+
+/// Start the next warm-up step in `tasks`, so commands and events go on while it loads.
+/// One step at a time, so a big server isn't asked more at once than before.
+fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<Warmed>) {
+    let files = client.file_client();
+    match state.warmup.pop_front() {
+        // Who is in every voice channel.
+        Some(Warmup::Rooms) => {
+            let voice: Vec<_> = (state.last.iter())
+                .flat_map(|dir| &dir.categories)
+                .flat_map(|category| &category.channels)
+                .filter(|channel| channel.voice)
+                .map(|channel| channel.id)
+                .collect();
+            state.rooms_touched.clear();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Rooms(
+                    bounded(
+                        (voice.into_iter())
+                            .map(|channel| async move {
+                                (channel, files.voice_participants(&channel).await)
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
+        }
+        // The newest message from someone else in every channel and DM, so what came in
+        // while away shows as unread. In a DM my own newest message counts too, for the
+        // order.
+        // shortcut: one request per channel on each (re)connect; in a channel the newest
+        // record may be an edit, which then also counts as new.
+        Some(Warmup::Latest) => {
+            let Some(dir) = &state.last else {
+                return;
+            };
+            // A DM's newest record counts only once it opens and comes from its pinned
+            // peer: the server could put anything there.
+            let channels: Vec<_> = (dir.categories.iter())
+                .flat_map(|category| &category.channels)
+                .map(|channel| (channel.id, None))
+                .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
+                .collect();
+            state.deleted_meanwhile.clear();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Latest(
+                    bounded(
+                        (channels.into_iter())
+                            .map(|(channel, peer)| async move {
+                                let limit = if peer.is_some() { PAGE } else { 1 };
+                                (
+                                    channel,
+                                    peer,
+                                    files.message_page(&channel, None, limit).await,
+                                )
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
+        }
+        None => match directory::start_pictures(client, state) {
+            Ok(Some(found)) => {
+                tasks.spawn(async move { Warmed::Pictures(found.await) });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+            }
+        },
+    }
+}
+
+/// Take in a warm-up step [`start_warmup`] ran.
+async fn warmed(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    tasks: &mut JoinSet<Warmed>,
+    done: Warmed,
+) {
+    match done {
+        Warmed::Rooms(rosters) => {
+            for channel in take_rosters(state, rosters) {
+                voice::send_room(ctx, url, client, state, channel);
+            }
+        }
+        Warmed::Latest(pages) => {
+            let me = *client.identity.certificate.person_id();
+            let mut found = Vec::new();
+            for (channel, peer, page) in pages {
+                let records = match page {
+                    Ok(records) => records,
+                    Err(error) => {
+                        tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
+                        continue;
+                    }
+                };
+                match peer {
+                    None => {
+                        if let Some(record) = records.first().filter(|record| record.person != me) {
+                            found.push((channel, record.at, record.id, false));
+                        }
+                    }
+                    // shortcut: opening, and reading back past what isn't shown, still
+                    // runs here, as it needs the keys.
+                    Some(peer) => {
+                        let gone = &state.deleted_meanwhile;
+                        if let Some((at, id, mine)) =
+                            newest_shown(client, &channel, peer, records, gone).await
+                        {
+                            found.push((channel, at, id, mine));
+                        }
+                    }
+                }
+            }
+            // Unread marks only move forward, so a live message meanwhile stays newer.
+            ctx.send(Update::Latest(url.clone(), found));
+        }
+        Warmed::Pictures(Ok(found)) => {
+            let decode = directory::open_pictures(client, found);
+            tasks.spawn(async move { Warmed::Decoded(decode.await) });
+        }
+        Warmed::Decoded(Ok(decoded)) => {
+            match directory::finish_pictures(ctx, url, client, state, decoded).await {
+                Ok(Some(save)) => {
+                    tasks.spawn(async move { Warmed::Saved(save.await) });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+                }
+            }
+        }
+        Warmed::Saved(Ok(())) => {}
+        Warmed::Pictures(Err(error)) | Warmed::Decoded(Err(error)) | Warmed::Saved(Err(error)) => {
+            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+        }
+    }
+}
+
+/// Keep the warm-up's rosters but for rooms a notice changed meanwhile, which are newer.
+/// Returns the rooms to show again.
+fn take_rosters(state: &mut State, rosters: Vec<(Id, Result<VoiceRoster>)>) -> Vec<Id> {
+    let mut shown = Vec::new();
     for (channel, roster) in rosters {
         match roster {
+            Ok(_) if state.rooms_touched.contains(&channel) => {}
             Ok(people) => {
                 state.rooms.insert(channel, people);
-                voice::send_room(ctx, url, client, state, channel);
+                shown.push(channel);
             }
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
             }
         }
     }
-}
-
-/// The newest message from someone else in every channel and DM, so what came in
-/// while away shows as unread. In a DM my own newest message counts too, for the order.
-// shortcut: one request per channel on each (re)connect; in a channel the newest record
-// may be an edit, which then also counts as new.
-async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
-    let Some(dir) = &state.last else {
-        return;
-    };
-    // A DM's newest record counts only once it opens and comes from its pinned peer:
-    // the server could put anything there.
-    let channels = (dir.categories.iter())
-        .flat_map(|category| &category.channels)
-        .map(|channel| (channel.id, None))
-        .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))));
-    let me = *client.identity.certificate.person_id();
-    let shared = &*client;
-    let pages = bounded(
-        channels
-            .map(|(channel, peer)| async move {
-                let limit = if peer.is_some() { PAGE } else { 1 };
-                (
-                    channel,
-                    peer,
-                    shared.message_page(&channel, None, limit).await,
-                )
-            })
-            .collect(),
-    )
-    .await;
-    let mut found = Vec::new();
-    for (channel, peer, page) in pages {
-        let records = match page {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
-                continue;
-            }
-        };
-        match peer {
-            None => {
-                if let Some(record) = records.first().filter(|record| record.person != me) {
-                    found.push((channel, record.at, record.id, false));
-                }
-            }
-            Some(peer) => {
-                if let Some((at, id, mine)) = newest_shown(client, &channel, peer, records).await {
-                    found.push((channel, at, id, mine));
-                }
-            }
-        }
-    }
-    ctx.send(Update::Latest(url.clone(), found));
+    shown
 }
 
 /// Records a DM is read back over at startup for one shown in the chat.
@@ -2629,29 +2952,32 @@ async fn newest_shown(
     channel: &Id,
     peer: Id,
     records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let me = *client.identity.certificate.person_id();
     let mut history = Dm {
         client,
         channel: *channel,
     };
-    newest_in(&mut history, me, peer, records).await
+    newest_in(&mut history, me, peer, records, gone).await
 }
 
 /// The newest record shown in the chat, by either of us: time, ID and whether it is
 /// mine. `records` is the newest page; older ones are read until one counts, the history
-/// starts or `LOOK_BACK` records were read.
+/// starts or `LOOK_BACK` records were read. Those in `gone` were deleted since the
+/// pages were read.
 async fn newest_in(
     history: &mut impl History,
     me: Id,
     peer: Id,
     mut records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let mut read = 0;
     loop {
         for record in &records {
             let mine = record.person == me;
-            if record.backfilled || !(mine || record.person == peer) {
+            if record.backfilled || !(mine || record.person == peer) || gone.contains(&record.id) {
                 continue;
             }
             if history.shown(record).await {
@@ -2826,6 +3152,7 @@ async fn on_event(
             // Newer servers send the roster along; older ones are asked for it.
             match VoiceRoster::from_notice(people.as_deref(), unknown)? {
                 Some(roster) => {
+                    state.rooms_touched.insert(channel);
                     state.rooms.insert(channel, roster);
                     voice::send_room(ctx, url, client, state, channel);
                 }
@@ -2926,21 +3253,11 @@ async fn on_command(
                     return Err(error);
                 }
             };
-            // Only to a DM that just the two people can read: pinned to this person,
-            // with a key from one of their devices. A missing key fails below as before.
-            let scope = rusttalk_core::keys::Scope {
-                kind: rusttalk_core::keys::Kind::Channel,
-                id: channel,
-            };
+            // A missing key fails below as before.
             if let Some(peer) = draft.peer
-                && client.current_key(scope).is_ok()
-                && !client.dm_private(&channel, &peer)
-                && !recovered(ctx, url, client, state, &channel, &peer).await
+                && !dm_ready(ctx, url, client, state, &channel, &peer).await
             {
-                tracing::warn!("not sending a DM where someone else could read it");
-                let server = url.host_str().unwrap_or(t!("net.a_server"));
                 ctx.send(Update::Unsent(url.clone(), draft));
-                ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
                 return Ok(());
             }
             let mut body = MessageBody {
@@ -2988,7 +3305,7 @@ async fn on_command(
             let target = (channel, draft.id, page, draft.forum_post);
             let kept = body.attachments.len();
             if draft.files.is_empty() && draft.preview.is_none() && draft.inline.is_empty() {
-                let dm = draft.peer.is_some();
+                let peer = draft.peer;
                 return send(
                     ctx,
                     url,
@@ -2996,7 +3313,7 @@ async fn on_command(
                     state,
                     draft,
                     target,
-                    dm,
+                    peer,
                     body,
                     (kept, Vec::new()),
                 )
@@ -3065,9 +3382,8 @@ async fn on_command(
         Command::Save(file, path) => {
             let again = files::Download::Save(file.clone(), path.clone());
             let (ctx, blobs) = (ctx.clone(), client.file_client());
-            (state.jobs).download(again, async move {
-                files::save(&ctx, &blobs, file, path).await;
-                None
+            (state.jobs).save(again, |writing| async move {
+                files::save(&ctx, &blobs, file, path, writing).await;
             });
         }
         Command::SharedFiles(channel) => files::shared(ctx, url, client, channel).await,
@@ -3349,6 +3665,33 @@ async fn dm_channel(
     let scope = client.create_dm(&peer).await?;
     directory(ctx, url, client, state).await?;
     Ok(scope.id)
+}
+
+/// Whether a DM message can go: only to a DM that just the two people can read, pinned
+/// to this person, with a key from one of their devices. Says why when it can't. A
+/// channel without a key passes here: sending fails on it.
+async fn dm_ready(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    channel: &Id,
+    peer: &Id,
+) -> bool {
+    let scope = rusttalk_core::keys::Scope {
+        kind: rusttalk_core::keys::Kind::Channel,
+        id: *channel,
+    };
+    if client.current_key(scope).is_err()
+        || client.dm_private(channel, peer)
+        || recovered(ctx, url, client, state, channel, peer).await
+    {
+        return true;
+    }
+    tracing::warn!("not sending a DM where someone else could read it");
+    let server = url.host_str().unwrap_or(t!("net.a_server"));
+    ctx.send(Update::Failed(t!("net.dm_not_private", server = server)));
+    false
 }
 
 /// A DM message waits on an epoch that isn't trusted yet: try to recover it now
@@ -3759,6 +4102,64 @@ fn cache_avatar_later(ctx: &Ctx, candidate: Option<Arc<Vec<u8>>>) -> tokio::task
 }
 
 #[cfg(test)]
+mod grace_tests {
+    use super::*;
+
+    /// A connect that ends after the grace period: what waited for it is turned down
+    /// once, the server shows as offline, and the connection still goes on. A share
+    /// that failed meanwhile clears its bar.
+    #[test]
+    fn a_connect_outlasting_the_grace_period_turns_down_what_waited() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let (_, device) = DeviceIdentity::create("Grace test")?;
+        let egui = egui::Context::default();
+        let net = Net::new(
+            egui.clone(),
+            Arc::new(device),
+            data.path().into(),
+            Audio::new(data.path())?,
+            Video::new(egui),
+        )?;
+        let (ctx, url): (_, Url) = (net.ctx.clone(), "https://example.test/".parse()?);
+        let (queued, grace, connected) = net.runtime.as_ref().context("runtime")?.block_on(async {
+            let mut state = State::default();
+            // A shared file whose upload fails while away.
+            let start = (PathBuf::from("a"), VecDeque::new());
+            let failing = async { Err(anyhow::anyhow!("stalled")) };
+            state.jobs.store([7; 32], start, VecDeque::new(), failing);
+            let (_asking, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            let (_removing, mut removals) = tokio::sync::watch::channel(());
+            let card = Command::LinkCard(rusttalk_core::client::BlobRef::for_tests([1; 32]));
+            let mut queued = VecDeque::from([card]);
+            let mut grace = Some(tokio::time::Instant::now() + Duration::from_millis(20));
+            let connect = tokio::time::sleep(Duration::from_millis(100));
+            let connected = offline(
+                &ctx,
+                &url,
+                &mut state,
+                &mut commands,
+                &mut removals,
+                connect,
+                Some(&mut queued),
+                Some(&mut grace),
+            )
+            .await;
+            (queued.len(), grace, connected.is_some())
+        });
+        assert_eq!((queued, grace, connected), (0, None, true));
+        let updates: Vec<_> = net.updates.try_iter().collect();
+        let offline = (updates.iter())
+            .filter(|update| matches!(update, Update::Status(_, Status::Offline)))
+            .count();
+        assert_eq!(offline, 1);
+        let cleared =
+            (updates.iter()).any(|update| matches!(update, Update::Uploading(_, [7, ..], None)));
+        assert!(cleared, "the failed share shows no more");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod avatar_cache_tests {
     use super::*;
 
@@ -3889,6 +4290,26 @@ mod protocol_tests {
     use super::*;
 
     #[test]
+    fn warm_up_rosters_skip_rooms_a_notice_changed_meanwhile() {
+        let (quiet, busy) = ([1; 32], [2; 32]);
+        let mut state = State::default();
+        // Someone joined and left `busy` while the warm-up asked: its roster is empty
+        // again, but newer than what the warm-up brings.
+        state.rooms_touched.insert(busy);
+        let roster = |people: Vec<Id>| Ok(VoiceRoster { people, unknown: 0 });
+        let shown = take_rosters(
+            &mut state,
+            vec![
+                (quiet, roster(vec![[7; 32]])),
+                (busy, roster(vec![[8; 32]])),
+            ],
+        );
+        assert_eq!(shown, [quiet]);
+        assert_eq!(state.rooms[&quiet].people, [[7; 32]]);
+        assert!(!state.rooms.contains_key(&busy));
+    }
+
+    #[test]
     fn reconnect_waits_double_to_ten_seconds_with_jitter() {
         // The longest waits (`u16::MAX`) are the un-jittered delays.
         let mut backoff = Backoff::default();
@@ -3915,6 +4336,54 @@ mod protocol_tests {
         backoff.reset();
         assert_eq!(backoff.next_wait(u16::MAX), Duration::from_secs(1));
         assert_eq!(backoff.next_wait(u16::MAX), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_kept_session_is_reused_until_refused_or_tried_out() {
+        let session = |expires_at| Session {
+            token: "t".into(),
+            expires_at,
+        };
+        // Not when its refresh is due soon.
+        assert!(
+            Kept {
+                session: session(1_000),
+                failures: 0,
+            }
+            .usable(500)
+            .is_none()
+        );
+        let mut kept = Kept {
+            session: session(10_000),
+            failures: 0,
+        };
+        // A network failure leaves it for a few more tries.
+        let offline = anyhow::anyhow!("TCP connection failed");
+        for _ in 1..KEPT_TRIES {
+            kept.failed(&offline);
+            assert!(kept.usable(0).is_some());
+        }
+        kept.failed(&offline);
+        assert!(kept.usable(0).is_none());
+        // A session whose state keeps failing to load is given up too.
+        let mut kept = None;
+        for _ in 0..KEPT_TRIES {
+            assert!(kept.as_ref().is_none_or(|k: &Kept| k.usable(0).is_some()));
+            kept = Kept::after(kept, &session(10_000), &End::Error, false);
+        }
+        assert!(kept.is_some_and(|k| k.usable(0).is_none()));
+        // One that loaded starts its tries over; one the server ended isn't kept.
+        let kept = Kept::after(None, &session(10_000), &End::Closed(None), true);
+        assert!(kept.is_some_and(|k| k.failures == 0));
+        // A fresh sign-in after a kept session was given up starts its own tries.
+        assert!(
+            Kept::after(None, &session(10_000), &End::Error, false)
+                .is_some_and(|k| k.usable(0).is_some())
+        );
+        for reason in ["session_replaced", "token_expired"] {
+            let end = End::Closed(Some(reason.into()));
+            assert!(Kept::after(None, &session(10_000), &end, true).is_none());
+        }
     }
 
     #[test]
@@ -4082,7 +4551,7 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        let found = newest_in(&mut history, me, peer, first).await;
+        let found = newest_in(&mut history, me, peer, first, &HashSet::new()).await;
         assert_eq!(found, Some((all[121].at, text, true)));
         assert_eq!(history.pages, 2);
 
@@ -4093,7 +4562,10 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         // The last page was full, so one more (empty) page shows the start.
         assert_eq!(history.pages, 4);
 
@@ -4105,8 +4577,22 @@ mod protocol_tests {
             pages: 0,
         };
         let first = stranger[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         assert_eq!(history.pages, LOOK_BACK / PAGE as usize - 1);
+
+        // A message deleted since the page was read is passed over.
+        let all = records(10, |_| peer);
+        let mut history = Pokes {
+            shown: all.iter().map(|r| r.id).collect(),
+            records: all.clone(),
+            pages: 0,
+        };
+        let gone = HashSet::from([all[0].id]);
+        let found = newest_in(&mut history, me, peer, all.clone(), &gone).await;
+        assert_eq!(found, Some((all[1].at, all[1].id, false)));
     }
 
     #[tokio::test]

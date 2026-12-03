@@ -187,6 +187,10 @@ pub struct Settings {
     pub name_overrides: Vec<String>,
     /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
     pub server_order: Vec<String>,
+    /// Folders in the rail (see `rail`). Synced.
+    pub server_folders: Vec<crate::rail::Folder>,
+    /// The folders open in the rail; this device only.
+    pub open_folders: Vec<String>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
     /// The SIP account for phone calls into a voice room; its password is in the
@@ -278,6 +282,8 @@ impl Default for Settings {
             bio: String::new(),
             name_overrides: Vec::new(),
             server_order: Vec::new(),
+            server_folders: Vec::new(),
+            open_folders: Vec::new(),
             profile_pending: Default::default(),
             phone: Default::default(),
             phone_contacts: Vec::new(),

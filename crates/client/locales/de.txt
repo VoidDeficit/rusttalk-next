@@ -122,6 +122,7 @@ home.find_servers = Server finden
 home.no_chats = Noch keine Chats.
 home.server_menu = {name}, Servermenü
 home.offline = Offline. Neuer Versuch…
+home.reconnecting = Verbindung wird wiederhergestellt…
 home.server_unavailable = Server nicht erreichbar
 home.remove_server = Server entfernen
 home.name_your_server = Server benennen
@@ -284,6 +285,8 @@ common.save = Speichern
 home.my_name_help = Leute auf diesem Server sehen dich unter diesem Namen statt deines Standardnamens.
 home.use_default_name = Meinen Standardnamen verwenden ({name})
 person.about = Über mich
+person.key_colors = Schlüsselfarben für {fingerprint}
+person.key_colors_hint = Aus ihrem Schlüssel erzeugt. Gleicher Name, aber andere Leiste heißt: andere Person. Ersetzt keine echte Schlüsselprüfung. Klicken, um die ID zu kopieren.
 person.profile = Profil
 common.create = Erstellen
 home.kind_text = Text
@@ -2293,3 +2296,13 @@ chat.months = Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|
 # crates/client/src/home.rs server rail order (#737)
 home.move_server_up = Nach oben verschieben
 home.move_server_down = Nach unten verschieben
+
+# crates/client/src/home/rail_order.rs server folders (#738)
+rail.folder = Ordner
+rail.folder_settings = Ordnereinstellungen
+rail.folder_name_help = Leer lassen, um den Ordner nach seinen Servern zu benennen.
+rail.folder_color = Farbe
+rail.move_to_folder = In Ordner verschieben
+rail.new_folder = Neuer Ordner
+rail.remove_from_folder = Aus Ordner entfernen
+rail.remove_folder = Ordner auflösen
