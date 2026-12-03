@@ -1963,10 +1963,12 @@ view_as.read_only = Diese Rollen können diesen Kanal nur lesen.
 view_as.menu_off = Vorschau: Hier lässt sich nichts benutzen.
 # crates/client/src/home/switcher.rs
 switcher.title = Springe zu
-switcher.hint = Personen, Kanäle oder Einstellungen finden
+switcher.hint = Suche nach Kanälen, Leuten oder Servern
 switcher.people = Personen
 switcher.channels = Kanäle
+switcher.servers = Server
 switcher.recent = Zuletzt
+switcher.narrow = Beginne deine Suche mit {keys}, um die Ergebnisse einzugrenzen.
 
 # crates/client/src/call/diagram.rs
 diagram.failed = Das Diagramm konnte nicht gestartet werden.
