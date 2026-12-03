@@ -65,18 +65,16 @@ struct Args {
 }
 
 impl Args {
-    fn validate(&self) -> Result<()> {
+    /// Checks the arguments and returns the pause between two joins.
+    fn validate(&self) -> Result<Duration> {
         ensure!(!self.steps.is_empty(), "--steps needs at least one count");
         ensure!(
             self.steps[0] > 0 && self.steps.windows(2).all(|w| w[0] < w[1]),
             "--steps must be positive and ascending"
         );
-        ensure!(
-            self.join_every.is_finite() && self.join_every >= 0.0,
-            "--join-every must be a finite number of seconds"
-        );
         ensure!(self.speak_every > 0, "--speak-every must be at least 1");
-        Ok(())
+        Duration::try_from_secs_f64(self.join_every)
+            .context("--join-every must be a non-negative number of seconds")
     }
 }
 
@@ -144,7 +142,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(args: Args) -> Result<bool> {
-    args.validate()?;
+    let join_every = args.validate()?;
     let invite = std::fs::read_to_string(&args.invite_file)
         .with_context(|| format!("read {}", args.invite_file.display()))?
         .trim()
@@ -183,7 +181,11 @@ async fn run(args: Args) -> Result<bool> {
             bots.spawn(async move {
                 bot(n, &invite, channel, speaks, &dir, &bot_stats, bot_stop).await;
             });
-            sleep(Duration::from_secs_f64(args.join_every)).await;
+            let mut wake = stop.clone();
+            tokio::select! {
+                () = sleep(join_every) => (),
+                () = until_stopped(&mut wake) => break 'steps,
+            }
             let failed = stats.failed_join.load(Relaxed) + stats.dropped.load(Relaxed);
             if failed > (*args.steps.last().unwrap_or(&0) as u64 / 5).max(3) {
                 eprintln!("too many failed bots, stopping");
@@ -202,25 +204,19 @@ async fn run(args: Args) -> Result<bool> {
         {
             sleep(Duration::from_millis(500)).await;
         }
-        let (active, hearing) = (stats.active.load(Relaxed), stats.hearing.load(Relaxed));
-        if active < step as u64 || hearing < should_hear {
-            ok = false;
-            report(
-                &format!(
-                    "STEP {step} INCOMPLETE ({active} in call, {hearing}/{should_hear} hearing)"
-                ),
-                started,
-                &stats,
-            );
-        } else {
-            report(&format!("STEP {step} reached"), started, &stats);
-        }
+        ok &= check_step(&format!("STEP {step}"), step, should_hear, started, &stats);
         let end = Instant::now() + Duration::from_secs(args.hold);
-        while Instant::now() < end {
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
             let mut wake = stop.clone();
             tokio::select! {
-                _ = sleep(CHECK_EVERY.min(end - Instant::now())) => report("  hold", started, &stats),
-                _ = until_stopped(&mut wake) => break 'steps,
+                () = sleep(CHECK_EVERY.min(left)) => {
+                    ok &= check_step("  hold", step, should_hear, started, &stats);
+                }
+                () = until_stopped(&mut wake) => break 'steps,
             }
         }
     }
@@ -241,6 +237,24 @@ async fn run(args: Args) -> Result<bool> {
     Ok(ok && failures == 0)
 }
 
+/// Reports a step and whether every bot is still in the call and hearing a tone.
+fn check_step(label: &str, step: usize, should_hear: u64, started: Instant, s: &Stats) -> bool {
+    let (active, hearing) = (s.active.load(Relaxed), s.hearing.load(Relaxed));
+    let complete = active >= step as u64 && hearing >= should_hear;
+    if complete {
+        report(&format!("{label} ok"), started, s);
+    } else {
+        report(
+            &format!(
+                "{label} INCOMPLETE ({active}/{step} in call, {hearing}/{should_hear} hearing)"
+            ),
+            started,
+            s,
+        );
+    }
+    complete
+}
+
 fn report(label: &str, started: Instant, s: &Stats) {
     println!(
         "[{:>5}s] {label}: in_call={} hearing={} joined={} failed_join={} dropped={} reconnects={} disconnects={} cleanup_failed={}",
@@ -256,11 +270,13 @@ fn report(label: &str, started: Instant, s: &Stats) {
     );
 }
 
-/// Connects and signs in with a member invite; owner invites are refused before they are used.
+/// Connects and signs in with the invite. With `check`, owner invites are refused before
+/// they are used; the scout checks once because the preview endpoint is rate limited per IP.
 async fn sign_in(
     invite: &str,
     dir: &Path,
     name: &str,
+    check: bool,
 ) -> Result<(Server, DeviceIdentity, Session)> {
     let link = InviteLink::parse(invite)?;
     let server = Server::connect(
@@ -270,9 +286,11 @@ async fn sign_in(
         dir,
     )
     .await?;
-    invite_name(&server, &link)
-        .await
-        .context("not a usable member invite (expired, used up, revoked, or an owner invite)")?;
+    if check {
+        invite_name(&server, &link).await.context(
+            "not a usable member invite (expired, used up, revoked, or an owner invite)",
+        )?;
+    }
     let (_, device) = DeviceIdentity::create(name)?;
     let session = server
         .sign_in(&device, Some(&link.code))
@@ -334,7 +352,7 @@ fn refresh_at(keys: &KeyClient<'_>) -> Instant {
 /// A scout joins, finds the channel by name and leaves the server again.
 async fn find_channel(invite: &str, args: &Args, stats: &Stats) -> Result<[u8; 32]> {
     let (server, device, session) =
-        sign_in(invite, &args.data_dir.join("scout"), "Loadtest scout").await?;
+        sign_in(invite, &args.data_dir.join("scout"), "Loadtest scout", true).await?;
     let mut keys = KeyClient::connect(&server, &device, &session).await;
     let found = match keys.as_mut() {
         Ok(keys) => lookup(keys, &args.channel_name).await,
@@ -391,6 +409,7 @@ async fn bot(
         invite,
         &dir.join(format!("bot{n}")),
         &format!("Loadtest {n}"),
+        false,
     )
     .await
     {
