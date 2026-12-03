@@ -1,4 +1,4 @@
-//! This person's name and bio (#201): one default name for every server, which a
+//! This person's name, bio (#201) and custom status (#774): one default name for every server, which a
 //! server can override with a name of its own, and one bio. The default, the bio and
 //! which servers have their own name sync to the person's other devices. Each device
 //! also keeps the servers it still has to tell about a change made there, like
@@ -25,6 +25,7 @@ pub const BIO_LINES: usize = 8;
 pub struct Pending {
     pub name: BTreeMap<String, String>,
     pub bio: BTreeMap<String, String>,
+    pub status: BTreeMap<String, CustomStatus>,
 }
 
 /// `text` cut to the bio's line and character caps, as the editor keeps it.
@@ -52,6 +53,49 @@ pub fn received_name(name: Option<String>) -> Option<String> {
 /// The bio as it is saved.
 pub fn clean_bio(text: &str) -> String {
     fit_bio(text.trim()).trim_end().to_owned()
+}
+
+/// A custom status is at most this many characters, emoji included.
+pub const STATUS_CHARS: usize = 80;
+
+/// A custom status (#774): one line and, optionally, when it clears (unix seconds).
+/// Sealed as `Metadata::Status`. An empty text is no status; it syncs as such, so
+/// clearing on one device clears on the others too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomStatus {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+impl CustomStatus {
+    /// `text` as saved: its first line, trimmed and cut to [`STATUS_CHARS`].
+    pub fn new(text: &str, until: Option<i64>) -> Self {
+        let line = text.lines().next().unwrap_or_default().trim();
+        let text = line.chars().take(STATUS_CHARS).collect::<String>();
+        let text = text.trim_end().to_owned();
+        let until = until.filter(|_| !text.is_empty());
+        Self { text, until }
+    }
+
+    /// The status to show at `now` (unix seconds): none once empty or cleared.
+    pub fn live(&self, now: i64) -> Option<&Self> {
+        (!self.text.is_empty() && self.until.is_none_or(|until| until > now)).then_some(self)
+    }
+
+    /// What is sealed and sent; `None` clears it on the server.
+    pub fn sealed_text(&self) -> Option<Vec<u8>> {
+        (!self.text.is_empty()).then(|| serde_json::to_vec(self).unwrap_or_default())
+    }
+
+    /// Someone's status as decrypted: read like typed input, so nobody can send a
+    /// long or multi-line one. Unreadable is no status.
+    pub fn received(clear: &[u8]) -> Option<Self> {
+        let status: Self = serde_json::from_slice(clear).ok()?;
+        let status = Self::new(&status.text, status.until);
+        (!status.text.is_empty()).then_some(status)
+    }
 }
 
 impl Settings {
@@ -91,6 +135,18 @@ impl Settings {
         }
     }
 
+    /// The person set or cleared their custom status here: every server gets it.
+    pub fn set_custom_status<'a>(
+        &mut self,
+        status: CustomStatus,
+        servers: impl Iterator<Item = &'a Url>,
+    ) {
+        for server in servers {
+            (self.profile_pending.status).insert(server.to_string(), status.clone());
+        }
+        self.custom_status = status;
+    }
+
     /// The person saved `name` for `server` only. Their default name there counts as
     /// no name of its own, so it follows later changes.
     pub fn name_on(&mut self, server: &Url, name: &str) {
@@ -124,12 +180,16 @@ impl Settings {
         if !self.bio.is_empty() {
             (self.profile_pending.bio).insert(server.to_string(), self.bio.clone());
         }
+        if !self.custom_status.text.is_empty() {
+            (self.profile_pending.status).insert(server.to_string(), self.custom_status.clone());
+        }
     }
 
     /// A server this person is no longer in has nothing left to be told.
     pub fn left(&mut self, server: &Url) {
         self.profile_pending.name.remove(server.as_str());
         self.profile_pending.bio.remove(server.as_str());
+        self.profile_pending.status.remove(server.as_str());
     }
 
     /// After taking over synced values from another device: what this device still
@@ -143,6 +203,9 @@ impl Settings {
         }
         for bio in pending.bio.values_mut() {
             bio.clone_from(&self.bio);
+        }
+        for status in pending.status.values_mut() {
+            status.clone_from(&self.custom_status);
         }
     }
 
@@ -179,6 +242,26 @@ impl Settings {
             None => None,
         };
         (send_name, send_bio)
+    }
+
+    /// Like [`Self::reported`] for the custom status: what to send `server`, which shows
+    /// `theirs`. `statuses` is false on servers that don't store them.
+    pub fn reported_status(
+        &mut self,
+        server: &Url,
+        theirs: Option<&CustomStatus>,
+        statuses: bool,
+    ) -> Option<CustomStatus> {
+        let key = server.as_str();
+        let theirs = theirs.cloned().unwrap_or_default();
+        match self.profile_pending.status.get(key) {
+            Some(want) if statuses && *want != theirs => Some(want.clone()),
+            Some(_) => {
+                self.profile_pending.status.remove(key);
+                None
+            }
+            None => None,
+        }
     }
 
     /// Once, for people from before default names: the name used on most servers
@@ -324,6 +407,64 @@ mod tests {
         me.set_bio("Hello", std::iter::empty());
         me.joined(&b, "Ann");
         assert_eq!(me.profile_pending.bio[b.as_str()], "Hello");
+    }
+
+    #[test]
+    fn a_custom_status_is_one_short_line_until_its_time() {
+        let status = CustomStatus::new("  Lunch 🍜\nsecond line", Some(100));
+        assert_eq!(status.text, "Lunch 🍜");
+        assert!(status.live(99).is_some() && status.live(100).is_none());
+        assert!(CustomStatus::new("Away", None).live(i64::MAX).is_some());
+        let long = CustomStatus::new(&"é".repeat(STATUS_CHARS + 5), None);
+        assert_eq!(long.text.chars().count(), STATUS_CHARS);
+        // Empty is no status, and has no end time.
+        let empty = CustomStatus::new("  ", Some(5));
+        assert_eq!(empty, CustomStatus::default());
+        assert!(empty.live(0).is_none() && empty.sealed_text().is_none());
+        // What others send is read like typed text.
+        let sent = status.sealed_text().unwrap();
+        assert_eq!(CustomStatus::received(&sent), Some(status));
+        let hostile =
+            serde_json::to_vec(&serde_json::json!({"text": "a\nb".repeat(500), "until": 7}));
+        let hostile = CustomStatus::received(&hostile.unwrap()).unwrap();
+        assert_eq!((hostile.text.as_str(), hostile.until), ("a", Some(7)));
+        assert_eq!(CustomStatus::received(b"not json"), None);
+        assert_eq!(CustomStatus::received(br#"{"text":""}"#), None);
+    }
+
+    #[test]
+    fn custom_statuses_reach_every_server_that_stores_them() {
+        let (a, b, old) = (server(1), server(2), server(3));
+        let mut me = Settings::default();
+        let lunch = CustomStatus::new("Lunch", Some(100));
+        me.set_custom_status(lunch.clone(), [&a, &b, &old].into_iter());
+        assert_eq!(me.reported_status(&a, None, true), Some(lunch.clone()));
+        assert_eq!(me.reported_status(&a, Some(&lunch), true), None);
+        assert_eq!(me.reported_status(&old, None, false), None);
+        // Clearing sends an empty one until the server shows none.
+        me.set_custom_status(CustomStatus::default(), [&a].into_iter());
+        assert_eq!(
+            me.reported_status(&a, Some(&lunch), true),
+            Some(CustomStatus::default())
+        );
+        assert_eq!(me.reported_status(&a, None, true), None);
+        me.left(&b);
+        assert!(me.profile_pending.status.is_empty());
+        // A new server is told a set status.
+        me.set_custom_status(lunch.clone(), std::iter::empty());
+        me.joined(&b, "Ann");
+        assert_eq!(me.profile_pending.status[b.as_str()], lunch);
+        // A clear on another device syncs here too, and is what is still to send.
+        let mut other = me.clone();
+        other.set_custom_status(CustomStatus::default(), std::iter::empty());
+        let synced = crate::device_sync::synced(&other);
+        let mut adopted = crate::device_sync::adopt(&me, &synced);
+        adopted.adopt_pending();
+        assert_eq!(adopted.custom_status, CustomStatus::default());
+        assert_eq!(
+            adopted.profile_pending.status[b.as_str()],
+            CustomStatus::default()
+        );
     }
 
     #[test]

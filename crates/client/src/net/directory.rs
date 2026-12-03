@@ -422,6 +422,7 @@ fn patch_profile(sources: &mut Sources, person: &str, profile: &MemberProfile, o
     row["display_name_ct"] = json!(profile.display_name_ct);
     row["avatar_hash"] = json!(profile.avatar_hash);
     row["bio_ct"] = json!(profile.bio_ct);
+    set_newer_field(row, "status_ct", &profile.status_ct);
     row["hide_offline"] = json!(profile.hide_offline);
     row["avatar_initialized"] = json!(profile.avatar_initialized);
     row["voice_muted"] = json!(profile.voice_muted);
@@ -433,6 +434,14 @@ fn patch_profile(sources: &mut Sources, person: &str, profile: &MemberProfile, o
         sources.me["hide_offline"] = json!(profile.hide_offline);
     }
     true
+}
+
+/// Write a field that older servers don't store only where this server does: a null key
+/// would tell the next rebuild that it does, and the app would publish forever (#776).
+fn set_newer_field(row: &mut Value, key: &str, value: &Option<String>) {
+    if value.is_some() || row.get(key).is_some() {
+        row[key] = json!(value);
+    }
 }
 
 fn member_row<'a>(members: &'a mut Value, person: &str) -> Option<&'a mut Value> {
@@ -876,6 +885,8 @@ fn build(
             presence: serde_json::from_value(row["presence"].clone()).unwrap_or_default(),
             hide_offline: row["hide_offline"].as_bool().unwrap_or_default(),
             bio: received_bio(text(Metadata::Bio, &person, row["bio_ct"].as_str())),
+            status: bytes(Metadata::Status, &person, row["status_ct"].as_str())
+                .and_then(|clear| crate::profile::CustomStatus::received(&clear)),
             voice_muted: row["voice_muted"].as_bool().unwrap_or_default(),
             timeout_until: row["timeout_until"].as_i64(),
         });
@@ -955,6 +966,8 @@ fn build(
         ),
         my_name_hidden,
         bios: (members.as_array().into_iter().flatten()).any(|row| row.get("bio_ct").is_some()),
+        statuses: (members.as_array().into_iter().flatten())
+            .any(|row| row.get("status_ct").is_some()),
         me: *client.identity.certificate.person_id(),
         perms,
         categories,
@@ -1358,7 +1371,7 @@ mod tests {
     fn a_profile_notice_updates_only_that_member() {
         let row = |id: &str, name: &str| {
             json!({"person_id": id, "presence": "online", "display_name_ct": name,
-                "avatar_hash": "h1", "avatar_initialized": true, "bio_ct": null,
+                "avatar_hash": "h1", "avatar_initialized": true, "bio_ct": null, "status_ct": null,
                 "role_ids": ["member"], "hide_offline": false})
         };
         let mut sources = Sources {
@@ -1395,6 +1408,43 @@ mod tests {
         assert!(sources.members[0]["avatar_hash"].is_null());
         // Someone this directory doesn't list yet needs a full load.
         assert!(!patch_profile(&mut sources, "c", &profile, false));
+    }
+
+    #[test]
+    fn a_profile_notice_from_an_older_server_adds_no_newer_fields() {
+        let old = json!({"person_id": "a", "presence": "online", "display_name_ct": "a",
+            "avatar_hash": null, "avatar_initialized": true, "bio_ct": null,
+            "role_ids": ["member"], "hide_offline": false});
+        let mut sources = Sources {
+            catalog: Catalog {
+                channels: Vec::new(),
+                categories: Vec::new(),
+            },
+            members: json!([old]),
+            me: json!({"hide_offline": false, "role_ids": ["member"]}),
+            roles: Value::Null,
+            space: Value::Null,
+            emoji: Value::Null,
+        };
+        let mut profile = MemberProfile {
+            display_name_ct: Some("a".into()),
+            avatar_hash: None,
+            bio_ct: None,
+            status_ct: None,
+            hide_offline: false,
+            avatar_initialized: true,
+            voice_muted: false,
+            timeout_until: None,
+        };
+        assert!(patch_profile(&mut sources, "a", &profile, false));
+        assert!(sources.members[0].get("status_ct").is_none());
+        // A server that sends the field stores it, and clearing it keeps the key.
+        profile.status_ct = Some("ct".into());
+        assert!(patch_profile(&mut sources, "a", &profile, false));
+        assert_eq!(sources.members[0]["status_ct"], "ct");
+        profile.status_ct = None;
+        assert!(patch_profile(&mut sources, "a", &profile, false));
+        assert!(sources.members[0]["status_ct"].is_null());
     }
 
     #[test]
@@ -1528,6 +1578,7 @@ mod tests {
             presence: Default::default(),
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         }

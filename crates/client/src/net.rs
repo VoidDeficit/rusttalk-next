@@ -235,6 +235,8 @@ pub enum Command {
     SetDisplayName(String),
     /// Set this person's bio here; empty clears it.
     SetBio(String),
+    /// Set this person's custom status here; an empty one clears it.
+    SetCustomStatus(crate::profile::CustomStatus),
     /// Set this person's picture (PNG, JPEG or GIF bytes).
     SetAvatar(Vec<u8>),
     /// Online, away or invisible.
@@ -1636,6 +1638,7 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
         | Command::SetIdle(_)
         | Command::SetHideOffline(_)
         | Command::SetBio(_)
+        | Command::SetCustomStatus(_)
         | Command::CheckGone(..)
         | Command::Backfill(_) => {}
         Command::ShareApp(app) => {
@@ -3534,6 +3537,16 @@ async fn on_command(
             }
         }
         Command::SetBio(_) => {}
+        Command::SetCustomStatus(status) if client.has_space_key() => {
+            if let Err(error) = client
+                .set_custom_status(status.sealed_text().as_deref())
+                .await
+            {
+                tracing::warn!(error = %format_args!("{error:#}"), "setting status failed");
+                ctx.send(Update::Failed(t!("net.status_failed").into()));
+            }
+        }
+        Command::SetCustomStatus(_) => {}
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;

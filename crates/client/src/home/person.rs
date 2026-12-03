@@ -456,6 +456,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         }

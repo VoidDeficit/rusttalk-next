@@ -1293,6 +1293,7 @@ mod tests {
             presence: Default::default(),
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         };

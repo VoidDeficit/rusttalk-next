@@ -1186,6 +1186,7 @@ net.owner_leave = Maak eerst iemand anders eigenaar.
 net.messages_failed = Kon berichten niet laden. Probeer het opnieuw.
 net.name_failed = Kon je naam niet wijzigen. Probeer het opnieuw.
 net.bio_failed = Kon 'Over mij' niet opslaan. Probeer het opnieuw.
+net.status_failed = Kon je status niet opslaan. Probeer het opnieuw.
 
 # crates/client/src/emoji/picker.rs
 picker.recent = Vaak gebruikt

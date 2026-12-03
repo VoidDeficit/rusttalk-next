@@ -183,6 +183,8 @@ pub struct Settings {
     /// (see `profile`). Synced, like the overrides.
     pub display_name: String,
     pub bio: String,
+    /// The custom status (#774), the same on every server. Synced.
+    pub custom_status: crate::profile::CustomStatus,
     /// Addresses of the servers where this person picked a name of their own.
     pub name_overrides: Vec<String>,
     /// Server addresses in the order the rail shows them (see `home::rail_order`). Synced.
@@ -280,6 +282,7 @@ impl Default for Settings {
             whats_new_seen: String::new(),
             display_name: String::new(),
             bio: String::new(),
+            custom_status: Default::default(),
             name_overrides: Vec::new(),
             server_order: Vec::new(),
             server_folders: Vec::new(),

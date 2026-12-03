@@ -337,6 +337,8 @@ pub struct Directory {
     pub timeout_reason: Option<String>,
     /// The server stores bios (older servers drop them).
     pub bios: bool,
+    /// The server stores custom statuses (#774).
+    pub statuses: bool,
     /// This person has a name here this device can't read yet (no key for its
     /// epoch), so it must not be taken for having no name.
     pub my_name_hidden: bool,
@@ -732,6 +734,8 @@ pub struct Member {
     pub hide_offline: bool,
     /// Their profile bio as they typed it, `:shortcodes:` included.
     pub bio: Option<String>,
+    /// Their custom status as sent; check [`crate::profile::CustomStatus::live`] before showing it.
+    pub status: Option<crate::profile::CustomStatus>,
     /// A moderator muted them in every voice channel.
     pub voice_muted: bool,
     /// While a moderator has them in a timeout: when it ends, in unix seconds.
@@ -1814,6 +1818,7 @@ mod tests {
             presence,
             hide_offline,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -2181,6 +2186,7 @@ mod tests {
             presence: Presence::Online,
             hide_offline: false,
             bio: None,
+            status: None,
             voice_muted: false,
             timeout_until: None,
         }
