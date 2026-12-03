@@ -325,6 +325,8 @@ async fn leave_server(
 async fn key_step(keys: &mut KeyClient<'_>, step: Result<Option<Step>>) -> Result<()> {
     match step? {
         Some(Step::Sync) => keys.sync_queued().await,
+        // Only sent after `defer_wraps`, which the load test doesn't call.
+        Some(Step::Wrap) => keys.sync().await,
         Some(Step::Update(_)) => Ok(()),
         None => Err(anyhow!("event stream closed")),
     }
