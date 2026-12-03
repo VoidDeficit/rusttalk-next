@@ -1402,6 +1402,7 @@ mod tests {
             status_ct: None,
             local_time_ct: None,
             banner_ct: None,
+            guestbook: None,
             hide_offline: true,
             avatar_initialized: true,
             voice_muted: true,
@@ -1449,6 +1450,7 @@ mod tests {
             avatar_initialized: true,
             voice_muted: false,
             timeout_until: None,
+            guestbook: None,
         };
         assert!(patch_profile(&mut sources, "a", &profile, false));
         assert!(sources.members[0].get("status_ct").is_none());
