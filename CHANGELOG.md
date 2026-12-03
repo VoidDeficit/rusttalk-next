@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- On iPhone and iPad the keyboard shows suggestions, autocorrects and checks spelling, and Japanese, Chinese and Korean keyboards type again.
 - Sending, opening a channel and scrolling back no longer wait behind loading in the background, connecting takes fewer round trips, older messages load before you reach the top, and more pictures download at once.
 - A short connection drop shows the server as reconnecting instead of offline, uploads keep going through it, and their percentage no longer jumps back.
 - Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.

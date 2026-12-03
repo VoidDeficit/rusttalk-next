@@ -4136,9 +4136,12 @@ fn join(ui: &mut Ui, home: &mut Home) {
                 let label = ui.label(t!("home.invite_or_address"));
                 let field = ui
                     .add(
+                        // Private: an invite's code and link key never reach the
+                        // keyboard's suggestions or learning.
                         ui::field(&mut home.invite)
                             .hint_text("rusttalk://…")
-                            .desired_width(400.0),
+                            .desired_width(400.0)
+                            .private(),
                     )
                     .labelled_by(label.id);
                 error_text(ui, error.as_deref());

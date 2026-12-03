@@ -33,6 +33,8 @@ mod idle;
 #[cfg(target_os = "ios")]
 mod ios;
 mod key_storage;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod keyboard;
 mod keystore;
 mod link_cards;
 mod log_file;
