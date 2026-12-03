@@ -1876,6 +1876,11 @@ async fn serve(
     *resumed = true;
     apply_keys(ctx, url, client, state);
     voice::name_audio(ctx, client, state);
+    // `resume` already showed the server online without reading commands, so a Cancel
+    // or Block made meanwhile still has to drop its waiting request before it goes out.
+    while let Ok(command) = commands.try_recv() {
+        queued.push_back(command);
+    }
     drop_cancelled_friends(queued);
     // What was asked while connecting. Never drain commands over a stale route.
     while let Some(command) = queued.pop_front() {
