@@ -9,7 +9,7 @@ on:
       source_sha:
         description: Experimental commit to build
         required: true
-        default: 7ec3a1955e1603daaf4508fd847104fae11edf31
+        default: 9db300f80f87327152f01b13771f255e723a9fd2
       release_tag:
         description: Tag for the experimental release
         required: true
@@ -17,7 +17,7 @@ on:
       release_name:
         description: Release title
         required: true
-        default: RustTalk Experimental (2026-12-02)
+        default: RustTalk Experimental (2026-12-03)
   # workflow_dispatch needs the file on the default branch; this temporary branch
   # triggers the same build with a push instead.
   push:
@@ -42,7 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+          ref: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       - id: version
         run: echo "version=$(python3 deploy/release/release.py version)" >> "$GITHUB_OUTPUT"
 
@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+          ref: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       - run: rustup toolchain install
       # The client links LiveKit's WebRTC (clang 21+) and opens audio devices (ALSA).
       - run: |
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+          ref: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       - run: rustup toolchain install && rustup target add ${{ matrix.arch }}-pc-windows-msvc
       - name: Installer
         shell: pwsh
@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+          ref: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       - run: rustup toolchain install && rustup target add aarch64-linux-android
       - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "build-tools;36.0.0" >/dev/null
       - uses: gradle/actions/setup-gradle@v4
@@ -148,19 +148,27 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ inputs.release_tag || 'experimental-clients' }}
-      NAME: ${{ inputs.release_name || 'RustTalk Experimental (2026-12-02)' }}
-      SOURCE_SHA: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+      NAME: ${{ inputs.release_name || 'RustTalk Experimental (2026-12-03)' }}
+      SOURCE_SHA: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_sha || '7ec3a1955e1603daaf4508fd847104fae11edf31' }}
+          ref: ${{ inputs.source_sha || '9db300f80f87327152f01b13771f255e723a9fd2' }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Check assets
         run: ls -lh dist
+      - name: Rename for the experimental channel
+        run: |
+          for path in dist/rusttalk-"$VERSION"-*; do
+            file=$(basename "$path")
+            mv "$path" "dist/rusttalk-experimental-${file#rusttalk-}"
+          done
+          rm -f dist/latest.json dist/latest.json.sig
+          ls -lh dist
       - name: Sign the update manifest
         env:
           RUSTTALK_RELEASE_KEY: ${{ secrets.RUSTTALK_EXPERIMENTAL_RELEASE_KEY }}
@@ -169,7 +177,30 @@ jobs:
           key=$(mktemp)
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$RUSTTALK_RELEASE_KEY" > "$key"
-          RUSTTALK_RELEASE_KEY="$key" python3 deploy/release/release.py sign dist
+          python3 - "$VERSION" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          prefix = f"rusttalk-experimental-{version}-"
+          platforms = {}
+          for path in sorted(Path("dist").iterdir()):
+              if not path.name.startswith(prefix):
+                  continue
+              platform = path.name[len(prefix):-len(path.suffix)]
+              with path.open("rb") as artifact:
+                  platforms[platform] = {
+                      "file": path.name,
+                      "size": path.stat().st_size,
+                      "sha256": hashlib.file_digest(artifact, "sha256").hexdigest(),
+                  }
+          if not platforms:
+              raise SystemExit("no experimental artifacts to sign")
+          document = {"version": version, "platforms": platforms}
+          Path("dist/latest.json").write_text(json.dumps(document, indent=2) + "\n")
+          PY
+          openssl pkeyutl -sign -rawin -inkey "$key" -in dist/latest.json -out dist/latest.json.sig
+          cat dist/latest.json
       - name: Publish
         run: |
           cat > notes.md <<EOF
@@ -185,13 +216,25 @@ jobs:
             beside the production app. Signed with the experimental key.
 
           These builds include the experimental Connections card and call overlay.
-          They check \`latest.json\` in this release for updates, signed with the
-          experimental key. Use them with the experimental server images from
-          \`experimental-2026-11-29\` or newer.
+          Steam profile links added by their numeric account ID now open the profile,
+          not Steam's error page. They check \`latest.json\` in this release for
+          updates, signed with the experimental key. Use them with the experimental
+          server images from \`experimental-2026-11-29\` or newer.
           EOF
-          gh release create "$TAG" dist/* \
+          gh release upload "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+          gh release edit "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$SOURCE_SHA" \
             --prerelease \
             --title "$NAME" \
             --notes-file notes.md
+          # Drop assets from the previous build, so only this version's files remain.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq '.assets[].name' | while read -r asset; do
+              if [ ! -e "dist/$asset" ]; then
+                gh release delete-asset "$TAG" "$asset" \
+                  --repo "$GITHUB_REPOSITORY" --yes
+              fi
+            done
