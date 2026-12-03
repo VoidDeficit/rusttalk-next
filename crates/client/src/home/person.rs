@@ -38,6 +38,8 @@ pub enum Pick {
     /// Mute for everyone, move or remove from a voice channel.
     Voice(Admin),
     Moderate(Moderate),
+    /// Open their guestbook (#786).
+    Guestbook,
 }
 
 /// One person on one server, with what the place they were clicked in adds.
@@ -253,8 +255,18 @@ impl<'a> Person<'a> {
             ui::caption_label(ui, t!("person.about"));
             super::markdown::bio(ui, dir, bio);
         }
-        ui.add_space(ui::SPACE_M);
+        let guestbook = member.and_then(|m| m.guestbook);
         let mut pick = None;
+        if let Some(state) =
+            guestbook.filter(|_| super::guestbook::shown_on_card(guestbook, self.me()))
+        {
+            ui.add_space(ui::SPACE_S);
+            let label = t!("guestbook.button", count = state.shown);
+            if ui::secondary(ui, &label).clicked() {
+                pick = Some(Pick::Guestbook);
+            }
+        }
+        ui.add_space(ui::SPACE_M);
         ui.horizontal(|ui| {
             if self.me() {
                 if ui::secondary(ui, t!("settings.edit_profile")).clicked() {
@@ -442,6 +454,7 @@ pub fn apply(home: &mut Home, index: usize, person: Id, pick: Pick, now: f64) {
         }
         Pick::Voice(request) => home.servers[index].send(Command::Admin(request)),
         Pick::Moderate(choice) => admin::moderate(home, index, person, choice),
+        Pick::Guestbook => super::guestbook::open(home, index, person),
     }
 }
 
@@ -521,6 +534,7 @@ mod tests {
             status: None,
             local_time: None,
             banner: None,
+            guestbook: None,
             voice_muted: false,
             timeout_until: None,
         }

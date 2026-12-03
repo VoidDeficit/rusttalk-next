@@ -752,6 +752,8 @@ pub struct Member {
     pub local_time: Option<i16>,
     /// Their generated banner; `None` draws the default from their key (#782).
     pub banner: Option<crate::banner::Banner>,
+    /// Their guestbook at a glance; `None` on servers without guestbooks (#786).
+    pub guestbook: Option<rusttalk_core::guestbook::State>,
     /// A moderator muted them in every voice channel.
     pub voice_muted: bool,
     /// While a moderator has them in a timeout: when it ends, in unix seconds.
@@ -1837,6 +1839,7 @@ mod tests {
             status: None,
             local_time: None,
             banner: None,
+            guestbook: None,
             voice_muted: false,
             timeout_until: None,
         };
@@ -2207,6 +2210,7 @@ mod tests {
             status: None,
             local_time: None,
             banner: None,
+            guestbook: None,
             voice_muted: false,
             timeout_until: None,
         }
