@@ -6806,7 +6806,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-api"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -6831,7 +6831,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-bot"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -6852,7 +6852,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-client"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -6940,7 +6940,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-core"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7004,7 +7004,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-index"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -7021,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "rusttalk-pipewire"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "anyhow",
  "ashpd",

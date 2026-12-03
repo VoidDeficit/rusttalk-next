@@ -38,10 +38,18 @@ pub enum State {
     Idle,
     /// The browser is open, waiting for Steam.
     Waiting,
-    /// Steam confirmed this SteamID64.
-    Done(String),
+    /// Steam confirmed this account.
+    Done(Account),
     /// The sign-in did not finish; the reason is for the person.
     Failed(String),
+}
+
+/// A Steam account as Steam confirmed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: String,
+    /// The public profile name, when Steam showed one.
+    pub name: Option<String>,
 }
 
 /// The Steam listener of this device.
@@ -72,7 +80,7 @@ impl Verifier {
                     return;
                 }
                 *state = match result {
-                    Ok(id) => State::Done(id),
+                    Ok(account) => State::Done(account),
                     Err(error) => State::Failed(format!("{error:#}")),
                 };
             });
@@ -105,7 +113,7 @@ impl Verifier {
     }
 }
 
-fn run(stopped: &Receiver<()>) -> Result<String> {
+fn run(stopped: &Receiver<()>) -> Result<Account> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("listen for the Steam sign-in")?;
     let port = listener.local_addr()?.port();
     let nonce = hex::encode(rusttalk_core::keys::random_key()?);
@@ -167,8 +175,10 @@ fn auth_url(return_to: &str, realm: &str) -> String {
     format!("{AUTH_URL}?{query}")
 }
 
-/// Check Steam's answer ourselves, then let Steam confirm that it signed it.
-fn verify(params: BTreeMap<String, String>, return_to: &str) -> Result<String> {
+/// Check Steam's answer ourselves, then let Steam confirm that it signed it. The
+/// profile name is a best effort: a private or unreachable profile still verifies,
+/// and the card falls back to the account ID.
+fn verify(params: BTreeMap<String, String>, return_to: &str) -> Result<Account> {
     let (id, form) = answer(&params, return_to)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -182,7 +192,42 @@ fn verify(params: BTreeMap<String, String>, return_to: &str) -> Result<String> {
     if !reply.lines().any(|line| line.trim() == "is_valid:true") {
         bail!("Steam did not confirm the sign-in");
     }
-    Ok(id)
+    let name = persona_name(&client, &id).ok().flatten();
+    Ok(Account { id, name })
+}
+
+/// The current public profile name for a verified SteamID64, for a background
+/// refresh. `None` when Steam shows none or cannot be reached.
+pub fn fetch_name(id: &str) -> Option<String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .ok()?;
+    persona_name(&client, id).ok().flatten()
+}
+
+/// The Steam profile name for `id`, from the public profile XML. `None` when Steam
+/// does not show one (a private or renamed profile).
+fn persona_name(client: &reqwest::blocking::Client, id: &str) -> Result<Option<String>> {
+    let body = client
+        .get(format!("https://steamcommunity.com/profiles/{id}?xml=1"))
+        .timeout(Duration::from_secs(10))
+        .send()?
+        .error_for_status()?
+        .text()?;
+    Ok(parse_persona_name(&body))
+}
+
+/// The `<steamID>` line of Steam's public profile XML. CDATA is text, so the name
+/// reaches this app exactly as Steam wrote it.
+fn parse_persona_name(body: &str) -> Option<String> {
+    let document = roxmltree::Document::parse(body.trim_start_matches('\u{feff}')).ok()?;
+    (document.descendants())
+        .find(|node| node.has_tag_name("steamID"))
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// The parts of an OpenID answer that do not need Steam: the account, the return
@@ -356,6 +401,17 @@ mod tests {
         params = callback("abc123");
         params.insert("openid.signed".into(), "claimed_id,identity".into());
         assert!(answer(&params, return_to).is_err());
+    }
+
+    #[test]
+    fn the_profile_name_comes_from_steam_xml() {
+        let body = r#"<?xml version="1.0"?><profile><steamID64>76561198936327279</steamID64><steamID><![CDATA[Olive]]></steamID></profile>"#;
+        assert_eq!(parse_persona_name(body), Some("Olive".into()));
+        assert_eq!(
+            parse_persona_name("<profile><steamID><![CDATA[ ]]></steamID></profile>"),
+            None
+        );
+        assert_eq!(parse_persona_name("not xml"), None);
     }
 
     #[test]

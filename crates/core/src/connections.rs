@@ -24,6 +24,8 @@ pub const MAX_BYTES: usize = 64 * 1024;
 pub const MAX_LINKS: usize = 32;
 /// Cards hold at most one link per provider.
 pub const LINKS: usize = 4;
+/// The most characters a Steam profile name keeps on the card.
+pub const STEAM_NAME_CHARS: usize = 40;
 
 /// A place a member can link their profile from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +204,9 @@ pub struct Card {
     /// The Steam accounts this person verified on their device, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steam: Option<SteamProof>,
+    /// The Steam profile names for those accounts, as Steam showed them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub steam_names: BTreeMap<String, String>,
 }
 
 impl Card {
@@ -220,8 +225,9 @@ impl Card {
             }
             if card.links.pop().is_some() {
                 // The proof covers the links as they were signed; a shortened card
-                // cannot keep it.
+                // cannot keep it. Names for a dropped link go with it.
                 card.steam = None;
+                card.steam_names.clear();
                 continue;
             }
             if card.music.take().is_some() {
@@ -258,6 +264,19 @@ impl Card {
             .take(MAX_LINKS)
             .collect();
         self.steam = self.steam.and_then(|proof| proof.cleaned(&self.links));
+        let links = &self.links;
+        self.steam_names = std::mem::take(&mut self.steam_names)
+            .into_iter()
+            .filter_map(|(id, name)| {
+                let linked =
+                    (links.iter()).any(|link| link.provider == "steam" && link.handle == id);
+                if !is_steam_id(&id) || !linked {
+                    return None;
+                }
+                Some((id, clean_steam_name(&name)?))
+            })
+            .take(MAX_LINKS)
+            .collect();
         self
     }
 
@@ -293,6 +312,20 @@ impl Card {
     pub fn steam_verified(&self, person: &PersonId, handle: &str) -> bool {
         (self.steam.as_ref())
             .is_some_and(|proof| proof.ids.iter().any(|id| id == handle) && proof.verifies(person))
+    }
+
+    /// The Steam profile name for `handle`, when the card carries one.
+    pub fn steam_name(&self, handle: &str) -> Option<&str> {
+        self.steam_names.get(handle).map(String::as_str)
+    }
+
+    /// Keep the name Steam showed for a verified account, cleaned like a card field.
+    pub fn set_steam_name(&mut self, id: &str, name: Option<&str>) {
+        let Some(name) = name.and_then(clean_steam_name) else {
+            self.steam_names.remove(id);
+            return;
+        };
+        self.steam_names.insert(id.to_owned(), name);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -459,6 +492,13 @@ pub fn clean_playing(text: &str) -> String {
     cut(&one_line(text), PLAYING_CHARS)
 }
 
+/// `text` as a Steam profile name: one line, at most [`STEAM_NAME_CHARS`], and
+/// nothing at all when it holds a link.
+pub fn clean_steam_name(text: &str) -> Option<String> {
+    let name = cut(&one_line(text), STEAM_NAME_CHARS);
+    (!name.is_empty()).then_some(name)
+}
+
 /// The game in a Steam library path: the folder after `steamapps/common`. Steam names
 /// that folder after the game, so a running process tells which game without a list of
 /// games to look in. Works for Windows and Linux paths alike.
@@ -563,6 +603,12 @@ mod tests {
             ..Card::default()
         };
         card.prove_steam(&identity, &[id.clone()]);
+        card.set_steam_name(&id, Some("  Olive\n"));
+        assert_eq!(card.steam_name(&id), Some("Olive"));
+        // A name with a link is no name at all.
+        card.set_steam_name(&id, Some("See steamcommunity.com/id/olive"));
+        assert_eq!(card.steam_name(&id), None);
+        card.set_steam_name(&id, Some("Olive"));
         assert!(card.steam_verified(identity.certificate.person_id(), &id));
         assert!(!card.steam_verified(identity.certificate.person_id(), "76561198000000000"));
 
@@ -574,6 +620,7 @@ mod tests {
         let bytes = card.plaintext().expect("a card with a proof fits");
         let received = Card::received(&bytes);
         assert!(received.steam_verified(identity.certificate.person_id(), &id));
+        assert_eq!(received.steam_name(&id), Some("Olive"));
         let mut without = received.clone();
         without.links.clear();
         assert!(without.cleaned().steam.is_none());
@@ -623,6 +670,7 @@ mod tests {
                 },
             ],
             steam: None,
+            steam_names: BTreeMap::new(),
         };
         let sent = Card::received(&card.plaintext().unwrap());
         assert_eq!(sent.playing, "Hades II");

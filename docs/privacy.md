@@ -393,9 +393,11 @@ left out is never sent the card, so it cannot tell that one exists. Providers
 turned off with "Display on profile" are simply not in the card.
 Picking "Verify with Steam" opens `steamcommunity.com` in the browser: Steam
 sends the confirmation to a loopback port on this device, and RustTalk checks
-it with Steam. No Steam password or token reaches RustTalk or any server; only
-the Steam account ID is kept, and a proof signed by this device lets others see
-the badge on the card.
+it with Steam. No Steam password or token reaches RustTalk or any server; the
+Steam account ID and the public profile name are kept, and a proof signed by
+this device lets others see the badge on the card. RustTalk reads the name from
+Steam's public profile XML while verifying, and once at each app start to keep
+it current.
 "Show what I'm doing" (Settings → Connections, off by default) lets this device
 notice the game it plays, to put its name on the card. The name comes from a
 running program's path under Steam's `steamapps/common`, or, when no Steam game

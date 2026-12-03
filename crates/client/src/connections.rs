@@ -12,7 +12,7 @@ use eframe::egui::{Ui, Vec2};
 use rusttalk_core::connections::{Card, Music, Provider};
 use serde::{Deserialize, Serialize};
 
-use crate::{audio::Settings, games, home::Home, spotify::State, ui};
+use crate::{audio::Settings, games, home::Home, spotify::State, steam_verify::Account, ui};
 
 /// What a list shows under someone's name for what they are listening to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +49,9 @@ pub struct Connection {
     /// The SteamID64 Steam confirmed on this device, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<String>,
+    /// The Steam profile name Steam showed for that account, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// "Display on profile": off keeps it here without sharing it.
     #[serde(default = "by_default")]
     pub shown: bool,
@@ -76,10 +79,24 @@ pub fn connections_from_any<'de, D: serde::Deserializer<'de>>(
                 provider,
                 handle,
                 verified: None,
+                name: None,
                 shown: true,
             })
             .collect(),
     })
+}
+
+/// A Steam answer waiting for the connection row that asked for it.
+pub(crate) struct SteamAnswer {
+    pub row: usize,
+    pub handle: String,
+    pub account: Result<Account, String>,
+}
+
+/// A background Steam profile-name update.
+pub(crate) struct NameUpdate {
+    pub id: String,
+    pub name: Option<String>,
 }
 
 /// What this device noticed, and the Steam sign-in waiting for it.
@@ -102,6 +119,10 @@ pub struct Connections {
     steam_handle: String,
     /// The last verification error, with the row that asked for it.
     steam_error: Option<(usize, String)>,
+    /// Names fetched in the background for verified accounts.
+    names: std::sync::Arc<std::sync::Mutex<Vec<NameUpdate>>>,
+    /// IDs already asked for this session.
+    names_requested: std::collections::BTreeSet<String>,
 }
 
 impl Connections {
@@ -166,16 +187,20 @@ impl Connections {
 
     /// The row that was waiting and what Steam answered, once. The handle from the
     /// start is included so a changed row can ignore a late answer.
-    pub fn take_steam_result(&mut self) -> Option<(usize, String, Result<String, String>)> {
+    pub fn take_steam_result(&mut self) -> Option<SteamAnswer> {
         let row = self.steam_row?;
-        let result = match self.steam.take_state() {
-            crate::steam_verify::State::Done(id) => Ok(id),
+        let account = match self.steam.take_state() {
+            crate::steam_verify::State::Done(account) => Ok(account),
             crate::steam_verify::State::Failed(reason) => Err(reason),
             _ => return None,
         };
         let handle = std::mem::take(&mut self.steam_handle);
         self.steam_row = None;
-        Some((row, handle, result))
+        Some(SteamAnswer {
+            row,
+            handle,
+            account,
+        })
     }
 
     /// A connection row is gone, so any wait or error for it moves with the list.
@@ -211,8 +236,38 @@ impl Connections {
             .map(|(_, reason)| reason.as_str())
     }
 
-    /// The Steam IDs on `card` that `settings` says this device verified.
-    pub(crate) fn verified_steam(&self, settings: &Settings, card: &Card) -> Vec<String> {
+    /// Ask Steam for the current name of every verified account, once this session.
+    /// The names arrive on `take_name_updates`; a failed fetch keeps the cached one.
+    pub fn request_names(&mut self, settings: &Settings) {
+        for connection in &settings.connections {
+            let Some(id) = connection.verified.as_deref() else {
+                continue;
+            };
+            if !self.names_requested.insert(id.to_owned()) {
+                continue;
+            }
+            let id = id.to_owned();
+            let names = self.names.clone();
+            let _ = std::thread::Builder::new()
+                .name("steam-name".into())
+                .spawn(move || {
+                    let name = crate::steam_verify::fetch_name(&id);
+                    lock_names(&names).push(NameUpdate { id, name });
+                });
+        }
+    }
+
+    /// Names that arrived since the last call.
+    pub fn take_name_updates(&mut self) -> Vec<NameUpdate> {
+        std::mem::take(&mut *lock_names(&self.names))
+    }
+
+    /// The Steam IDs and names on `card` that `settings` says this device verified.
+    pub(crate) fn verified_steam(
+        &self,
+        settings: &Settings,
+        card: &Card,
+    ) -> Vec<(String, Option<String>)> {
         (settings.connections.iter())
             .filter_map(|connection| {
                 let verified = connection.verified.as_deref()?;
@@ -220,7 +275,7 @@ impl Connections {
                 (handle == verified
                     && (card.links.iter())
                         .any(|link| link.provider == "steam" && link.handle == handle))
-                .then_some(handle)
+                .then_some((handle, connection.name.clone()))
             })
             .collect()
     }
@@ -271,6 +326,7 @@ impl Connections {
                 })
                 .collect(),
             steam: None,
+            steam_names: Default::default(),
         }
         .cleaned()
     }
@@ -432,6 +488,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
                     provider: provider.key().to_owned(),
                     handle: String::new(),
                     verified: None,
+                    name: None,
                     shown: true,
                 });
                 commit = true;
@@ -468,6 +525,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             );
             if field.changed() {
                 connection.verified = None;
+                connection.name = None;
                 home.connections.clear_steam_error(index);
                 if home.connections.steam_row() == Some(index) {
                     home.connections.cancel_steam_verify();
@@ -487,10 +545,14 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
                     if Provider::Steam.handle(&connection.handle).as_deref() == Some(id.as_str()) {
                         ui.horizontal(|ui| {
                             ui::badge(ui, t!("connections.verified"), ui::colors(ui).success);
-                            ui.weak(t!("connections.verified_help"));
+                            if let Some(name) = &connection.name {
+                                ui.label(ui::bold(name.as_str()));
+                            }
                         });
+                        ui.weak(t!("connections.verified_help"));
                     } else {
                         connection.verified = None;
+                        connection.name = None;
                     }
                 } else if home.connections.steam_row() == Some(index) {
                     ui.horizontal(|ui| {
@@ -550,6 +612,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             })
             .collect(),
         steam: None,
+        steam_names: Default::default(),
     };
     let kept = card
         .plaintext()
@@ -646,6 +709,12 @@ fn error_text(ui: &mut Ui, problem: &str) {
     ui::error_text(ui, Some(problem));
 }
 
+fn lock_names<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,18 +728,21 @@ mod tests {
                     provider: "steam".into(),
                     handle: "menno".into(),
                     verified: None,
+                    name: None,
                     shown: true,
                 },
                 Connection {
                     provider: "steam".into(),
                     handle: "menno-alt".into(),
                     verified: None,
+                    name: None,
                     shown: true,
                 },
                 Connection {
                     provider: "spotify".into(),
                     handle: "abc123".into(),
                     verified: None,
+                    name: None,
                     shown: false,
                 },
             ],
@@ -735,6 +807,7 @@ mod tests {
                 provider: "steam".into(),
                 handle: "76561198936327279".into(),
                 verified: Some("76561198936327279".into()),
+                name: Some("Olive".into()),
                 shown: true,
             }],
             ..Settings::default()
@@ -742,9 +815,14 @@ mod tests {
         let connections = Connections::default();
         let mut card = connections.card_for(&settings, "https://a.test/", None);
         let verified = connections.verified_steam(&settings, &card);
-        card.prove_steam(&identity, &verified);
+        for (id, name) in &verified {
+            card.set_steam_name(id, name.as_deref());
+        }
+        let ids: Vec<String> = verified.into_iter().map(|(id, _)| id).collect();
+        card.prove_steam(&identity, &ids);
         let back = Card::received(&card.plaintext().expect("a card with a proof fits"));
         assert!(back.steam_verified(identity.certificate.person_id(), "76561198936327279"));
+        assert_eq!(back.steam_name("76561198936327279"), Some("Olive"));
     }
 
     #[test]
@@ -754,16 +832,22 @@ mod tests {
                 provider: "steam".into(),
                 handle: "https://steamcommunity.com/profiles/76561198936327279/".into(),
                 verified: Some("76561198936327279".into()),
+                name: Some("Olive".into()),
                 shown: true,
             }],
             ..Settings::default()
         };
         let connections = Connections::default();
         let card = connections.card_for(&settings, "https://a.test/", None);
+        let verified = connections.verified_steam(&settings, &card);
         assert_eq!(
-            connections.verified_steam(&settings, &card),
+            verified
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
             ["76561198936327279"]
         );
+        assert_eq!(verified[0].1.as_deref(), Some("Olive"));
 
         // A handle changed without a new Steam sign-in no longer carries the proof.
         settings.connections[0].handle = "76561198000000000".into();

@@ -286,10 +286,17 @@ impl<'a> Person<'a> {
                 let verified = provider == Provider::Steam
                     && member
                         .is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
+                let name = (provider == Provider::Steam && verified)
+                    .then(|| member.and_then(|mine| mine.activity.steam_name(handle)))
+                    .flatten();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ui::SPACE_S;
                     connections::icon(ui, provider, 20.0);
-                    let text = format!("{} · {handle} ↗", connections::name(provider));
+                    let text = format!(
+                        "{} · {} ↗",
+                        connections::name(provider),
+                        name.unwrap_or(handle)
+                    );
                     ui.hyperlink_to(ui::caption(text), url);
                     if verified {
                         ui::badge(ui, t!("connections.verified"), ui::colors(ui).success);
