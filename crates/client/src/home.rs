@@ -614,6 +614,7 @@ impl Home {
         self.server_settings = None;
         let server = self.servers.remove(index);
         self.net.forget(&server.address);
+        self.guestbooks.forget(&server.address);
         self.files.forget_full_pictures(&server.address);
         let mut settings = self.voice.audio.settings();
         settings.hide_offline.left(&server.address);
@@ -1674,6 +1675,7 @@ impl Home {
                 let server = &mut self.servers[index];
                 if status == Status::Online {
                     self.next_backfill = now;
+                    self.guestbooks.reconnected(&address);
                     server.order_unavailable = false;
                     // Opens that failed while offline.
                     for (channel, chat) in &server.chats {

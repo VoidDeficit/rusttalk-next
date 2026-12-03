@@ -34,6 +34,12 @@ pub struct Pending {
     pub guestbook_mode: BTreeMap<String, rusttalk_core::guestbook::Mode>,
 }
 
+/// A mode a newer device picked reads as unknown here: kept, but never sent, since this
+/// app can't name it to a server.
+fn sendable(mode: rusttalk_core::guestbook::Mode) -> bool {
+    mode != rusttalk_core::guestbook::Mode::Unknown
+}
+
 /// A guestbook note as saved (#786): one line, trimmed and cut to `NOTE_CHARS`.
 pub fn clean_note(text: &str) -> String {
     let line: String = (text.chars())
@@ -272,6 +278,9 @@ impl Settings {
         servers: impl Iterator<Item = &'a Url>,
     ) {
         self.guestbook_mode = mode;
+        if mode == rusttalk_core::guestbook::Mode::Unknown {
+            return;
+        }
         for server in servers {
             (self.profile_pending.guestbook_mode).insert(server.to_string(), mode);
         }
@@ -319,7 +328,7 @@ impl Settings {
         if let Some(banner) = self.banner.published() {
             (self.profile_pending.banner).insert(server.to_string(), Some(banner));
         }
-        if self.guestbook_mode != rusttalk_core::guestbook::Mode::default() {
+        if sendable(self.guestbook_mode) && self.guestbook_mode != Default::default() {
             (self.profile_pending.guestbook_mode).insert(server.to_string(), self.guestbook_mode);
         }
     }
@@ -356,8 +365,12 @@ impl Settings {
         for value in pending.banner.values_mut() {
             *value = self.banner.published();
         }
-        for value in pending.guestbook_mode.values_mut() {
-            *value = self.guestbook_mode;
+        if sendable(self.guestbook_mode) {
+            for value in pending.guestbook_mode.values_mut() {
+                *value = self.guestbook_mode;
+            }
+        } else {
+            pending.guestbook_mode.clear();
         }
     }
 
@@ -461,7 +474,9 @@ impl Settings {
     ) -> Option<rusttalk_core::guestbook::Mode> {
         let key = server.as_str();
         match self.profile_pending.guestbook_mode.get(key) {
-            Some(want) if theirs.is_some_and(|theirs| theirs != *want) => Some(*want),
+            Some(want) if sendable(*want) && theirs.is_some_and(|theirs| theirs != *want) => {
+                Some(*want)
+            }
             Some(_) => {
                 self.profile_pending.guestbook_mode.remove(key);
                 None
@@ -822,6 +837,30 @@ mod tests {
             adopted.profile_pending.guestbook_mode[b.as_str()],
             Mode::Open
         );
+    }
+
+    #[test]
+    fn a_mode_from_a_newer_device_is_never_sent() {
+        use rusttalk_core::guestbook::Mode;
+        let (a, b) = (server(1), server(2));
+        let mut me = Settings::default();
+        me.set_guestbook_mode(Mode::Off, [&a].into_iter());
+        let mut other = me.clone();
+        other.guestbook_mode = Mode::Unknown;
+        let synced = crate::device_sync::synced(&other);
+        let mut adopted = crate::device_sync::adopt(&me, &synced);
+        adopted.adopt_pending();
+        assert_eq!(adopted.guestbook_mode, Mode::Unknown);
+        assert!(adopted.profile_pending.guestbook_mode.is_empty());
+        adopted.set_guestbook_mode(Mode::Unknown, [&a].into_iter());
+        adopted.joined(&b, "Ann");
+        assert!(adopted.profile_pending.guestbook_mode.is_empty());
+        adopted
+            .profile_pending
+            .guestbook_mode
+            .insert(a.to_string(), Mode::Unknown);
+        assert_eq!(adopted.reported_guestbook_mode(&a, Some(Mode::Off)), None);
+        assert!(adopted.profile_pending.guestbook_mode.is_empty());
     }
 
     #[test]
