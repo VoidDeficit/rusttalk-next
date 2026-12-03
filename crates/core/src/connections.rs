@@ -219,6 +219,9 @@ impl Card {
                 return Some(bytes);
             }
             if card.links.pop().is_some() {
+                // The proof covers the links as they were signed; a shortened card
+                // cannot keep it.
+                card.steam = None;
                 continue;
             }
             if card.music.take().is_some() {

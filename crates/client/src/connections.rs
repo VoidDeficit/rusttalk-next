@@ -501,12 +501,16 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
                         }
                     });
                 } else {
-                    if ui::secondary(ui, t!("connections.verify_steam")).clicked()
-                        && let Err(error) = home
+                    if ui::secondary(ui, t!("connections.verify_steam")).clicked() {
+                        // Save what is typed before Steam returns, so the answer is
+                        // matched against the row the person is looking at.
+                        commit = true;
+                        if let Err(error) = home
                             .connections
                             .start_steam_verify(index, &connection.handle)
-                    {
-                        home.error = Some(format!("{error:#}"));
+                        {
+                            home.error = Some(format!("{error:#}"));
+                        }
                     }
                     if let Some(error) = home.connections.steam_error(index) {
                         error_text(ui, &t!("connections.verify_failed", reason = error));

@@ -283,8 +283,9 @@ impl<'a> Person<'a> {
             ui::caption_label(ui, t!("connections.card_links"));
             for (provider, handle) in links {
                 let url = provider.url(handle);
-                let verified =
-                    member.is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
+                let verified = provider == Provider::Steam
+                    && member
+                        .is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ui::SPACE_S;
                     connections::icon(ui, provider, 20.0);

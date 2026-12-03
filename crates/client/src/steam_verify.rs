@@ -58,8 +58,8 @@ impl Verifier {
     /// Open the browser for Steam, and wait for its answer on this device.
     pub fn start(&mut self) -> Result<()> {
         self.stop = None;
-        *lock(&self.state) = State::Waiting;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock(&self.state) = State::Waiting;
         let state = self.state.clone();
         let generation_now = self.generation.clone();
         let (stop, stopped) = std::sync::mpsc::channel();
@@ -67,10 +67,11 @@ impl Verifier {
             .name("steam-openid".into())
             .spawn(move || {
                 let result = run(&stopped);
+                let mut state = lock(&state);
                 if generation_now.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                *lock(&state) = match result {
+                *state = match result {
                     Ok(id) => State::Done(id),
                     Err(error) => State::Failed(format!("{error:#}")),
                 };
