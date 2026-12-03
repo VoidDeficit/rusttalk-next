@@ -210,9 +210,7 @@ impl<'a> KeyClient<'a> {
         dms: Option<HashMap<[u8; 32], DmPin>>,
         earlier: &Verified,
     ) -> Result<Self> {
-        let events = pinned_tls::events_socket(server.known_server(), &session.token)
-            .await
-            .map_err(anyhow::Error::from_boxed)?;
+        let events = pinned_tls::events_socket(server.known_server(), &session.token).await?;
         Self::start(server, identity, session, dms, events, earlier).await
     }
 
@@ -352,9 +350,7 @@ impl<'a> KeyClient<'a> {
             .error_for_status()?
             .json()
             .await?;
-        let events = pinned_tls::events_socket(self.server.known_server(), &session.token)
-            .await
-            .map_err(anyhow::Error::from_boxed)?;
+        let events = pinned_tls::events_socket(self.server.known_server(), &session.token).await?;
         self.resume(&session, events).await
     }
 
