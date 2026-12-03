@@ -1692,6 +1692,21 @@ impl<'a> KeyClient<'a> {
         Ok(())
     }
 
+    /// Encrypt and replace this member's generated banner settings (#782); `None` goes
+    /// back to the default from their key. The plaintext format belongs to the app.
+    pub async fn set_banner(&self, banner: Option<&[u8]>) -> Result<()> {
+        let me = self.identity.certificate.person_id();
+        let banner_ct = banner
+            .map(|banner| self.encrypt_metadata(Metadata::Banner, me, banner))
+            .transpose()?;
+        self.request(Method::PUT, "/v1/me/profile")
+            .json(&json!({"banner_ct": banner_ct}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     /// Create a category with an encrypted name.
     pub async fn create_category(&self, name: &[u8]) -> Result<[u8; 32]> {
         let id = *keys::random_key()?;

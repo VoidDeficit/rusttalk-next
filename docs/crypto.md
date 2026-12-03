@@ -319,8 +319,8 @@ The object type values are server name (1), description (2), icon (3),
 channel name (4), topic (5), category name (6), role name (7), display
 name (8), avatar (9), server emoji or sticker name (10), server emoji
 or sticker picture (11), role display (12), profile bio (13), emoji pack name (14),
-system message destination (15), timeout reason (16), profile status (17) and local time (18). Server objects use the raw server ID. Channels
-and categories use their raw 32-byte IDs. Members (display name, avatar, bio, status and local time) use the raw person ID.
+system message destination (15), timeout reason (16), profile status (17), local time (18) and banner (19). Server objects use the raw server ID. Channels
+and categories use their raw 32-byte IDs. Members (display name, avatar, bio, status, local time and banner) use the raw person ID.
 Server emoji, stickers and emoji packs use their raw 32-byte IDs.
 Role names use the role ID's UTF-8 bytes. New metadata uses the newest
 space epoch held by the client, and the API accepts writes only when
