@@ -350,6 +350,8 @@ enum Dialog {
     DeleteItem(usize, reorder::Item, String),
     Invite(Invite),
     Member(usize, Id),
+    /// The wide profile view: banner, picture, links and actions.
+    Profile(usize, Id),
     Delete(usize, Id, Id),
     /// Remove a file from a channel's shared files: server, channel and the file.
     Unshare(usize, Id, Box<rusttalk_core::client::SharedFile>),
@@ -8083,7 +8085,9 @@ fn dialog_title(home: &Home, dialog: &Dialog) -> String {
                 server = home.servers[invite.server].name()
             )
         }
-        Dialog::Member(index, person) => home.servers[*index].member_name(person),
+        Dialog::Member(index, person) | Dialog::Profile(index, person) => {
+            home.servers[*index].member_name(person)
+        }
         Dialog::Delete(..) | Dialog::DeleteDm(..) => t!("home.delete_message_title").into(),
         Dialog::Unshare(..) => t!("files.remove_title").into(),
         Dialog::TakeDown(..) => t!("takedown.dialog_title").into(),
@@ -8093,7 +8097,37 @@ fn dialog_title(home: &Home, dialog: &Dialog) -> String {
     }
 }
 
+/// The wide profile view, with a generated banner and the linked accounts.
+fn profile_dialog(ctx: &egui::Context, home: &mut Home, index: usize, person: Id) {
+    let Some(server) = home.servers.get(index) else {
+        home.dialog = None;
+        return;
+    };
+    let mut picked = None;
+    let ((), dismissed) = {
+        let target = person::Person {
+            moderate: false,
+            ..person::Person::with(&home.friends, &home.voice, server, person)
+        };
+        ui::dialog_wide(ctx, "profile", t!("person.profile"), 760.0, |ui| {
+            picked = target.large_card(ui);
+        })
+    };
+    if let Some(pick) = picked {
+        let now = ctx.input(|input| input.time);
+        home.dialog = None;
+        person::apply(home, index, person, pick, now);
+    } else if dismissed {
+        home.dialog = None;
+    }
+}
+
 fn dialogs(ctx: &egui::Context, home: &mut Home) {
+    if let Some(Dialog::Profile(index, person)) = &home.dialog {
+        let (index, person) = (*index, *person);
+        profile_dialog(ctx, home, index, person);
+        return;
+    }
     let Some(dialog) = &home.dialog else {
         return;
     };
@@ -8461,6 +8495,9 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
                 }
             }
         }
+        Dialog::Profile(..) => {
+            unreachable!("the wide profile is handled before the generic dialogs")
+        }
         Dialog::Member(index, person) => {
             let server = &home.servers[*index];
             let other = *person != server.dir.me;
@@ -8476,7 +8513,6 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
             ui.add_space(6.0);
             ui.label(t!("home.detail_id", fingerprint = fingerprint(person)));
             if let Some(member) = server.dir.members.iter().find(|m| m.person == *person) {
-                person::connections_section(ui, member);
                 ui::section(ui, t!("home.devices"));
                 for device in &member.devices {
                     ui.label(format!("{}  {}", device.name, device.fingerprint));

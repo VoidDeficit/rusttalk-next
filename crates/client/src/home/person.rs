@@ -25,6 +25,8 @@ const OWNER_RANK: i64 = 1000;
 pub enum Pick {
     Message,
     Poke,
+    /// The wide profile view with the banner, picture and connections.
+    Profile,
     /// Ask them into the voice channel you are in.
     AskToJoin,
     Details,
@@ -95,6 +97,9 @@ impl<'a> Person<'a> {
         let known = self.member().is_some();
         if other && known {
             pick = pick.or(self.talk_items(m));
+        }
+        if known && m.item("👤", t!("person.profile")).clicked() {
+            pick = pick.or(Some(Pick::Profile));
         }
         if known && m.item("ℹ", t!("common.details")).clicked() {
             pick = pick.or(Some(Pick::Details));
@@ -203,7 +208,7 @@ impl<'a> Person<'a> {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(t!("person.profile"));
         if header.clicked() {
-            pick = Some(Pick::Details);
+            pick = Some(Pick::Profile);
         }
         let roles: Vec<_> = (dir.roles.iter())
             .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))
@@ -228,52 +233,7 @@ impl<'a> Person<'a> {
             let text = t!("timeout.card", time = admin::timeout::clock(until));
             ui.label(ui::caption(format!("⏳ {text}")));
         }
-        // What they are listening to, then what they are playing, while they are around
-        // (a card stays behind after someone leaves).
-        if let Some(music) = member
-            .filter(|_| presence != Presence::Offline)
-            .and_then(|mine| mine.activity.music.as_ref())
-        {
-            ui.add_space(ui::SPACE_S);
-            ui::caption_label(ui, t!("connections.listening"));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-                if let Some(texture) = music.art.as_deref().and_then(|art| album_art(ui, art)) {
-                    ui.add(egui::Image::new((
-                        texture.id(),
-                        eframe::egui::Vec2::splat(52.0),
-                    )));
-                } else {
-                    connections::icon(ui, Provider::Spotify, 36.0);
-                }
-                ui.vertical(|ui| {
-                    ui.add(Label::new(ui::bold(&music.title)).truncate());
-                    if !music.artist.is_empty() {
-                        ui.add(Label::new(ui::caption(&music.artist)).truncate());
-                    }
-                    if music.duration_ms > 0 {
-                        let done = music.progress_ms(crate::notify::unix_now() * 1000);
-                        let fraction = done as f32 / music.duration_ms as f32;
-                        let text = format!("{} / {}", clock_ms(done), clock_ms(music.duration_ms));
-                        ui.add(
-                            eframe::egui::ProgressBar::new(fraction)
-                                .desired_width(180.0)
-                                .text(ui::caption(text)),
-                        );
-                    }
-                });
-            });
-        }
-        if let Some(playing) = member
-            .filter(|_| presence != Presence::Offline)
-            .map(|m| m.activity.playing.as_str())
-            .filter(|line| !line.is_empty())
-        {
-            ui.add_space(ui::SPACE_S);
-            ui::caption_label(ui, t!("connections.activity_section"));
-            let text = t!("connections.card_playing", game = playing);
-            ui.label(text);
-        }
+        activity_section(ui, member, presence);
         if let Some(bio) = member
             .and_then(|m| m.bio.as_deref())
             .filter(|b| !b.is_empty())
@@ -323,6 +283,152 @@ impl<'a> Person<'a> {
         }
         pick
     }
+
+    /// The wide profile view: a banner, a big picture, the profile itself and the
+    /// linked accounts. The small card stays to music and the game.
+    pub fn large_card(&self, ui: &mut Ui) -> Option<Pick> {
+        let dir = &self.server.dir;
+        let member = self.member();
+        let name = self.server.member_name(&self.person);
+        let presence = member.map_or(Presence::Offline, |m| m.presence);
+        let mut pick = None;
+
+        profile_banner(ui, member, &self.person, &name);
+        ui.add_space(ui::SPACE_S);
+        let roles = member.map_or(&[][..], |m| &m.roles);
+        let mut title = ui::bold(&name).size(ui::TEXT_TITLE);
+        if let Some(color) = dir.name_color(roles) {
+            title = title.color(color);
+        }
+        ui.add(Label::new(title).truncate());
+        ui.label(ui::caption(status_text(presence)));
+
+        let role_list: Vec<_> = (dir.roles.iter())
+            .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))
+            .collect();
+        if !role_list.is_empty() {
+            ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("admin.roles"));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = eframe::egui::vec2(ui::SPACE_S, ui::SPACE_XS);
+                let c = ui::colors(ui);
+                for role in role_list {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = ui::SPACE_XS;
+                        ui::dot(ui, role.color.unwrap_or(c.muted));
+                        ui.label(ui::caption(&role.name).color(c.text));
+                    });
+                }
+            });
+        }
+        if let Some(until) = member.and_then(|m| m.timeout(unix_now())) {
+            ui.add_space(ui::SPACE_S);
+            let text = t!("timeout.card", time = admin::timeout::clock(until));
+            ui.label(ui::caption(format!("⏳ {text}")));
+        }
+
+        activity_section(ui, member, presence);
+        if let Some(bio) = member
+            .and_then(|m| m.bio.as_deref())
+            .filter(|b| !b.is_empty())
+        {
+            ui.add_space(ui::SPACE_S);
+            ui::caption_label(ui, t!("person.about"));
+            super::markdown::bio(ui, dir, bio);
+        }
+        if let Some(member) = member {
+            connections_section(ui, member);
+        }
+
+        ui.add_space(ui::SPACE_M);
+        ui.horizontal(|ui| {
+            if self.me() {
+                if ui::secondary(ui, t!("settings.edit_profile")).clicked() {
+                    pick = Some(Pick::EditProfile);
+                }
+            } else if member.is_some() {
+                if ui::primary(ui, t!("home.message")).clicked() {
+                    pick = Some(Pick::Message);
+                }
+                if self.relation != Relation::Blocked
+                    && ui::secondary(ui, t!("pokes.poke")).clicked()
+                {
+                    pick = Some(Pick::Poke);
+                }
+            }
+        });
+        if !self.me() && member.is_some() && self.relation != Relation::Blocked && self.can_ask {
+            ui.add_space(ui::SPACE_S);
+            if ui::secondary(ui, t!("voice_request.ask")).clicked() {
+                pick = Some(Pick::AskToJoin);
+            }
+        }
+        if !self.me() && member.is_some() {
+            ui.add_space(ui::SPACE_S);
+            let blocked = self.relation == Relation::Blocked;
+            let (label, act) = if blocked {
+                (t!("friends.unblock"), Act::Unblock)
+            } else {
+                (t!("friends.block"), Act::Block)
+            };
+            if ui::secondary(ui, label).clicked() {
+                pick = Some(Pick::Befriend(act));
+            }
+        }
+        pick
+    }
+}
+
+/// A generated banner behind the large profile's picture. The colour is stable per
+/// person, so the same profile looks the same on every device.
+fn profile_banner(ui: &mut Ui, member: Option<&Member>, person: &Id, name: &str) {
+    let width = ui.available_width();
+    let banner_height = 96.0;
+    let avatar = 84.0;
+    let (rect, _) = ui.allocate_exact_size(
+        eframe::egui::vec2(width, banner_height + avatar * 0.5),
+        Sense::hover(),
+    );
+    let banner =
+        eframe::egui::Rect::from_min_size(rect.min, eframe::egui::vec2(width, banner_height));
+    let color = banner_color(person);
+    ui.painter().rect_filled(banner, ui::RADIUS_WINDOW, color);
+    let light = eframe::egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+    ui.painter().circle_filled(
+        banner.right_top() + eframe::egui::vec2(-70.0, 18.0),
+        86.0,
+        light,
+    );
+    ui.painter().circle_filled(
+        banner.left_bottom() + eframe::egui::vec2(width * 0.35, -8.0),
+        64.0,
+        light,
+    );
+    let avatar_rect = eframe::egui::Rect::from_min_size(
+        rect.min + eframe::egui::vec2(24.0, banner_height - avatar * 0.45),
+        eframe::egui::Vec2::splat(avatar),
+    );
+    ui.painter().circle_filled(
+        avatar_rect.center(),
+        avatar * 0.5 + 4.0,
+        ui::colors(ui).main,
+    );
+    let mut avatar_ui = ui.new_child(eframe::egui::UiBuilder::new().max_rect(avatar_rect));
+    member_face(&mut avatar_ui, member, person, name, avatar, true);
+}
+
+fn banner_color(person: &Id) -> eframe::egui::Color32 {
+    const COLORS: [eframe::egui::Color32; 8] = [
+        eframe::egui::Color32::from_rgb(88, 101, 242),
+        eframe::egui::Color32::from_rgb(114, 64, 199),
+        eframe::egui::Color32::from_rgb(32, 128, 141),
+        eframe::egui::Color32::from_rgb(155, 89, 182),
+        eframe::egui::Color32::from_rgb(41, 128, 185),
+        eframe::egui::Color32::from_rgb(192, 57, 43),
+        eframe::egui::Color32::from_rgb(39, 174, 96),
+        eframe::egui::Color32::from_rgb(211, 84, 0),
+    ];
+    COLORS[person[1] as usize % COLORS.len()]
 }
 
 /// What a list shows under someone's name, like Discord: what they are listening to,
@@ -456,6 +562,56 @@ pub(crate) fn popup_id(response: &Response, person: &Person) -> eframe::egui::Id
         .with((person.server.known.server_id, person.person))
 }
 
+/// Music and the game, in the small card and the large profile view alike.
+fn activity_section(ui: &mut Ui, member: Option<&Member>, presence: Presence) {
+    // What they are listening to, then what they are playing, while they are around
+    // (a card stays behind after someone leaves).
+    if let Some(music) = member
+        .filter(|_| presence != Presence::Offline)
+        .and_then(|mine| mine.activity.music.as_ref())
+    {
+        ui.add_space(ui::SPACE_S);
+        ui::caption_label(ui, t!("connections.listening"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+            if let Some(texture) = music.art.as_deref().and_then(|art| album_art(ui, art)) {
+                ui.add(egui::Image::new((
+                    texture.id(),
+                    eframe::egui::Vec2::splat(52.0),
+                )));
+            } else {
+                connections::icon(ui, Provider::Spotify, 36.0);
+            }
+            ui.vertical(|ui| {
+                ui.add(Label::new(ui::bold(&music.title)).truncate());
+                if !music.artist.is_empty() {
+                    ui.add(Label::new(ui::caption(&music.artist)).truncate());
+                }
+                if music.duration_ms > 0 {
+                    let done = music.progress_ms(crate::notify::unix_now() * 1000);
+                    let fraction = done as f32 / music.duration_ms as f32;
+                    let text = format!("{} / {}", clock_ms(done), clock_ms(music.duration_ms));
+                    ui.add(
+                        eframe::egui::ProgressBar::new(fraction)
+                            .desired_width(180.0)
+                            .text(ui::caption(text)),
+                    );
+                }
+            });
+        });
+    }
+    if let Some(playing) = member
+        .filter(|_| presence != Presence::Offline)
+        .map(|m| m.activity.playing.as_str())
+        .filter(|line| !line.is_empty())
+    {
+        ui.add_space(ui::SPACE_S);
+        ui::caption_label(ui, t!("connections.activity_section"));
+        let text = t!("connections.card_playing", game = playing);
+        ui.label(text);
+    }
+}
+
 /// The profiles a person linked, as the large profile view shows them. The small
 /// card leaves these out and keeps to music and the game.
 pub(super) fn connections_section(ui: &mut Ui, member: &Member) {
@@ -495,6 +651,7 @@ pub fn apply(home: &mut Home, index: usize, person: Id, pick: Pick, now: f64) {
     match pick {
         Pick::Message => home.open_dm(person, now),
         Pick::Poke => home.dialog = Some(Dialog::Poke(person, String::new())),
+        Pick::Profile => home.dialog = Some(Dialog::Profile(index, person)),
         Pick::AskToJoin => home.ask_to_join(index, person, now),
         Pick::Details => home.dialog = Some(Dialog::Member(index, person)),
         Pick::EditProfile => home.settings = Some(Tab::Profile),
@@ -1142,7 +1299,7 @@ mod tests {
         let (mut fixture, _sent, _other) = kick_harness(false);
         let mut home = fixture.state_mut().take().unwrap();
         link_ann(&mut home);
-        home.dialog = Some(Dialog::Member(0, ANN));
+        home.dialog = Some(Dialog::Profile(0, ANN));
         let mut h = Harness::builder()
             .with_size(Vec2::new(720.0, 720.0))
             .with_context_setup(ui::install)

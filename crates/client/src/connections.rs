@@ -533,28 +533,34 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
     ui::page_section(ui, t!("connections.links"));
     ui.weak(t!("connections.links_help"));
 
-    // A row of provider marks to add one, as Discord puts it above the accounts.
+    // A compact list of services to add. A long row of marks runs off the page
+    // once there are more than a handful of providers.
     ui.add_space(ui::SPACE_S);
     ui::caption_label(ui, t!("connections.add"));
-    ui.horizontal_wrapped(|ui| {
-        for provider in Provider::ALL {
-            if icon(ui, provider, ui::TOUCH_TARGET)
-                .interact(egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(name(provider))
-                .clicked()
-            {
-                settings.connections.push(Connection {
-                    provider: provider.key().to_owned(),
-                    handle: String::new(),
-                    verified: None,
-                    name: None,
-                    shown: true,
+    egui::Grid::new("connection-provider-list")
+        .num_columns(2)
+        .spacing([ui::SPACE_S, ui::SPACE_XS])
+        .show(ui, |ui| {
+            for (index, provider) in Provider::ALL.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = ui::SPACE_S;
+                    icon(ui, *provider, 24.0);
+                    if ui.button(name(*provider)).clicked() {
+                        settings.connections.push(Connection {
+                            provider: provider.key().to_owned(),
+                            handle: String::new(),
+                            verified: None,
+                            name: None,
+                            shown: true,
+                        });
+                        commit = true;
+                    }
                 });
-                commit = true;
+                if index % 2 == 1 {
+                    ui.end_row();
+                }
             }
-        }
-    });
+        });
 
     if settings.connections.is_empty() {
         ui.add_space(ui::SPACE_S);

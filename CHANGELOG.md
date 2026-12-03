@@ -16,7 +16,8 @@ Unreleased under the new version and date.
 - Steam accounts in Games & Apps can be verified with Steam; verified profiles show a badge on the card and the Steam profile name instead of the numeric account ID.
 - Games & Apps now links GitHub, GitLab, Codeberg, Twitch, Telegram, Bluesky, Mastodon, SoundCloud, X, Threads, Instagram, Facebook, LinkedIn, Pinterest, TikTok, Last.fm, Letterboxd, AniList, Snapchat and Roblox too.
 - A linked profile shows the name the service publishes, when it has a public one.
-- The small profile card stays with music and the game; the linked profiles are in the large profile view.
+- The small profile card keeps to music and the game; the large profile view has a generated banner, a big picture and the linked profiles.
+- Adding an account lists the services in two columns instead of one long row of marks.
 - Windows and Linux: turn on the call overlay in Voice & audio to see who is talking on top of your games.
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 
