@@ -2,7 +2,7 @@
 //! playing and links to the profiles they choose to share. It travels sealed with the
 //! space key like a bio, so a server stores ciphertext and never learns either.
 //!
-//! A card is deliberately small and strict: only the four known providers, only the
+//! A card is deliberately small and strict: only the known providers, only the
 //! handle part of a link, and never a link in the playing line. Anyone can send a card
 //! to everyone on a server, so what arrives is cleaned again here before it is shown.
 
@@ -22,10 +22,8 @@ pub const PLAYING_CHARS: usize = 80;
 pub const MAX_BYTES: usize = 64 * 1024;
 /// Cards keep at most this many links; the size cap usually bites first.
 pub const MAX_LINKS: usize = 32;
-/// Cards hold at most one link per provider.
-pub const LINKS: usize = 4;
-/// The most characters a Steam profile name keeps on the card.
-pub const STEAM_NAME_CHARS: usize = 40;
+/// The most characters a provider profile name keeps on the card.
+pub const NAME_CHARS: usize = 40;
 
 /// A place a member can link their profile from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,14 +32,54 @@ pub enum Provider {
     YouTube,
     Reddit,
     Spotify,
+    GitHub,
+    GitLab,
+    Codeberg,
+    Twitch,
+    Telegram,
+    Bluesky,
+    Mastodon,
+    SoundCloud,
+    X,
+    Threads,
+    Instagram,
+    Facebook,
+    LinkedIn,
+    Pinterest,
+    TikTok,
+    LastFm,
+    Letterboxd,
+    AniList,
+    Snapchat,
+    Roblox,
 }
 
 impl Provider {
-    pub const ALL: [Provider; LINKS] = [
-        Provider::Steam,
-        Provider::YouTube,
-        Provider::Reddit,
-        Provider::Spotify,
+    pub const ALL: [Provider; 24] = [
+        Self::Steam,
+        Self::YouTube,
+        Self::Reddit,
+        Self::Spotify,
+        Self::GitHub,
+        Self::GitLab,
+        Self::Codeberg,
+        Self::Twitch,
+        Self::Telegram,
+        Self::Bluesky,
+        Self::Mastodon,
+        Self::SoundCloud,
+        Self::X,
+        Self::Threads,
+        Self::Instagram,
+        Self::Facebook,
+        Self::LinkedIn,
+        Self::Pinterest,
+        Self::TikTok,
+        Self::LastFm,
+        Self::Letterboxd,
+        Self::AniList,
+        Self::Snapchat,
+        Self::Roblox,
     ];
 
     /// How the provider is named in a card, and shown in the app.
@@ -51,6 +89,26 @@ impl Provider {
             Self::YouTube => "youtube",
             Self::Reddit => "reddit",
             Self::Spotify => "spotify",
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+            Self::Codeberg => "codeberg",
+            Self::Twitch => "twitch",
+            Self::Telegram => "telegram",
+            Self::Bluesky => "bluesky",
+            Self::Mastodon => "mastodon",
+            Self::SoundCloud => "soundcloud",
+            Self::X => "x",
+            Self::Threads => "threads",
+            Self::Instagram => "instagram",
+            Self::Facebook => "facebook",
+            Self::LinkedIn => "linkedin",
+            Self::Pinterest => "pinterest",
+            Self::TikTok => "tiktok",
+            Self::LastFm => "lastfm",
+            Self::Letterboxd => "letterboxd",
+            Self::AniList => "anilist",
+            Self::Snapchat => "snapchat",
+            Self::Roblox => "roblox",
         }
     }
 
@@ -69,16 +127,62 @@ impl Provider {
             Self::YouTube => format!("https://www.youtube.com/@{handle}"),
             Self::Reddit => format!("https://www.reddit.com/user/{handle}"),
             Self::Spotify => format!("https://open.spotify.com/user/{handle}"),
+            Self::GitHub => format!("https://github.com/{handle}"),
+            Self::GitLab => format!("https://gitlab.com/{handle}"),
+            Self::Codeberg => format!("https://codeberg.org/{handle}"),
+            Self::Twitch => format!("https://www.twitch.tv/{handle}"),
+            Self::Telegram => format!("https://t.me/{handle}"),
+            Self::Bluesky => format!("https://bsky.app/profile/{handle}"),
+            Self::Mastodon => {
+                let (user, host) = handle
+                    .rsplit_once('@')
+                    .unwrap_or((handle, "mastodon.social"));
+                format!("https://{host}/@{user}")
+            }
+            Self::SoundCloud => format!("https://soundcloud.com/{handle}"),
+            Self::X => format!("https://x.com/{handle}"),
+            Self::Threads => format!("https://www.threads.net/@{handle}"),
+            Self::Instagram => format!("https://www.instagram.com/{handle}/"),
+            Self::Facebook => format!("https://www.facebook.com/{handle}"),
+            Self::LinkedIn => format!("https://www.linkedin.com/in/{handle}/"),
+            Self::Pinterest => format!("https://www.pinterest.com/{handle}/"),
+            Self::TikTok => format!("https://www.tiktok.com/@{handle}"),
+            Self::LastFm => format!("https://www.last.fm/user/{handle}"),
+            Self::Letterboxd => format!("https://letterboxd.com/{handle}/"),
+            Self::AniList => format!("https://anilist.co/user/{handle}/"),
+            Self::Snapchat => format!("https://www.snapchat.com/add/{handle}"),
+            Self::Roblox => format!("https://www.roblox.com/users/profile?username={handle}"),
         }
     }
 
-    /// The provider's own address, without `www.`.
+    /// The provider's own address, without `www.`. Mastodon's address is the
+    /// instance in the handle, so it has none.
     fn host(self) -> &'static str {
         match self {
             Self::Steam => "steamcommunity.com",
             Self::YouTube => "youtube.com",
             Self::Reddit => "reddit.com",
             Self::Spotify => "open.spotify.com",
+            Self::GitHub => "github.com",
+            Self::GitLab => "gitlab.com",
+            Self::Codeberg => "codeberg.org",
+            Self::Twitch => "twitch.tv",
+            Self::Telegram => "t.me",
+            Self::Bluesky => "bsky.app",
+            Self::Mastodon => "",
+            Self::SoundCloud => "soundcloud.com",
+            Self::X => "x.com",
+            Self::Threads => "threads.net",
+            Self::Instagram => "instagram.com",
+            Self::Facebook => "facebook.com",
+            Self::LinkedIn => "linkedin.com",
+            Self::Pinterest => "pinterest.com",
+            Self::TikTok => "tiktok.com",
+            Self::LastFm => "last.fm",
+            Self::Letterboxd => "letterboxd.com",
+            Self::AniList => "anilist.co",
+            Self::Snapchat => "snapchat.com",
+            Self::Roblox => "roblox.com",
         }
     }
 
@@ -89,12 +193,35 @@ impl Provider {
             Self::YouTube => (3, 30),
             Self::Reddit => (3, 20),
             Self::Spotify => (5, 40),
+            Self::GitHub => (1, 39),
+            Self::GitLab => (1, 64),
+            Self::Codeberg => (1, 39),
+            Self::Twitch => (1, 25),
+            Self::Telegram => (5, 32),
+            Self::Bluesky => (3, 100),
+            Self::Mastodon => (3, 100),
+            Self::SoundCloud => (1, 64),
+            Self::X => (1, 15),
+            Self::Threads => (1, 30),
+            Self::Instagram => (1, 30),
+            Self::Facebook => (1, 64),
+            Self::LinkedIn => (1, 100),
+            Self::Pinterest => (1, 64),
+            Self::TikTok => (1, 24),
+            Self::LastFm => (1, 64),
+            Self::Letterboxd => (1, 64),
+            Self::AniList => (1, 64),
+            Self::Snapchat => (1, 30),
+            Self::Roblox => (1, 30),
         }
     }
 
     /// The handle someone means by `typed`: a bare handle, or a link to a profile on
     /// this provider's own address. `None` when it is neither.
     pub fn handle(self, typed: &str) -> Option<String> {
+        if self == Self::Mastodon {
+            return mastodon_handle(typed);
+        }
         let typed = typed.trim();
         let handle = if typed.contains('/') {
             let link = if typed.contains("://") {
@@ -107,7 +234,12 @@ impl Provider {
                 return None;
             }
             let host = url.host_str()?.to_ascii_lowercase();
-            if host.strip_prefix("www.").unwrap_or(&host) != self.host() {
+            let host = host.strip_prefix("www.").unwrap_or(&host);
+            let expected = self.host();
+            if host != expected
+                && !(self == Self::X && host == "twitter.com")
+                && !(self == Self::Threads && host == "threads.com")
+            {
                 return None;
             }
             let parts: Vec<&str> = url.path().split('/').filter(|p| !p.is_empty()).collect();
@@ -120,6 +252,32 @@ impl Provider {
                     (*handle).to_owned()
                 }
                 (Self::Spotify, ["user", handle, ..]) => (*handle).to_owned(),
+                (
+                    Self::GitHub
+                    | Self::GitLab
+                    | Self::Codeberg
+                    | Self::Twitch
+                    | Self::Telegram
+                    | Self::SoundCloud
+                    | Self::X
+                    | Self::Instagram
+                    | Self::Facebook
+                    | Self::Pinterest
+                    | Self::Letterboxd,
+                    [handle],
+                ) => (*handle).to_owned(),
+                (Self::Bluesky, ["profile", handle]) => (*handle).to_owned(),
+                (Self::Threads | Self::TikTok, [handle]) if handle.starts_with('@') => {
+                    (*handle).to_owned()
+                }
+                (Self::LinkedIn, ["in", handle, ..]) => (*handle).to_owned(),
+                (Self::LastFm, ["user", handle]) => (*handle).to_owned(),
+                (Self::AniList, ["user", handle, ..]) => (*handle).to_owned(),
+                (Self::Snapchat, ["add", handle]) => (*handle).to_owned(),
+                (Self::Roblox, ["users", "profile"]) => (url.query_pairs())
+                    .find(|(key, _)| key == "username")?
+                    .1
+                    .into_owned(),
                 _ => return None,
             }
         } else {
@@ -141,6 +299,54 @@ impl Provider {
     }
 }
 
+fn mastodon_handle(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.contains('/') {
+        let link = if typed.contains("://") {
+            typed.to_owned()
+        } else {
+            format!("https://{typed}")
+        };
+        let url = url::Url::parse(&link).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = url.host_str()?.to_owned();
+        let parts: Vec<&str> = url.path().split('/').filter(|p| !p.is_empty()).collect();
+        let user = match parts.as_slice() {
+            [user] => user.strip_prefix('@')?,
+            ["users", user] => user,
+            _ => return None,
+        };
+        return clean_mastodon(user, &host);
+    }
+    let rest = typed.strip_prefix('@').unwrap_or(typed);
+    let (user, host) = rest.split_once('@')?;
+    clean_mastodon(user, host)
+}
+
+fn clean_mastodon(user: &str, host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if user.is_empty()
+        || user.len() > 64
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        || host.len() > 253
+        || !host.contains('.')
+        || host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return None;
+    }
+    Some(format!("{user}@{host}"))
+}
+
 /// A Steam account ID (SteamID64): 17 digits starting with `7656119`. Steam serves
 /// those only at `/profiles/<id>`; `/id/<id>` is an error page.
 pub fn is_steam_id(handle: &str) -> bool {
@@ -153,10 +359,13 @@ pub fn is_steam_id(handle: &str) -> bool {
 /// number of them, several on the same site.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
-    /// The provider's key: `steam`, `youtube`, `reddit` or `spotify`.
+    /// The provider's key, as [`Provider::key`] writes it.
     pub provider: String,
     /// The handle part of their profile there.
     pub handle: String,
+    /// The name the provider shows, when this device could read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// A Steam account this person verified with Steam OpenID, as their own device
@@ -254,9 +463,11 @@ impl Card {
             .filter_map(|link| {
                 let provider = Provider::from_key(&link.provider)?;
                 let handle = provider.handle(&link.handle)?;
+                let name = link.name.and_then(|name| clean_name(&name));
                 let link = Link {
                     provider: provider.key().to_owned(),
                     handle,
+                    name,
                 };
                 seen.insert((link.provider.clone(), link.handle.clone()))
                     .then_some(link)
@@ -264,19 +475,19 @@ impl Card {
             .take(MAX_LINKS)
             .collect();
         self.steam = self.steam.and_then(|proof| proof.cleaned(&self.links));
-        let links = &self.links;
-        self.steam_names = std::mem::take(&mut self.steam_names)
-            .into_iter()
-            .filter_map(|(id, name)| {
-                let linked =
-                    (links.iter()).any(|link| link.provider == "steam" && link.handle == id);
-                if !is_steam_id(&id) || !linked {
-                    return None;
+        // Cards from the first Steam-name build kept names in a separate map; fold
+        // them onto their links so old and new cards show the same names.
+        if !self.steam_names.is_empty() {
+            for link in &mut self.links {
+                if link.provider == "steam" && link.name.is_none() {
+                    link.name = self
+                        .steam_names
+                        .get(&link.handle)
+                        .and_then(|name| clean_name(name));
                 }
-                Some((id, clean_steam_name(&name)?))
-            })
-            .take(MAX_LINKS)
-            .collect();
+            }
+            self.steam_names.clear();
+        }
         self
     }
 
@@ -314,18 +525,13 @@ impl Card {
             .is_some_and(|proof| proof.ids.iter().any(|id| id == handle) && proof.verifies(person))
     }
 
-    /// The Steam profile name for `handle`, when the card carries one.
-    pub fn steam_name(&self, handle: &str) -> Option<&str> {
-        self.steam_names.get(handle).map(String::as_str)
-    }
-
-    /// Keep the name Steam showed for a verified account, cleaned like a card field.
-    pub fn set_steam_name(&mut self, id: &str, name: Option<&str>) {
-        let Some(name) = name.and_then(clean_steam_name) else {
-            self.steam_names.remove(id);
-            return;
-        };
-        self.steam_names.insert(id.to_owned(), name);
+    /// The name the provider shows for `handle`, when the card carries one.
+    pub fn link_name(&self, provider: Provider, handle: &str) -> Option<&str> {
+        (self.links.iter())
+            .find(|link| {
+                Provider::from_key(&link.provider) == Some(provider) && link.handle == handle
+            })
+            .and_then(|link| link.name.as_deref())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -419,7 +625,11 @@ fn links_from_any<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Link
     Ok(match Any::deserialize(input)? {
         Any::List(list) => list,
         Any::Map(map) => (map.into_iter())
-            .map(|(provider, handle)| Link { provider, handle })
+            .map(|(provider, handle)| Link {
+                provider,
+                handle,
+                name: None,
+            })
             .collect(),
     })
 }
@@ -492,10 +702,10 @@ pub fn clean_playing(text: &str) -> String {
     cut(&one_line(text), PLAYING_CHARS)
 }
 
-/// `text` as a Steam profile name: one line, at most [`STEAM_NAME_CHARS`], and
+/// `text` as a provider profile name: one line, at most [`NAME_CHARS`], and
 /// nothing at all when it holds a link.
-pub fn clean_steam_name(text: &str) -> Option<String> {
-    let name = cut(&one_line(text), STEAM_NAME_CHARS);
+pub fn clean_name(text: &str) -> Option<String> {
+    let name = cut(&one_line(text), NAME_CHARS);
     (!name.is_empty()).then_some(name)
 }
 
@@ -543,6 +753,79 @@ mod tests {
                 "some_one",
             ),
             (Provider::Spotify, "open.spotify.com/user/abc123", "abc123"),
+            (
+                Provider::GitHub,
+                "https://github.com/rust-lang",
+                "rust-lang",
+            ),
+            (Provider::GitLab, "gitlab.com/gitlab", "gitlab"),
+            (
+                Provider::Codeberg,
+                "https://codeberg.org/forgejo",
+                "forgejo",
+            ),
+            (Provider::Twitch, "https://www.twitch.tv/shroud", "shroud"),
+            (Provider::Telegram, "https://t.me/durov", "durov"),
+            (
+                Provider::Bluesky,
+                "https://bsky.app/profile/bsky.app",
+                "bsky.app",
+            ),
+            (
+                Provider::Mastodon,
+                "https://mastodon.social/@Gargron",
+                "Gargron@mastodon.social",
+            ),
+            (
+                Provider::Mastodon,
+                "@Gargron@mastodon.social",
+                "Gargron@mastodon.social",
+            ),
+            (
+                Provider::SoundCloud,
+                "https://soundcloud.com/spotify",
+                "spotify",
+            ),
+            (Provider::X, "https://twitter.com/jack", "jack"),
+            (
+                Provider::Threads,
+                "https://www.threads.net/@instagram",
+                "instagram",
+            ),
+            (
+                Provider::Instagram,
+                "https://www.instagram.com/instagram/",
+                "instagram",
+            ),
+            (Provider::Facebook, "https://www.facebook.com/zuck", "zuck"),
+            (
+                Provider::LinkedIn,
+                "https://www.linkedin.com/in/williamhgates/",
+                "williamhgates",
+            ),
+            (
+                Provider::Pinterest,
+                "https://www.pinterest.com/pinterest/",
+                "pinterest",
+            ),
+            (Provider::TikTok, "https://www.tiktok.com/@tiktok", "tiktok"),
+            (Provider::LastFm, "https://www.last.fm/user/RJ", "RJ"),
+            (Provider::Letterboxd, "https://letterboxd.com/dave/", "dave"),
+            (
+                Provider::AniList,
+                "https://anilist.co/user/AniList/",
+                "AniList",
+            ),
+            (
+                Provider::Snapchat,
+                "https://www.snapchat.com/add/snapchat",
+                "snapchat",
+            ),
+            (
+                Provider::Roblox,
+                "https://www.roblox.com/users/profile?username=Roblox",
+                "Roblox",
+            ),
         ];
         for (provider, typed, handle) in cases {
             assert_eq!(
@@ -561,6 +844,27 @@ mod tests {
             Provider::YouTube.url("RustTalkCrew"),
             "https://www.youtube.com/@RustTalkCrew"
         );
+        assert_eq!(
+            Provider::Mastodon.url("Gargron@mastodon.social"),
+            "https://mastodon.social/@Gargron"
+        );
+        assert_eq!(
+            Provider::GitHub.url("rust-lang"),
+            "https://github.com/rust-lang"
+        );
+    }
+
+    #[test]
+    fn steam_names_from_an_older_card_move_onto_the_link() {
+        let old = br#"{"playing":"","links":[{"provider":"steam","handle":"76561198000000000"}],"steam_names":{"76561198000000000":"Olive"}}"#;
+        let card = Card::received(old);
+        assert_eq!(
+            card.link_name(Provider::Steam, "76561198000000000"),
+            Some("Olive")
+        );
+        let sent = String::from_utf8(card.plaintext().expect("a card fits")).unwrap();
+        assert!(sent.contains("\"name\":\"Olive\""));
+        assert!(!sent.contains("steam_names"));
     }
 
     #[test]
@@ -599,16 +903,15 @@ mod tests {
             links: vec![Link {
                 provider: "steam".into(),
                 handle: id.clone(),
+                name: None,
             }],
             ..Card::default()
         };
         card.prove_steam(&identity, &[id.clone()]);
-        card.set_steam_name(&id, Some("  Olive\n"));
-        assert_eq!(card.steam_name(&id), Some("Olive"));
+        card.links[0].name = Some("Olive".into());
+        assert_eq!(card.link_name(Provider::Steam, &id), Some("Olive"));
         // A name with a link is no name at all.
-        card.set_steam_name(&id, Some("See steamcommunity.com/id/olive"));
-        assert_eq!(card.steam_name(&id), None);
-        card.set_steam_name(&id, Some("Olive"));
+        assert_eq!(clean_name("See steamcommunity.com/id/olive"), None);
         assert!(card.steam_verified(identity.certificate.person_id(), &id));
         assert!(!card.steam_verified(identity.certificate.person_id(), "76561198000000000"));
 
@@ -620,7 +923,7 @@ mod tests {
         let bytes = card.plaintext().expect("a card with a proof fits");
         let received = Card::received(&bytes);
         assert!(received.steam_verified(identity.certificate.person_id(), &id));
-        assert_eq!(received.steam_name(&id), Some("Olive"));
+        assert_eq!(received.link_name(Provider::Steam, &id), Some("Olive"));
         let mut without = received.clone();
         without.links.clear();
         assert!(without.cleaned().steam.is_none());
@@ -648,6 +951,9 @@ mod tests {
             (Provider::Reddit, "a b"),
             (Provider::YouTube, "https://youtube.com/@x"),
             (Provider::Reddit, "javascript:alert(1)"),
+            (Provider::Mastodon, "@user@127.0.0.1"),
+            (Provider::Mastodon, "@user@localhost"),
+            (Provider::Mastodon, "user"),
         ];
         for (provider, typed) in cases {
             assert_eq!(provider.handle(typed), None, "{typed}");
@@ -663,10 +969,12 @@ mod tests {
                 Link {
                     provider: "steam".into(),
                     handle: "menno".into(),
+                    name: None,
                 },
                 Link {
                     provider: "youtube".into(),
                     handle: "https://youtube.com/@crew".into(),
+                    name: None,
                 },
             ],
             steam: None,
@@ -689,7 +997,8 @@ mod tests {
             Card::received(old).links,
             [Link {
                 provider: "steam".into(),
-                handle: "menno".into()
+                handle: "menno".into(),
+                name: None
             }]
         );
 
@@ -730,23 +1039,29 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_card_still_fits_under_the_metadata_cap() {
+    fn the_longest_card_still_fits_under_the_activity_cap() {
         let mut card = Card {
             playing: "😀".repeat(PLAYING_CHARS),
             ..Card::default()
         };
         for provider in Provider::ALL {
+            let handle = if provider == Provider::Mastodon {
+                format!("{}@example.social", "a".repeat(20))
+            } else {
+                "a".repeat(provider.lengths().1)
+            };
             card.links.push(Link {
                 provider: provider.key().into(),
-                handle: "a".repeat(provider.lengths().1),
+                handle,
+                name: None,
             });
         }
         let bytes = card.plaintext().expect("a full card fits");
         assert!(bytes.len() <= MAX_BYTES);
-        assert!(bytes.len() < crate::keys::SMALL_METADATA);
+        assert!(bytes.len() < crate::keys::IMAGE_CIPHERTEXT);
         let back = Card::received(&bytes);
         assert_eq!(back.playing.chars().count(), PLAYING_CHARS);
-        assert_eq!(back.links.len(), LINKS);
+        assert_eq!(back.links.len(), Provider::ALL.len());
     }
 
     #[test]
@@ -756,6 +1071,7 @@ mod tests {
                 .map(|n| Link {
                     provider: "steam".into(),
                     handle: format!("user{n}"),
+                    name: None,
                 })
                 .collect(),
             ..Card::default()

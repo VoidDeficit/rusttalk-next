@@ -286,9 +286,11 @@ impl<'a> Person<'a> {
                 let verified = provider == Provider::Steam
                     && member
                         .is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
-                let name = (provider == Provider::Steam && verified)
-                    .then(|| member.and_then(|mine| mine.activity.steam_name(handle)))
-                    .flatten();
+                let name = if provider != Provider::Steam || verified {
+                    member.and_then(|mine| mine.activity.link_name(provider, handle))
+                } else {
+                    None
+                };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ui::SPACE_S;
                     connections::icon(ui, provider, 20.0);
@@ -1090,6 +1092,7 @@ mod tests {
         ann.activity.links.push(rusttalk_core::connections::Link {
             provider: "steam".into(),
             handle: "menno".into(),
+            name: None,
         });
         assert_eq!(activity_text(&ann, Artist).as_deref(), Some("Fortnite"));
         // Spotify next to a game is one more activity.
@@ -1122,6 +1125,7 @@ mod tests {
             ann.activity.links.push(rusttalk_core::connections::Link {
                 provider: "steam".into(),
                 handle: "menno".into(),
+                name: None,
             });
         }
         harness.run_steps(4);

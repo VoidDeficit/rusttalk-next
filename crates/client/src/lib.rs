@@ -18,6 +18,7 @@ mod audio;
 mod back;
 mod call;
 mod camera;
+mod connection_names;
 mod connections;
 mod crop;
 mod denoise;

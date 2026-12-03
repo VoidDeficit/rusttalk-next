@@ -93,9 +93,10 @@ pub(crate) struct SteamAnswer {
     pub account: Result<Account, String>,
 }
 
-/// A background Steam profile-name update.
+/// A background provider profile-name update.
 pub(crate) struct NameUpdate {
-    pub id: String,
+    pub provider: String,
+    pub handle: String,
     pub name: Option<String>,
 }
 
@@ -119,10 +120,10 @@ pub struct Connections {
     steam_handle: String,
     /// The last verification error, with the row that asked for it.
     steam_error: Option<(usize, String)>,
-    /// Names fetched in the background for verified accounts.
+    /// Names fetched in the background for connected accounts.
     names: std::sync::Arc<std::sync::Mutex<Vec<NameUpdate>>>,
-    /// IDs already asked for this session.
-    names_requested: std::collections::BTreeSet<String>,
+    /// Provider and handle pairs already asked for this session.
+    names_requested: std::collections::BTreeSet<(String, String)>,
 }
 
 impl Connections {
@@ -236,23 +237,37 @@ impl Connections {
             .map(|(_, reason)| reason.as_str())
     }
 
-    /// Ask Steam for the current name of every verified account, once this session.
-    /// The names arrive on `take_name_updates`; a failed fetch keeps the cached one.
+    /// Ask each service for the current name of its connected account, once this
+    /// session. The names arrive on `take_name_updates`; a failed fetch keeps the
+    /// cached one. Steam names are only read for verified accounts.
     pub fn request_names(&mut self, settings: &Settings) {
         for connection in &settings.connections {
-            let Some(id) = connection.verified.as_deref() else {
+            let Some(provider) = Provider::from_key(&connection.provider) else {
                 continue;
             };
-            if !self.names_requested.insert(id.to_owned()) {
+            if provider == Provider::Steam && connection.verified.is_none() {
                 continue;
             }
-            let id = id.to_owned();
+            if !crate::connection_names::supported(provider) {
+                continue;
+            }
+            let Some(handle) = provider.handle(&connection.handle) else {
+                continue;
+            };
+            let key = (provider.key().to_owned(), handle.clone());
+            if !self.names_requested.insert(key) {
+                continue;
+            }
             let names = self.names.clone();
             let _ = std::thread::Builder::new()
-                .name("steam-name".into())
+                .name("connection-name".into())
                 .spawn(move || {
-                    let name = crate::steam_verify::fetch_name(&id);
-                    lock_names(&names).push(NameUpdate { id, name });
+                    let name = crate::connection_names::fetch(provider, &handle);
+                    lock_names(&names).push(NameUpdate {
+                        provider: provider.key().to_owned(),
+                        handle,
+                        name,
+                    });
                 });
         }
     }
@@ -262,12 +277,8 @@ impl Connections {
         std::mem::take(&mut *lock_names(&self.names))
     }
 
-    /// The Steam IDs and names on `card` that `settings` says this device verified.
-    pub(crate) fn verified_steam(
-        &self,
-        settings: &Settings,
-        card: &Card,
-    ) -> Vec<(String, Option<String>)> {
+    /// The Steam IDs on `card` that `settings` says this device verified.
+    pub(crate) fn verified_steam(&self, settings: &Settings, card: &Card) -> Vec<String> {
         (settings.connections.iter())
             .filter_map(|connection| {
                 let verified = connection.verified.as_deref()?;
@@ -275,7 +286,7 @@ impl Connections {
                 (handle == verified
                     && (card.links.iter())
                         .any(|link| link.provider == "steam" && link.handle == handle))
-                .then_some((handle, connection.name.clone()))
+                .then_some(handle)
             })
             .collect()
     }
@@ -323,6 +334,7 @@ impl Connections {
                 .map(|connection| rusttalk_core::connections::Link {
                     provider: connection.provider.clone(),
                     handle: connection.handle.clone(),
+                    name: connection.name.clone(),
                 })
                 .collect(),
             steam: None,
@@ -339,11 +351,31 @@ pub(crate) fn name(provider: Provider) -> &'static str {
         Provider::YouTube => "YouTube",
         Provider::Reddit => "Reddit",
         Provider::Spotify => "Spotify",
+        Provider::GitHub => "GitHub",
+        Provider::GitLab => "GitLab",
+        Provider::Codeberg => "Codeberg",
+        Provider::Twitch => "Twitch",
+        Provider::Telegram => "Telegram",
+        Provider::Bluesky => "Bluesky",
+        Provider::Mastodon => "Mastodon",
+        Provider::SoundCloud => "SoundCloud",
+        Provider::X => "X",
+        Provider::Threads => "Threads",
+        Provider::Instagram => "Instagram",
+        Provider::Facebook => "Facebook",
+        Provider::LinkedIn => "LinkedIn",
+        Provider::Pinterest => "Pinterest",
+        Provider::TikTok => "TikTok",
+        Provider::LastFm => "Last.fm",
+        Provider::Letterboxd => "Letterboxd",
+        Provider::AniList => "AniList",
+        Provider::Snapchat => "Snapchat",
+        Provider::Roblox => "Roblox",
     }
 }
 
-/// A provider's mark, as a small picture: a white tile with the service's own logo,
-/// bundled from Simple Icons (CC0). Decoded once and kept for the session.
+/// A provider's mark, as a small picture of the service's own logo. Decoded once
+/// and kept for the session.
 pub(crate) fn icon(ui: &mut Ui, provider: Provider, size: f32) -> egui::Response {
     let id = egui::Id::unique(("connection icon", provider.key()));
     let texture = match ui.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
@@ -354,9 +386,29 @@ pub(crate) fn icon(ui: &mut Ui, provider: Provider, size: f32) -> egui::Response
                 Provider::YouTube => include_bytes!("../assets/connections/youtube.png"),
                 Provider::Reddit => include_bytes!("../assets/connections/reddit.png"),
                 Provider::Spotify => include_bytes!("../assets/connections/spotify.png"),
+                Provider::GitHub => include_bytes!("../assets/connections/github.png"),
+                Provider::GitLab => include_bytes!("../assets/connections/gitlab.png"),
+                Provider::Codeberg => include_bytes!("../assets/connections/codeberg.png"),
+                Provider::Twitch => include_bytes!("../assets/connections/twitch.png"),
+                Provider::Telegram => include_bytes!("../assets/connections/telegram.png"),
+                Provider::Bluesky => include_bytes!("../assets/connections/bluesky.png"),
+                Provider::Mastodon => include_bytes!("../assets/connections/mastodon.png"),
+                Provider::SoundCloud => include_bytes!("../assets/connections/soundcloud.png"),
+                Provider::X => include_bytes!("../assets/connections/x.png"),
+                Provider::Threads => include_bytes!("../assets/connections/threads.png"),
+                Provider::Instagram => include_bytes!("../assets/connections/instagram.png"),
+                Provider::Facebook => include_bytes!("../assets/connections/facebook.png"),
+                Provider::LinkedIn => include_bytes!("../assets/connections/linkedin.png"),
+                Provider::Pinterest => include_bytes!("../assets/connections/pinterest.png"),
+                Provider::TikTok => include_bytes!("../assets/connections/tiktok.png"),
+                Provider::LastFm => include_bytes!("../assets/connections/lastfm.png"),
+                Provider::Letterboxd => include_bytes!("../assets/connections/letterboxd.png"),
+                Provider::AniList => include_bytes!("../assets/connections/anilist.png"),
+                Provider::Snapchat => include_bytes!("../assets/connections/snapchat.png"),
+                Provider::Roblox => include_bytes!("../assets/connections/roblox.png"),
             };
-            let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-                .expect("a bundled connection icon is a PNG")
+            let image = image::load_from_memory(bytes)
+                .expect("a bundled connection icon is an image")
                 .to_rgba8();
             let size = [image.width() as usize, image.height() as usize];
             let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
@@ -482,6 +534,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             if icon(ui, provider, ui::TOUCH_TARGET)
                 .interact(egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(name(provider))
                 .clicked()
             {
                 settings.connections.push(Connection {
@@ -537,6 +590,14 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             if provider.handle(&connection.handle).is_none() && !connection.handle.trim().is_empty()
             {
                 error_text(ui, t!("connections.handle_error"));
+            }
+            if provider == Provider::Mastodon && connection.handle.trim().is_empty() {
+                ui.weak(t!("connections.mastodon_hint"));
+            }
+            if provider != Provider::Steam
+                && let Some(name) = &connection.name
+            {
+                ui.label(ui::bold(name.as_str()));
             }
             if provider == Provider::Steam {
                 ui.add_space(ui::SPACE_XS);
@@ -609,6 +670,7 @@ pub fn apps_page(ui: &mut Ui, home: &mut Home) {
             .map(|connection| rusttalk_core::connections::Link {
                 provider: connection.provider.clone(),
                 handle: connection.handle.clone(),
+                name: connection.name.clone(),
             })
             .collect(),
         steam: None,
@@ -800,6 +862,25 @@ mod tests {
     }
 
     #[test]
+    fn a_connected_profile_carries_its_name() {
+        let settings = Settings {
+            connections: vec![Connection {
+                provider: "github".into(),
+                handle: "rust-lang".into(),
+                verified: None,
+                name: Some("Rust Language".into()),
+                shown: true,
+            }],
+            ..Settings::default()
+        };
+        let card = Connections::default().card_for(&settings, "https://a.test/", None);
+        assert_eq!(
+            card.link_name(Provider::GitHub, "rust-lang"),
+            Some("Rust Language")
+        );
+    }
+
+    #[test]
     fn a_verified_steam_card_carries_a_checkable_proof() {
         let (_, identity) = rusttalk_core::identity::DeviceIdentity::create("Desktop").unwrap();
         let settings = Settings {
@@ -815,14 +896,13 @@ mod tests {
         let connections = Connections::default();
         let mut card = connections.card_for(&settings, "https://a.test/", None);
         let verified = connections.verified_steam(&settings, &card);
-        for (id, name) in &verified {
-            card.set_steam_name(id, name.as_deref());
-        }
-        let ids: Vec<String> = verified.into_iter().map(|(id, _)| id).collect();
-        card.prove_steam(&identity, &ids);
+        card.prove_steam(&identity, &verified);
         let back = Card::received(&card.plaintext().expect("a card with a proof fits"));
         assert!(back.steam_verified(identity.certificate.person_id(), "76561198936327279"));
-        assert_eq!(back.steam_name("76561198936327279"), Some("Olive"));
+        assert_eq!(
+            back.link_name(Provider::Steam, "76561198936327279"),
+            Some("Olive")
+        );
     }
 
     #[test]
@@ -839,15 +919,10 @@ mod tests {
         };
         let connections = Connections::default();
         let card = connections.card_for(&settings, "https://a.test/", None);
-        let verified = connections.verified_steam(&settings, &card);
         assert_eq!(
-            verified
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
+            connections.verified_steam(&settings, &card),
             ["76561198936327279"]
         );
-        assert_eq!(verified[0].1.as_deref(), Some("Olive"));
 
         // A handle changed without a new Steam sign-in no longer carries the proof.
         settings.connections[0].handle = "76561198000000000".into();

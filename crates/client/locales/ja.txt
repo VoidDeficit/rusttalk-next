@@ -2270,6 +2270,7 @@ connections.links = 連携
 connections.links_help = ほかのプラットフォームのアカウントです。そのサイトでの名前か、プロフィールへのリンクを入力します。ここでは何も取得しません。
 connections.handle_hint = 名前またはプロフィールのリンク
 connections.handle_error = このサイトのあなたのプロフィールへのリンクではありません。
+connections.mastodon_hint = Mastodon は @名前@インスタンス の形式で入力
 connections.verify_steam = Steam で認証
 connections.verifying = Steam を待っています…
 connections.verified = 認証済み

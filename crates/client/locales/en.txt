@@ -2274,6 +2274,7 @@ connections.links = Connections
 connections.links_help = Accounts from other platforms. Add your name there, or a link to your profile; nothing is fetched here.
 connections.handle_hint = Your name or profile link
 connections.handle_error = That isn't a link to your profile on this site.
+connections.mastodon_hint = For Mastodon, use @name@instance
 connections.verify_steam = Verify with Steam
 connections.verifying = Waiting for Steam…
 connections.verified = Verified

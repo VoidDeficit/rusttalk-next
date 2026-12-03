@@ -11,9 +11,11 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
-- New Settings → Games & Apps (experimental): say what you're playing on the servers you pick, add any number of Steam, YouTube, Reddit and Spotify accounts to your card, see what someone plays under their name in the member and friend lists, and, with your own Spotify app, show what you're listening to with its cover.
+- New Settings → Games & Apps (experimental): say what you're playing on the servers you pick, add any number of accounts from Steam, GitHub, YouTube and many more to your card, see what someone plays under their name in the member and friend lists, and, with your own Spotify app, show what you're listening to with its cover.
 - A Steam profile added by its numeric ID opens the profile instead of Steam's error page; a custom Steam name still opens under /id/.
 - Steam accounts in Games & Apps can be verified with Steam; verified profiles show a badge on the card and the Steam profile name instead of the numeric account ID.
+- Games & Apps now links GitHub, GitLab, Codeberg, Twitch, Telegram, Bluesky, Mastodon, SoundCloud, X, Threads, Instagram, Facebook, LinkedIn, Pinterest, TikTok, Last.fm, Letterboxd, AniList, Snapchat and Roblox too.
+- A linked profile shows the name the service publishes, when it has a public one.
 - Windows and Linux: turn on the call overlay in Voice & audio to see who is talking on top of your games.
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
 

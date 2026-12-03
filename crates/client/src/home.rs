@@ -619,9 +619,9 @@ impl Home {
                         if let Some(connection) = settings.connections.get_mut(answer.row) {
                             connection.handle = account.id.clone();
                             connection.verified = Some(account.id);
-                            connection.name = account.name.and_then(|name| {
-                                rusttalk_core::connections::clean_steam_name(&name)
-                            });
+                            connection.name = account
+                                .name
+                                .and_then(|name| rusttalk_core::connections::clean_name(&name));
                         }
                         self.voice.audio.set_settings(settings.clone());
                         self.publish_settings();
@@ -642,15 +642,20 @@ impl Home {
         for update in self.connections.take_name_updates() {
             let Some(name) = update
                 .name
-                .and_then(|name| rusttalk_core::connections::clean_steam_name(&name))
+                .and_then(|name| rusttalk_core::connections::clean_name(&name))
             else {
                 continue;
             };
-            let Some(connection) = settings
-                .connections
-                .iter_mut()
-                .find(|connection| connection.verified.as_deref() == Some(update.id.as_str()))
-            else {
+            let Some(connection) = settings.connections.iter_mut().find(|connection| {
+                let Some(provider) =
+                    rusttalk_core::connections::Provider::from_key(&connection.provider)
+                else {
+                    return false;
+                };
+                provider.key() == update.provider
+                    && provider.handle(&connection.handle).as_deref()
+                        == Some(update.handle.as_str())
+            }) else {
                 continue;
             };
             if connection.name.as_deref() != Some(name.as_str()) {
@@ -687,11 +692,7 @@ impl Home {
                 let mut card =
                     (self.connections).card_for(&settings, server.address.as_str(), music.clone());
                 let verified = self.connections.verified_steam(&settings, &card);
-                for (id, name) in &verified {
-                    card.set_steam_name(id, name.as_deref());
-                }
-                let ids: Vec<String> = verified.into_iter().map(|(id, _)| id).collect();
-                card.prove_steam(&self.identity, &ids);
+                card.prove_steam(&self.identity, &verified);
                 // A server the person keeps the card off gets one clearing, then silence:
                 // nothing about their card goes there at all.
                 let stored =
@@ -1063,11 +1064,7 @@ impl Home {
             self.spotify.music(),
         );
         let verified = self.connections.verified_steam(&settings, &card);
-        for (id, name) in &verified {
-            card.set_steam_name(id, name.as_deref());
-        }
-        let ids: Vec<String> = verified.into_iter().map(|(id, _)| id).collect();
-        card.prove_steam(&self.identity, &ids);
+        card.prove_steam(&self.identity, &verified);
         let server = &self.servers[index];
         if let Some(mine) = server
             .member(&server.dir.me)

@@ -397,7 +397,9 @@ it with Steam. No Steam password or token reaches RustTalk or any server; the
 Steam account ID and the public profile name are kept, and a proof signed by
 this device lets others see the badge on the card. RustTalk reads the name from
 Steam's public profile XML while verifying, and once at each app start to keep
-it current.
+it current. For a connected account on another service, RustTalk may read the
+public profile name from that service once at each app start, using its public
+page or API; the handle is kept without it if the service does not answer.
 "Show what I'm doing" (Settings → Connections, off by default) lets this device
 notice the game it plays, to put its name on the card. The name comes from a
 running program's path under Steam's `steamapps/common`, or, when no Steam game

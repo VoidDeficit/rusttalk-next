@@ -2270,6 +2270,7 @@ connections.links = Verbindingen
 connections.links_help = Accounts van andere platforms. Vul je naam daar in, of een link naar je profiel; hier wordt niets opgehaald.
 connections.handle_hint = Je naam of profiellink
 connections.handle_error = Dat is geen link naar je profiel op deze site.
+connections.mastodon_hint = Voor Mastodon: @naam@instantie
 connections.verify_steam = Verifiëren met Steam
 connections.verifying = Wachten op Steam …
 connections.verified = Geverifieerd

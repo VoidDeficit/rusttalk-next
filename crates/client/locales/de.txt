@@ -2270,6 +2270,7 @@ connections.links = Verbindungen
 connections.links_help = Konten von anderen Plattformen. Trage deinen Namen dort ein oder einen Link zu deinem Profil; hier wird nichts abgerufen.
 connections.handle_hint = Dein Name oder Profil-Link
 connections.handle_error = Das ist kein Link zu deinem Profil auf dieser Seite.
+connections.mastodon_hint = Bei Mastodon: @name@instanz
 connections.verify_steam = Mit Steam verifizieren
 connections.verifying = Warte auf Steam …
 connections.verified = Verifiziert
