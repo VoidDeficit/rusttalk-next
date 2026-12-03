@@ -9,6 +9,10 @@ publish = false
 name = "rusttalk-bot"
 required-features = ["media"]
 
+[[example]]
+name = "loadtest"
+required-features = ["media"]
+
 [features]
 default = ["media"]
 media = ["dep:clap", "dep:livekit", "dep:tracing", "dep:tracing-subscriber", "dep:futures-util", "rusttalk-core/voice", "rusttalk-core/capture", "dep:tempfile"]
