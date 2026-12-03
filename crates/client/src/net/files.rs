@@ -634,7 +634,10 @@ pub(super) async fn delete(
 ) -> Result<()> {
     match client.delete_message(&channel, &id).await {
         // Already gone there counts as deleted, so a DM delete can finish.
-        Err(error) if !gone(&error) => return Err(error),
+        Err(error) if !gone(&error) => {
+            ctx.send(Update::NotDeleted(url.clone(), channel, id));
+            return Err(error);
+        }
         _ => state.deleted(ctx, url, channel, id),
     }
     for file in files {

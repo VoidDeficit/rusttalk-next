@@ -2293,3 +2293,13 @@ chat.months = January|February|March|April|May|June|July|August|September|Octobe
 # crates/client/src/home.rs server rail order (#737)
 home.move_server_up = Move up
 home.move_server_down = Move down
+
+# crates/client/src/home/rail_order.rs server folders (#738)
+rail.folder = Folder
+rail.folder_settings = Folder settings
+rail.folder_name_help = Leave it empty to call the folder by its servers.
+rail.folder_color = Colour
+rail.move_to_folder = Move to folder
+rail.new_folder = New folder
+rail.remove_from_folder = Remove from folder
+rail.remove_folder = Remove folder

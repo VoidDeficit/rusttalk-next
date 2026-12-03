@@ -315,6 +315,8 @@ const CHANNEL_TAB_HEIGHT: f32 = 350.0;
 
 enum Dialog {
     ServerName(usize, String),
+    /// A folder in the server rail: its ID, name and colour as edited.
+    Folder(String, String, String),
     MyName(usize, String),
     Category(usize, String),
     Channel {
@@ -1308,9 +1310,11 @@ impl Home {
             match to {
                 To::Channel(address, channel) => {
                     if let Some(index) = self.index(&address) {
+                        let me = *self.identity.certificate.person_id();
                         let server = &mut self.servers[index];
                         let chat = server.chats.entry(channel).or_default();
-                        forum::dispatch(chat, &server.commands, draft);
+                        let parts = (server.view_as.as_ref(), &server.commands);
+                        forum::dispatch(chat, parts, me, draft);
                     }
                 }
                 To::Dm(peer) => {
@@ -1816,6 +1820,13 @@ impl Home {
                     }
                 }
             }
+            Update::NotDeleted(address, channel, id) => {
+                if let Some(index) = self.index(&address)
+                    && let Some(chat) = self.servers[index].chats.get_mut(&channel)
+                {
+                    chat.undelete(&id);
+                }
+            }
             Update::CopyGone(address, channel, id) => {
                 let copy = dm::copy(&address, &channel);
                 if self.dm_deleted.gone(&id, &copy) {
@@ -2219,7 +2230,7 @@ impl Home {
                     && let Some(chat) = server.chats.get_mut(&channel)
                     && let Some(next) = forum::confirmed(chat, id)
                 {
-                    forum::send_part(chat, &server.commands, next);
+                    forum::send_part(chat, (server.view_as.as_ref(), &server.commands), next);
                 }
             }
             Update::Unsent(address, draft) => {
@@ -2233,6 +2244,19 @@ impl Home {
                 }
                 if draft.voice_request.is_some() {
                     self.requests.outgoing.retain(|sent| sent.id != draft.id);
+                    return;
+                }
+                // A vote or reaction counted while sending no longer counts.
+                if draft.poll.is_some() {
+                    let me = *self.identity.certificate.person_id();
+                    let chat = match draft.peer {
+                        Some(peer) => self.threads.get_mut(&peer).map(|thread| &mut thread.chat),
+                        None => (self.index(&address))
+                            .and_then(|index| self.servers[index].chats.get_mut(&draft.channel)),
+                    };
+                    if let Some(chat) = chat {
+                        chat.unvote(me, &draft.id);
+                    }
                     return;
                 }
                 // A poke's note doesn't belong in the composer, where it would go out as text.
@@ -2981,32 +3005,19 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         }
         ui.separator();
-        let mut buttons = Vec::with_capacity(home.servers.len());
-        for index in home.rail_order() {
-            let marks = home.server_marks(index);
-            let server = &home.servers[index];
-            let selected = home.view == View::Server(index);
-            // Its id follows the server, not the slot, so an open menu or a drag stays
-            // with it when a sync moves another server into this place.
-            let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
-                Some(icon) => rail_icon(ui, icon, selected),
-                None => rail_button(ui, &initials(server.name()), selected),
-            });
-            let button = rail_order::draggable(button.inner);
-            let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
-            if unavailable {
-                let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
-                ui::unavailable_badge(ui, at, ui::colors(ui).rail);
+        let mut rows = Vec::with_capacity(home.servers.len());
+        for entry in home.rail() {
+            match entry {
+                crate::rail::Entry::Server(index) => {
+                    let button = server_button(ui, home, index);
+                    rows.push((crate::rail::Row::Top(index), button));
+                }
+                crate::rail::Entry::Folder(folder, members) => {
+                    rail_order::folder(ui, home, &folder, &members, &mut rows);
+                }
             }
-            let button = rail_label(button, server.name(), unavailable);
-            rail_marks(ui, &button, selected, marks);
-            if button.clicked() {
-                home.view = View::Server(index);
-            }
-            ui::context_menu(&button, |m| server_menu(m, home, index));
-            buttons.push((index, button));
         }
-        rail_order::drag(ui, home, &buttons);
+        rail_order::drag(ui, home, &rows);
         let adding = matches!(home.view, View::Join | View::Find);
         let plus = rail_label(rail_button(ui, "+", adding), t!("home.add_server"), false);
         ui::menu(&plus, |m| {
@@ -3021,6 +3032,32 @@ fn server_rail_buttons(ui: &mut Ui, home: &mut Home) {
             }
         });
     });
+}
+
+/// A server's button in the rail, with its marks and menu.
+fn server_button(ui: &mut Ui, home: &mut Home, index: usize) -> Response {
+    let marks = home.server_marks(index);
+    let server = &home.servers[index];
+    let selected = home.view == View::Server(index);
+    // Its id follows the server, not the slot, so an open menu or a drag stays with it
+    // when a sync moves another server into this place.
+    let button = ui.push_id(server.known.server_id, |ui| match &server.dir.icon {
+        Some(icon) => rail_icon(ui, icon, selected),
+        None => rail_button(ui, &initials(server.name()), selected),
+    });
+    let button = rail_order::draggable(button.inner);
+    let unavailable = matches!(server.status, Status::Offline | Status::Stopped(_));
+    if unavailable {
+        let at = button.rect.right_top() + Vec2::new(-8.0, 8.0);
+        ui::unavailable_badge(ui, at, ui::colors(ui).rail);
+    }
+    let button = rail_label(button, server.name(), unavailable);
+    rail_marks(ui, &button, selected, marks);
+    if button.clicked() {
+        home.view = View::Server(index);
+    }
+    ui::context_menu(&button, |m| server_menu(m, home, index));
+    button
 }
 
 /// The unread pill beside a rail button (unless it is open) and its mention count.
@@ -3723,13 +3760,7 @@ fn server_menu(m: &mut ui::Menu, home: &mut Home, index: usize) {
         ));
     }
     m.separator();
-    let (up, down) = home.can_step(index);
-    if up && m.item("⬆", t!("home.move_server_up")).clicked() {
-        home.step_server(index, true);
-    }
-    if down && m.item("⬇", t!("home.move_server_down")).clicked() {
-        home.step_server(index, false);
-    }
+    rail_order::server_menu(m, home, index);
     m.separator();
     if m.danger("🚪", t!("home.leave_server")).clicked() {
         home.dialog = Some(Dialog::Leave(index, None));
@@ -5840,7 +5871,8 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             // A new message with a link to some other site waits for its preview; any
             // message sent meanwhile waits behind it. Both show at once, as sending.
             let command = match command {
-                Some(Command::Send(draft)) => {
+                Some(Command::Send(mut draft)) => {
+                    chat.vote(me, &mut draft, now_secs());
                     chat.outgoing(me, &draft);
                     queue_preview(ui, voice, sending, &to, draft).map(Command::Send)
                 }
@@ -5850,7 +5882,18 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
                 (At::Dm(peer), Some(Command::Send(draft))) => {
                     send_dm(servers, &targets, chat, toast, now, (me, peer), draft);
                 }
-                (At::Channel(index, _), Some(command)) => servers[index].send(command),
+                (At::Channel(index, _), Some(command)) => {
+                    let id = match &command {
+                        Command::Send(draft) => Some(draft.id),
+                        _ => None,
+                    };
+                    // Refused (a role preview): what showed at once goes back.
+                    if !servers[index].sends(command)
+                        && let Some(id) = id
+                    {
+                        chat.refused(me, &id);
+                    }
+                }
                 (At::Dm(_), Some(_)) | (_, None) => {}
             }
             attach
@@ -5894,6 +5937,7 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     };
     for (at, msg) in chat.messages.iter().enumerate() {
         if matches!(msg.body, Body::Friend(signal, _) if !friends::shown(signal))
+            || chat.deleting(&msg.id)
             || matches!(
                 msg.body,
                 Body::Poke(_) | Body::PollPart(_) | Body::VoiceRequest(_)
@@ -6225,9 +6269,15 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
             emoji_picker.open_for_reaction(ui.ctx(), composer_id(key));
         }
         Some(Pick::Poll(part)) => {
-            if let Some(draft) = poll_draft(key, String::new(), part) {
+            if let Some(mut draft) = poll_draft(key, String::new(), part) {
+                chat.vote(me, &mut draft, now_secs());
+                let id = draft.id;
                 match at {
-                    At::Channel(index, _) => servers[index].send(Command::Send(draft)),
+                    At::Channel(index, _) => {
+                        if !servers[index].sends(Command::Send(draft)) {
+                            chat.unvote(me, &id);
+                        }
+                    }
                     At::Dm(peer) => send_dm(servers, &targets, chat, toast, now, (me, peer), draft),
                 }
             }
@@ -6344,20 +6394,24 @@ fn send_dm(
             .find(|msg| msg.id == original && msg.person == me)
             .map(|msg| &msg.replicas)
     });
-    let mut sent = false;
+    let mut sent = 0;
     for server in targets.iter().map(|index| &servers[*index]) {
         if server.status != Status::Online
             || holders.is_some_and(|holders| !holders.contains(&server.address))
         {
             continue;
         }
-        server.send(Command::Send(Draft {
+        let copy = Command::Send(Draft {
             peer: Some(peer),
             ..draft.clone()
-        }));
-        sent = true;
+        });
+        sent += usize::from(server.sends(copy));
     }
+    // What showed at once goes back only when every copy failed.
+    chat.sending_to(&draft.id, sent.max(1));
+    let sent = sent > 0;
     if !sent && draft.poll.is_some() {
+        chat.unvote(me, &draft.id);
         *toast = Some((t!("home.waiting_try_again").into(), now + 6.0));
     } else if !sent {
         if let Some(draft) = chat.unsent(draft) {
@@ -6897,10 +6951,15 @@ fn composer(
     let focused = field.has_focus() || field.lost_focus();
     // Up in an empty box edits your last message here, like other chat apps.
     if field.has_focus() && up && chat.draft.is_empty() && chat.editing.is_none() {
-        let last = chat.messages.iter().rev().find_map(|msg| match &msg.body {
+        // As it shows: with my edit on its way, and not while it is being deleted.
+        let last = (chat.messages.iter().rev()).find_map(|msg| match &msg.body {
             Body::Text(text)
-                if msg.person == dir.me && msg.live.is_none() && msg.sticker.is_none() =>
+                if msg.person == dir.me
+                    && msg.live.is_none()
+                    && msg.sticker.is_none()
+                    && !chat.deleting(&msg.id) =>
             {
+                let text = chat.edit_sending(msg).unwrap_or(text);
                 Some((
                     msg.id,
                     markdown::cached(ui, text).map_source(text, |s| emoji::plain(s).into_owned()),
@@ -7327,6 +7386,22 @@ fn message(
 ) -> Option<Pick> {
     let names = |person: &Id| member_name(dir, person);
     let me = dir.me;
+    // My edit on its way shows in place of what the server has, dimmed below.
+    let sending = chat
+        .edit_sending(msg)
+        .filter(|_| matches!(msg.body, Body::Text(_)));
+    let pending;
+    let msg = match sending {
+        Some(text) => {
+            pending = Msg {
+                body: Body::Text(text.to_owned()),
+                ..msg.clone()
+            };
+            &pending
+        }
+        None => msg,
+    };
+    let sending = sending.is_some();
     if let Body::Notice {
         name,
         action,
@@ -7441,13 +7516,22 @@ fn message(
                                 let jumbo = emoji::jumbo(text)
                                     && msg.files.is_empty()
                                     && msg.live.is_none();
-                                mention.doc.show(
-                                    ui,
-                                    dir,
-                                    &mention,
-                                    jumbo,
-                                    chat.edited.contains_key(&(msg.person, msg.id)),
-                                );
+                                // An edit on its way is dimmed, as a message sending is.
+                                ui.scope(|ui| {
+                                    if sending {
+                                        ui.multiply_opacity(0.6);
+                                    }
+                                    mention.doc.show(
+                                        ui,
+                                        dir,
+                                        &mention,
+                                        jumbo,
+                                        sending || chat.edited.contains_key(&(msg.person, msg.id)),
+                                    );
+                                });
+                                if sending {
+                                    ui.label(ui::caption(t!("home.sending")));
+                                }
                                 for link in mention.doc.invites() {
                                     if invite_card(ui, embeds.servers, link) {
                                         invite = Some(Pick::Invite(link.clone()));
@@ -7922,6 +8006,7 @@ fn sticker(ui: &mut Ui, dir: &Directory, id: Option<&Id>, name: &str) {
 fn dialog_title(home: &Home, dialog: &Dialog) -> String {
     match dialog {
         Dialog::ServerName(..) => t!("home.server_name").into(),
+        Dialog::Folder(..) => t!("rail.folder_settings").into(),
         Dialog::MyName(..) => t!("home.your_name_dialog").into(),
         Dialog::Category(..) => t!("home.create_category").into(),
         Dialog::Channel { .. } => t!("home.create_channel").into(),
@@ -7976,12 +8061,18 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
     let mut person_action = None;
     // A server's own name, or `None` for "Use my default name".
     let mut name_choice: Option<(usize, Option<String>)> = None;
+    let mut folder_edit = None;
     let default_name = home.voice.audio.settings().display_name;
     let ((), dismissed) = ui::dialog(ctx, "dialog", &title, |ui| match dialog {
         Dialog::ServerName(index, name) => {
             ui.label(t!("home.server_name_help"));
             if text_dialog(ui, name, t!("common.save"), &mut close) {
                 command = Some((*index, Command::SetServerName(name.trim().to_owned())));
+            }
+        }
+        Dialog::Folder(id, name, color) => {
+            if rail_order::folder_dialog(ui, name, color, &mut close) {
+                folder_edit = Some((id.clone(), name.clone(), color.clone()));
             }
         }
         Dialog::MyName(index, name) => {
@@ -8439,6 +8530,10 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
             });
         }
     });
+    if let Some((id, name, color)) = folder_edit {
+        home.edit_folder(&id, &name, &color);
+        close = true;
+    }
     if let Some((index, choice)) = name_choice {
         let address = home.servers[index].address.clone();
         let mut name = None;
@@ -8458,7 +8553,17 @@ fn dialogs(ctx: &egui::Context, home: &mut Home) {
     if let Some((index, command)) = command {
         // Picking another server for a DM report looks its reviewers up, dialog open.
         let looking_up = matches!(command, Command::ReportRecipients { .. });
-        home.servers[index].send(command);
+        let deleted = match &command {
+            Command::Delete(channel, id, ..) => Some((*channel, *id)),
+            _ => None,
+        };
+        // A deleted message goes at once; it comes back if the delete fails.
+        if home.servers[index].sends(command)
+            && let Some((channel, id)) = deleted
+            && let Some(chat) = home.servers[index].chats.get_mut(&channel)
+        {
+            chat.hide(&id);
+        }
         close |= !looking_up;
     }
     if let Some((peer, id)) = delete_dm {
@@ -8809,6 +8914,7 @@ mod tests {
     mod message_spacing;
     mod new_members;
     mod nsfw;
+    mod optimistic;
     mod outbox;
     mod presence;
     mod rail;
