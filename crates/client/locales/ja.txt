@@ -298,6 +298,7 @@ person.ahead = あなたより{span}進んでいます
 person.behind = あなたより{span}遅れています
 person.same_time = あなたと同じ時刻
 person.hours = {count}時間
+person.minutes = {count}分
 person.hours_minutes = {hours}時間{minutes}分
 person.profile = プロフィール
 common.create = 作成

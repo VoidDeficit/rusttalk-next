@@ -1445,6 +1445,7 @@ mod tests {
         };
         assert!(patch_profile(&mut sources, "a", &profile, false));
         assert!(sources.members[0].get("status_ct").is_none());
+        assert!(sources.members[0].get("local_time_ct").is_none());
         // A server that sends the field stores it, and clearing it keeps the key.
         profile.status_ct = Some("ct".into());
         assert!(patch_profile(&mut sources, "a", &profile, false));

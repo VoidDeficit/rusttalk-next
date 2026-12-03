@@ -218,8 +218,8 @@ pub struct Home {
     active_at: f64,
     /// When `expire_custom_status` last looked, in egui seconds.
     status_checked: f64,
-    /// The local time offset last sent to the servers, `None` before the first check.
-    published_offset: Option<Option<i16>>,
+    /// This device's offset from UTC at the last check, `None` before the first.
+    device_offset: Option<i16>,
     /// How long the whole computer has been without input, so using other apps counts.
     system_idle: crate::idle::SystemIdle,
     pub layout: layout::Layout,
@@ -531,7 +531,7 @@ impl Home {
             status_unsent: HashSet::new(),
             active_at: 0.0,
             status_checked: f64::NEG_INFINITY,
-            published_offset: None,
+            device_offset: None,
             system_idle: crate::idle::SystemIdle::start(),
             layout,
             notify: Notify::open(&data_dir, notify::unix_now()),
@@ -1017,8 +1017,9 @@ impl Home {
     /// Show my local time or not, or pick its offset, on every server and my other devices.
     pub fn set_local_time(&mut self, local_time: crate::profile::LocalTime) {
         let device = crate::profile::device_offset();
-        self.published_offset = Some(local_time.published(device));
+        self.device_offset = Some(device);
         self.change_profile(|settings, servers| {
+            settings.local_time_device = Some(device);
             let offset = settings.set_local_time(local_time, device, servers.iter());
             (servers.into_iter())
                 .map(|server| (server, Command::SetLocalTime(offset)))
@@ -1026,30 +1027,24 @@ impl Home {
         });
     }
 
-    /// When my local time follows this device and its offset changes (daylight saving
-    /// time, travel), tell the servers. At start, servers that loaded are just told
-    /// when theirs differs, through what stays pending.
+    /// When my local time follows the device and this device's own offset changes
+    /// (summer time, travel), tell the servers. Another device's synced offset is no
+    /// change here, so a device left at home doesn't undo one that travelled (#779).
     fn follow_device_offset(&mut self) {
-        let local_time = self.voice.audio.snapshot().local_time;
         let device = crate::profile::device_offset();
-        let offset = local_time.published(device);
-        match self.published_offset {
-            Some(published) if published == offset => {}
-            Some(_) => self.set_local_time(local_time),
-            None => {
-                self.published_offset = Some(offset);
-                if offset.is_some() {
-                    let mut settings = self.voice.audio.settings();
-                    let servers: Vec<_> = self.servers.iter().map(|s| s.address.clone()).collect();
-                    settings.set_local_time(local_time, device, servers.iter());
-                    self.voice.audio.set_settings(settings);
-                    for index in 0..self.servers.len() {
-                        if self.servers[index].profile_ready() {
-                            self.profile_loaded(index);
-                        }
-                    }
-                }
-            }
+        if self.device_offset == Some(device) {
+            return;
+        }
+        self.device_offset = Some(device);
+        let settings = self.voice.audio.snapshot();
+        let (local_time, last) = (settings.local_time, settings.local_time_device);
+        drop(settings);
+        if local_time.moved(last, device) {
+            self.set_local_time(local_time);
+        } else if last != Some(device) {
+            let mut settings = self.voice.audio.settings();
+            settings.local_time_device = Some(device);
+            self.voice.audio.set_settings(settings);
         }
     }
 

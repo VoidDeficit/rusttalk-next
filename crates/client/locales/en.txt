@@ -302,6 +302,7 @@ person.ahead = {span} ahead of you
 person.behind = {span} behind you
 person.same_time = same time as you
 person.hours = {count} h
+person.minutes = {count} min
 person.hours_minutes = {hours} h {minutes} min
 person.profile = Profile
 common.create = Create

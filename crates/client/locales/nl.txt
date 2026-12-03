@@ -298,6 +298,7 @@ person.ahead = {span} voor op jou
 person.behind = {span} achter op jou
 person.same_time = zelfde tijd als jij
 person.hours = {count} u
+person.minutes = {count} min
 person.hours_minutes = {hours} u {minutes} min
 person.profile = Profiel
 common.create = Maken

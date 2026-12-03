@@ -138,6 +138,12 @@ impl LocalTime {
             .unwrap_or(device);
         (self.shown && valid_offset(offset)).then_some(offset)
     }
+
+    /// Whether a device now at `device`, which last published at `last`, should publish
+    /// again: only when following the device and its own offset changed.
+    pub fn moved(self, last: Option<i16>, device: i16) -> bool {
+        self.shown && self.fixed.is_none() && last.is_some_and(|last| last != device)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -618,6 +624,33 @@ mod tests {
         adopted.adopt_pending();
         assert!(!adopted.local_time.shown);
         assert_eq!(adopted.profile_pending.local_time[b.as_str()], None);
+    }
+
+    #[test]
+    fn only_this_devices_own_move_publishes_its_local_time() {
+        let auto = LocalTime {
+            shown: true,
+            fixed: None,
+        };
+        // Berlin turned it on, then the clocks went forward: publish.
+        assert!(auto.moved(Some(60), 120));
+        assert!(!auto.moved(Some(60), 60));
+        // A device that never published here (on elsewhere, synced) stays quiet.
+        assert!(!auto.moved(None, 60));
+        let fixed = LocalTime {
+            fixed: Some(540),
+            ..auto
+        };
+        assert!(!fixed.moved(Some(60), 120));
+        assert!(!LocalTime::default().moved(Some(60), 120));
+        // The device's last offset never syncs.
+        let me = Settings {
+            local_time_device: Some(60),
+            ..Settings::default()
+        };
+        let synced = crate::device_sync::synced(&me);
+        let adopted = crate::device_sync::adopt(&Settings::default(), &synced);
+        assert_eq!(adopted.local_time_device, None);
     }
 
     #[test]

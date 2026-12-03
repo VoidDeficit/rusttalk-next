@@ -195,6 +195,9 @@ pub struct Settings {
     pub server_folders: Vec<crate::rail::Folder>,
     /// The folders open in the rail; this device only.
     pub open_folders: Vec<String>,
+    /// This device's offset from UTC when it last published my local time; this device
+    /// only, so a device that stayed home doesn't overwrite one that travelled.
+    pub local_time_device: Option<i16>,
     /// What servers still have to be told about name and bio changes made here.
     pub profile_pending: crate::profile::Pending,
     /// The SIP account for phone calls into a voice room; its password is in the
@@ -290,6 +293,7 @@ impl Default for Settings {
             server_order: Vec::new(),
             server_folders: Vec::new(),
             open_folders: Vec::new(),
+            local_time_device: None,
             profile_pending: Default::default(),
             phone: Default::default(),
             phone_contacts: Vec::new(),

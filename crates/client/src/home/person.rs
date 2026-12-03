@@ -448,8 +448,9 @@ fn local_time_line(name: &str, offset: i16, mine: i16, me: bool, now: i64) -> St
     let time = t!("person.local_time", time = at, name = name);
     let diff = offset - mine;
     let (hours, minutes) = (diff.unsigned_abs() / 60, diff.unsigned_abs() % 60);
-    let span = match minutes {
-        0 => t!("person.hours", count = hours).to_string(),
+    let span = match (hours, minutes) {
+        (0, _) => t!("person.minutes", count = minutes).to_string(),
+        (_, 0) => t!("person.hours", count = hours).to_string(),
         _ => t!("person.hours_minutes", hours = hours, minutes = minutes).to_string(),
     };
     let relative = match diff {
@@ -476,6 +477,7 @@ mod tests {
             "{ahead}"
         );
         assert!(line(-330, 60, false).ends_with("6 h 30 min behind you"));
+        assert!(line(345, 330, false).ends_with(" 15 min ahead of you"));
         assert!(line(60, 60, false).ends_with("same time as you"));
         assert!(line(60, 0, true).ends_with("for you"));
     }
