@@ -908,6 +908,14 @@ mod tests {
         assert_eq!(notice.banner_ct, Some(banner.clone()));
         drop(conn);
 
+        let mut too_long = Metadata::Banner.seal(&server, &me, 1, &key, b"a")?;
+        too_long.resize(rusttalk_core::keys::SMALL_METADATA + 100, 0);
+        let error = set(as_person(2), json!({ "banner_ct": encode(&too_long) }))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_metadata");
+        assert_eq!(row(1).await["banner_ct"], json!(banner));
+
         let error = set(axum::http::HeaderMap::new(), json!({ "banner_ct": banner }))
             .await
             .unwrap_err();
