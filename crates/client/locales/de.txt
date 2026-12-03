@@ -2363,6 +2363,7 @@ rail.remove_from_folder = Aus Ordner entfernen
 rail.remove_folder = Ordner auflösen
 
 # crates/client/src/net/guestbook.rs, home/guestbook.rs (#786)
+guestbook.changed = Der Eintrag hat sich geändert, bevor du ihn freigegeben hast. Lies ihn zuerst noch mal.
 guestbook.closed = Dieses Gästebuch ist geschlossen.
 guestbook.failed = Das Gästebuch konnte nicht geändert werden. Versuch es noch mal.
 guestbook.full = Dieses Gästebuch ist voll.

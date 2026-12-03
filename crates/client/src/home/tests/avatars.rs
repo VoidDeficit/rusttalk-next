@@ -1150,3 +1150,24 @@ fn the_banner_editor_picks_a_style_and_saves_it() {
         }
     }
 }
+
+#[test]
+fn a_guestbook_load_for_a_server_i_left_is_dropped() {
+    let mut h = demo_window(Vec2::new(1100.0, 700.0), true);
+    h.run_steps(2);
+    let home = home_mut(&mut h);
+    let note = crate::net::guestbook::Note {
+        writer: [0x31; 32],
+        device: [0x41; 32],
+        text: "hi".into(),
+        written_at: 0,
+        approved: true,
+        signature: String::new(),
+    };
+    let gone = url::Url::parse("https://gone.test").unwrap();
+    home.guestbook_loaded(gone.clone(), ANN, Some(vec![note.clone()]));
+    assert!(!home.guestbooks.holds(&gone));
+    let here = home.servers[0].address.clone();
+    home.guestbook_loaded(here.clone(), ANN, Some(vec![note]));
+    assert!(home.guestbooks.holds(&here));
+}

@@ -670,6 +670,11 @@ impl State {
             self.image_originals.clear();
             ctx.send(Update::ResetHistory(url.clone(), pages));
         }
+        let gone =
+            (self.guestbooks).revoked(|writer, device| revoked.check(writer, device).is_err());
+        if !gone.is_empty() {
+            ctx.send(Update::GuestbookRevoked(url.clone(), gone));
+        }
     }
 
     pub fn restore(&mut self, ctx: &Ctx, url: &Url, records: &Revocations) -> Result<()> {

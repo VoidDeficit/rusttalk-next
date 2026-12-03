@@ -2278,6 +2278,14 @@ impl Home {
             Update::Guestbook(address, owner, notes) => {
                 self.guestbook_loaded(address, owner, notes);
             }
+            Update::GuestbookKeys(address, owners) => {
+                self.guestbooks.keys_arrived(&address, &owners);
+            }
+            Update::GuestbookRevoked(address, gone) => {
+                (self.guestbooks).drop_notes(&address, |writer, device| {
+                    gone.contains(&(*writer, *device))
+                });
+            }
             Update::SharedFiles(address, channel, list) => {
                 if let Some(index) = self.index(&address) {
                     self.chat(index, channel).shared = Some(list);

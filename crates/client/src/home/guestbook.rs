@@ -48,6 +48,28 @@ impl Cache {
         self.books.retain(|(address, _), _| address != server);
     }
 
+    /// Notes sealed under a space key I lacked can be read now: load those again.
+    pub fn keys_arrived(&mut self, server: &Url, owners: &[Id]) {
+        for owner in owners {
+            if let Some(book) = self.books.get_mut(&(server.clone(), *owner)) {
+                book.asked = None;
+            }
+        }
+    }
+
+    /// Drop notes signed by a device that is `revoked(writer, device)` now.
+    pub fn drop_notes(&mut self, server: &Url, revoked: impl Fn(&Id, &Id) -> bool) {
+        (self.books.iter_mut())
+            .filter(|((address, _), _)| address == server)
+            .filter_map(|(_, book)| book.notes.as_mut())
+            .for_each(|notes| notes.retain(|note| !revoked(&note.writer, &note.device)));
+    }
+
+    #[cfg(test)]
+    pub fn holds(&self, server: &Url) -> bool {
+        self.books.keys().any(|(address, _)| address == server)
+    }
+
     /// The server is back: load what failed while it was away.
     pub fn reconnected(&mut self, server: &Url) {
         (self.books.iter_mut())
@@ -97,8 +119,12 @@ impl Home {
         }
     }
 
-    /// Loaded notes arrived; a failed load keeps what was shown and says so.
+    /// Loaded notes arrived; a failed load keeps what was shown and says so. A load for a
+    /// server I left meanwhile is dropped.
     pub(super) fn guestbook_loaded(&mut self, server: Url, owner: Id, notes: Option<Vec<Note>>) {
+        if self.index(&server).is_none() {
+            return;
+        }
         let book = self.guestbooks.books.entry((server, owner)).or_default();
         book.failed = notes.is_none();
         if let Some(notes) = notes {
@@ -155,6 +181,47 @@ mod tests {
         // Only that server's failures, and nothing that loaded.
         assert!(book(&b, 1).failed && book(&b, 1).asked == Some(3));
         assert_eq!(book(&a, 2).asked, Some(3));
+    }
+
+    #[test]
+    fn revoked_devices_lose_their_notes_and_keys_bring_a_reload() {
+        let (a, b) = (
+            Url::parse("https://a.test").unwrap(),
+            Url::parse("https://b.test").unwrap(),
+        );
+        let note = |writer: u8, device: u8| Note {
+            writer: [writer; 32],
+            device: [device; 32],
+            text: "hi".into(),
+            written_at: 0,
+            approved: true,
+            signature: String::new(),
+        };
+        let book = || Book {
+            notes: Some(vec![note(2, 20), note(3, 30)]),
+            asked: Some(4),
+            failed: false,
+        };
+        let mut cache = Cache::default();
+        cache.books.insert((a.clone(), [1; 32]), book());
+        cache.books.insert((b.clone(), [1; 32]), book());
+        cache.drop_notes(&a, |writer, device| {
+            *writer == [2; 32] && *device == [20; 32]
+        });
+        let writers = |cache: &Cache, server: &Url| -> Vec<u8> {
+            let notes = cache.books[&(server.clone(), [1; 32])].notes.as_ref();
+            notes.unwrap().iter().map(|note| note.writer[0]).collect()
+        };
+        assert_eq!(writers(&cache, &a), [3]);
+        assert_eq!(writers(&cache, &b), [2, 3], "only that server's view");
+
+        cache.keys_arrived(&a, &[[1; 32], [7; 32]]);
+        assert_eq!(cache.books[&(a.clone(), [1; 32])].asked, None);
+        assert_eq!(cache.books[&(b, [1; 32])].asked, Some(4));
+        assert!(
+            !cache.books.contains_key(&(a, [7; 32])),
+            "nothing new is made up"
+        );
     }
 
     #[test]

@@ -2363,6 +2363,7 @@ rail.remove_from_folder = Uit map halen
 rail.remove_folder = Map opheffen
 
 # crates/client/src/net/guestbook.rs, home/guestbook.rs (#786), machine translated
+guestbook.changed = Het bericht is veranderd voordat je het goedkeurde. Lees het eerst opnieuw.
 guestbook.closed = Dit gastenboek is gesloten.
 guestbook.failed = Het gastenboek kon niet worden gewijzigd. Probeer het opnieuw.
 guestbook.full = Dit gastenboek is vol.

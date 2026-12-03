@@ -546,6 +546,10 @@ pub enum Update {
     SharedFiles(Url, Id, Vec<rusttalk_core::client::SharedFile>),
     /// The notes of a person's guestbook I may see; `None` when loading failed.
     Guestbook(Url, Id, Option<Vec<guestbook::Note>>),
+    /// These guestbooks had notes under a space key that has now arrived: load them again.
+    GuestbookKeys(Url, Vec<Id>),
+    /// These writer devices were revoked: drop their notes from the loaded guestbooks.
+    GuestbookRevoked(Url, Vec<(Id, Id)>),
     /// How far saving a stored file got (0 to 1), by blob ID.
     SaveProgress(Id, f32),
     /// A picture's frames with their delays in ms, by blob ID, or why not: `true` when it
@@ -923,6 +927,7 @@ struct State {
     // True when this record arrived live, so only those asks may ring after key recovery.
     waiting: HashMap<Id, HashMap<Id, bool>>,
     last: Option<Directory>,
+    guestbooks: guestbook::Tracked,
     /// What `last` was built from, so a notice can refetch only the part it changed.
     raw: Option<directory::Sources>,
     order_unavailable: bool,
@@ -2436,6 +2441,10 @@ fn apply_keys(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) {
     {
         ctx.send(Update::Directory(url.clone(), Box::new(dir.clone())));
     }
+    if !state.guestbooks.waiting.is_empty() && client.has_space_key() {
+        let owners = state.guestbooks.waiting.drain().collect();
+        ctx.send(Update::GuestbookKeys(url.clone(), owners));
+    }
 }
 
 /// Send a message; it goes back to the composer when it didn't go.
@@ -3589,7 +3598,9 @@ async fn on_command(
                 ctx.send(Update::Failed(t!("guestbook.failed").into()));
             }
         }
-        Command::LoadGuestbook(owner) => guestbook::load(ctx, url, client, owner).await,
+        Command::LoadGuestbook(owner) => {
+            guestbook::load(ctx, url, client, &mut state.guestbooks, owner).await
+        }
         Command::Guestbook(owner, change) => guestbook::change(ctx, client, owner, change).await,
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);

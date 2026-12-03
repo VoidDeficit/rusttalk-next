@@ -2367,6 +2367,7 @@ rail.remove_from_folder = Remove from folder
 rail.remove_folder = Remove folder
 
 # crates/client/src/net/guestbook.rs, home/guestbook.rs (#786)
+guestbook.changed = The note changed before you approved it. Read it again first.
 guestbook.closed = This guestbook is closed.
 guestbook.failed = Couldn't change the guestbook. Try again.
 guestbook.full = This guestbook is full.
