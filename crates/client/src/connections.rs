@@ -419,7 +419,14 @@ pub(crate) fn icon(ui: &mut Ui, provider: Provider, size: f32) -> egui::Response
             texture
         }
     };
-    ui.add(egui::Image::new((texture.id(), Vec2::splat(size))).alt_text(name(provider)))
+    egui::Frame::new()
+        .fill(egui::Color32::WHITE)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.add(egui::Image::new((texture.id(), Vec2::splat(size))).alt_text(name(provider)))
+        })
+        .inner
 }
 
 /// Settings → Activity Privacy: what this device shares, and where.
