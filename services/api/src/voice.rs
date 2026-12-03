@@ -98,6 +98,7 @@ impl Drop for Done<'_> {
 
 impl LiveKit {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
+        rusttalk_core::pinned_tls::install_crypto_provider();
         if env::var_os("LIVEKIT_API_KEY").is_none() && env::var_os("LIVEKIT_API_SECRET").is_none() {
             return Ok(None);
         }

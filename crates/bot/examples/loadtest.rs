@@ -131,6 +131,7 @@ impl Drop for InCall<'_> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    rusttalk_core::pinned_tls::install_crypto_provider();
     match run(Args::parse()).await {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
