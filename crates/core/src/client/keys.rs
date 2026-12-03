@@ -1788,10 +1788,12 @@ impl<'a> KeyClient<'a> {
         Ok(())
     }
 
-    /// Show a waiting note from `writer` in my guestbook.
-    pub async fn approve_guestbook_note(&self, writer: &PersonId) -> Result<()> {
+    /// Show `writer`'s waiting note in my guestbook: the one with this `signature`, as
+    /// listed. If they replaced it since, the server refuses with `409 note_changed`.
+    pub async fn approve_guestbook_note(&self, writer: &PersonId, signature: &str) -> Result<()> {
         let path = format!("/v1/me/guestbook/{}/approve", encode(writer));
         self.request(Method::POST, &path)
+            .json(&json!({"signature": signature}))
             .send()
             .await?
             .error_for_status()?;

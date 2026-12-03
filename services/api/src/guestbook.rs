@@ -12,7 +12,7 @@ use ed25519_dalek::VerifyingKey;
 use rusttalk_core::{
     auth::{decode, decode_bytes, encode},
     guestbook::{self as notes, MAX_SHOWN, MAX_WAITING, Mode, Note, WAITING_SECONDS},
-    keys::Metadata,
+    keys::{MemberProfile, Metadata},
 };
 use serde::Deserialize;
 use sqlx::{SqliteConnection, query, query_as, query_scalar};
@@ -92,6 +92,39 @@ pub async fn writer_removed(db: &mut SqliteConnection, person: &[u8]) -> ApiResu
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// A revoked device's notes go, and their guestbooks change: the owners' new profiles,
+/// for [`owners_changed`] once the caller has committed.
+pub async fn device_revoked(
+    db: &mut SqliteConnection,
+    writer: &[u8],
+    device: &[u8],
+) -> ApiResult<Vec<(Vec<u8>, Option<MemberProfile>)>> {
+    let owners: Vec<Vec<u8>> = query_scalar(
+        "DELETE FROM guestbook_notes WHERE writer_id = ? AND writer_device = ?
+         RETURNING owner_id",
+    )
+    .bind(writer)
+    .bind(device)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut changed = Vec::with_capacity(owners.len());
+    for owner in owners {
+        query("UPDATE members SET guestbook_rev = guestbook_rev + 1 WHERE person_id = ?")
+            .bind(&owner)
+            .execute(&mut *db)
+            .await?;
+        let profile = metadata::profile(&mut *db, &owner).await?;
+        changed.push((owner, profile));
+    }
+    Ok(changed)
+}
+
+pub fn owners_changed(app: &App, owners: Vec<(Vec<u8>, Option<MemberProfile>)>) {
+    for (owner, profile) in owners {
+        keys::profile_changed(app, &owner, profile);
+    }
 }
 
 /// Bump `owner`'s revision and tell everyone, after the caller's changes.
@@ -308,13 +341,26 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Show a waiting note in the actor's own guestbook.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    signature: String,
+}
+
+/// Show a waiting note in the actor's own guestbook: the one the owner read, named by its
+/// signature, so a note replaced in the meantime stays waiting (`409 note_changed`).
 pub async fn approve(
     State(app): State<App>,
     headers: HeaderMap,
     Path(writer): Path<String>,
+    body: Result<Json<Approval>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
     let writer = decode::<32>(&writer)?;
+    let approval = payload(body)?;
+    let signature = decode_bytes(&approval.signature)
+        .ok()
+        .filter(|bytes| bytes.len() == notes::SIGNATURE_BYTES)
+        .ok_or(ApiError::bad_request("invalid_note_signature"))?;
     let (mut tx, actor) = authenticate(&app, &headers).await?;
     app.limits.check(&actor, limits::Action::Post)?;
     expire(&mut tx, actor.at).await?;
@@ -322,17 +368,28 @@ pub async fn approve(
     if shown >= MAX_SHOWN {
         return Err(keys::conflict("guestbook_full"));
     }
-    let approved = query(
-        "UPDATE guestbook_notes SET approved = TRUE
+    let waiting: Option<Vec<u8>> = query_scalar(
+        "SELECT signature FROM guestbook_notes
          WHERE owner_id = ? AND writer_id = ? AND NOT approved",
     )
     .bind(actor.person.as_slice())
     .bind(writer.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?;
+    match waiting {
+        None => return Err(ApiError::not_found("note_not_found")),
+        Some(stored) if stored != signature => return Err(keys::conflict("note_changed")),
+        Some(_) => {}
+    }
+    query(
+        "UPDATE guestbook_notes SET approved = TRUE
+         WHERE owner_id = ? AND writer_id = ? AND signature = ?",
+    )
+    .bind(actor.person.as_slice())
+    .bind(writer.as_slice())
+    .bind(&signature)
     .execute(&mut *tx)
     .await?;
-    if approved.rows_affected() == 0 {
-        return Err(ApiError::not_found("note_not_found"));
-    }
     changed(&app, tx, &actor.person).await?;
     Ok(StatusCode::NO_CONTENT)
 }

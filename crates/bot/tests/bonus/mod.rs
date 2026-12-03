@@ -316,7 +316,11 @@ pub async fn profile(a: &mut KeyClient<'_>, b: &KeyClient<'_>) -> Result<()> {
         member(a, &person).await?["guestbook"]["shown"] == 0,
         "a waiting note shows"
     );
-    b.approve_guestbook_note(&writer).await?;
+    let waiting = b.guestbook(person_id).await?;
+    let note = waiting
+        .first()
+        .context("the owner doesn't see the waiting note")?;
+    b.approve_guestbook_note(&writer, &note.signature).await?;
     let notes = a.guestbook(person_id).await?;
     ensure!(
         notes.len() == 1 && notes[0].approved,

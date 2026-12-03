@@ -102,11 +102,29 @@ async fn glance(app: &App, owner: u8) -> anyhow::Result<rusttalk_core::guestbook
     Ok(profile.guestbook.unwrap())
 }
 
+/// Approve the waiting note `owner` would see from `writer`, as stored now.
 async fn approve_as(app: &App, owner: u8, writer: u8) -> ApiResult<StatusCode> {
+    let stored: Option<Vec<u8>> =
+        query_scalar("SELECT signature FROM guestbook_notes WHERE owner_id = ? AND writer_id = ?")
+            .bind(person(owner))
+            .bind(person(writer))
+            .fetch_optional(&app.db)
+            .await?;
+    let signature = encode(&stored.unwrap_or_else(|| vec![0; notes::SIGNATURE_BYTES]));
+    approve_signed(app, owner, writer, signature).await
+}
+
+async fn approve_signed(
+    app: &App,
+    owner: u8,
+    writer: u8,
+    signature: String,
+) -> ApiResult<StatusCode> {
     approve(
         State(app.clone()),
         as_person(owner),
         Path(encode(&person(writer))),
+        Ok(Json(Approval { signature })),
     )
     .await
 }
@@ -350,5 +368,118 @@ async fn guestbooks_refresh_when_a_writer_leaves_or_is_banned() -> anyhow::Resul
     assert!(glance(&app, 2).await?.rev > two);
     assert_eq!(glance(&app, 4).await?.rev, untouched);
     assert_eq!(glance(&app, 1).await?.shown, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn approving_shows_only_the_note_the_owner_read() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 3).await?;
+    let code = |result: ApiResult<StatusCode>| result.unwrap_err().code;
+    let read = sealed(1);
+    put(&app, 2, 1, read.clone()).await?;
+    let seen_signature = signature(&app, 2, 2, 1, &read);
+    // The writer swaps the text while the owner is reading it.
+    put(&app, 2, 1, sealed(9)).await?;
+    assert_eq!(
+        code(approve_signed(&app, 1, 2, seen_signature).await),
+        "note_changed"
+    );
+    assert_eq!(seen(&app, 3, 1).await?, []);
+    assert_eq!(
+        code(approve_signed(&app, 1, 2, encode(&[0; 12])).await),
+        "invalid_note_signature"
+    );
+    assert_eq!(
+        code(approve_signed(&app, 1, 3, encode(&[0; 64])).await),
+        "note_not_found"
+    );
+    let current = signature(&app, 2, 2, 1, &sealed(9));
+    assert_eq!(
+        approve_signed(&app, 1, 2, current.clone()).await?,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(seen(&app, 3, 1).await?, [(2, true)]);
+    // Approving again finds nothing waiting.
+    assert_eq!(
+        code(approve_signed(&app, 1, 2, current).await),
+        "note_not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_revoked_device_takes_its_notes_along() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 3).await?;
+    set_mode(&app, 1, "open").await?;
+    set_mode(&app, 3, "open").await?;
+    put(&app, 2, 1, sealed(1)).await?;
+    put(&app, 2, 3, sealed(2)).await?;
+    put(&app, 3, 1, sealed(3)).await?;
+    let before = (glance(&app, 1).await?, glance(&app, 3).await?);
+    let mut tx = app.db.begin().await?;
+    let other = device(9).verifying_key().to_bytes();
+    let untouched = device_revoked(&mut tx, &person(2), &other).await?;
+    assert!(
+        untouched.is_empty(),
+        "another device's revocation keeps the notes"
+    );
+    let key = device(2).verifying_key().to_bytes();
+    let changed = device_revoked(&mut tx, &person(2), &key).await?;
+    tx.commit().await?;
+    let mut owners: Vec<u8> = changed.iter().map(|(owner, _)| owner[0]).collect();
+    owners.sort_unstable();
+    assert_eq!(owners, [1, 3]);
+    assert_eq!(seen(&app, 1, 1).await?, [(3, true)]);
+    assert_eq!(seen(&app, 3, 3).await?, []);
+    let after = (glance(&app, 1).await?, glance(&app, 3).await?);
+    assert_eq!((after.0.shown, after.1.shown), (1, 0));
+    assert!(after.0.rev > before.0.rev && after.1.rev > before.1.rev);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoking_a_device_removes_its_notes_and_tells_the_owners() -> anyhow::Result<()> {
+    use rusttalk_core::identity::{DeviceIdentity, revoke_device};
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 2).await?;
+    let (words, identity) = DeviceIdentity::create("test").unwrap();
+    let me = *identity.certificate.person_id();
+    let (_, lost) = DeviceIdentity::create("lost").unwrap();
+    let lost = lost.certificate.signing_key().to_bytes();
+    query("INSERT INTO members (person_id, joined_at) VALUES (?, 0)")
+        .bind(me.as_slice())
+        .execute(&app.db)
+        .await?;
+    query("INSERT INTO sessions (token_hash, person_id, device_id, ip, expires_at, session_id) VALUES (?, ?, X'09', '192.0.2.1', ?, X'09')")
+        .bind(crate::store::hash(&[9; 32]).as_slice()).bind(me.as_slice()).bind(i64::MAX).execute(&app.db).await?;
+    // One note from the lost device, one from another device of mine.
+    for (owner, device) in [(person(1), lost.to_vec()), (person(2), vec![6; 32])] {
+        query("INSERT INTO guestbook_notes VALUES (?, ?, X'00', ?, X'00', X'00', 0, TRUE)")
+            .bind(owner)
+            .bind(me.as_slice())
+            .bind(device)
+            .execute(&app.db)
+            .await?;
+    }
+    let before = (glance(&app, 1).await?.rev, glance(&app, 2).await?.rev);
+    let mut events = app.changes.subscribe();
+    let record = revoke_device(&words, &me, lost).unwrap().to_bytes();
+    let mut headers = as_person(9);
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", encode(&[9; 32])).parse().unwrap(),
+    );
+    let body = serde_json::from_value(json!({ "record": encode(&record) }))?;
+    crate::auth::revoke(State(app.clone()), headers, Ok(Json(body))).await?;
+    let left: Vec<Vec<u8>> = query_scalar("SELECT owner_id FROM guestbook_notes")
+        .fetch_all(&app.db)
+        .await?;
+    assert_eq!(left, [person(2)]);
+    let after = (glance(&app, 1).await?, glance(&app, 2).await?.rev);
+    assert!(after.0.rev > before.0 && after.0.shown == 0);
+    assert_eq!(after.1, before.1, "the other device's note stays as it was");
+    assert!(events.try_recv().is_ok(), "apps hear of it");
     Ok(())
 }
