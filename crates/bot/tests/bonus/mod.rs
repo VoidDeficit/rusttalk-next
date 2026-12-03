@@ -276,8 +276,18 @@ pub async fn profile(a: &mut KeyClient<'_>, b: &KeyClient<'_>) -> Result<()> {
     assert_eq!(open(Metadata::Bio, "bio_ct")?, bio.as_bytes());
     b.set_bio("").await?;
     assert_eq!(member(a, &person).await?["bio_ct"], Value::Null);
+    b.set_custom_status(Some(b"Lunch :wave:")).await?;
+    let row = member(a, &person).await?;
+    let status = row["status_ct"].as_str().context("missing status")?;
+    ensure!(!status.contains("Lunch"), "status is not encrypted");
+    assert_eq!(
+        a.decrypt_metadata(Metadata::Status, person_id, status)?,
+        b"Lunch :wave:"
+    );
+    b.set_custom_status(None).await?;
+    assert_eq!(member(a, &person).await?["status_ct"], Value::Null);
     println!(
-        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio cleared"
+        "B4b a peer decrypted another member's name from the inline notice and the directory, and saw the bio and the custom status cleared"
     );
     Ok(())
 }

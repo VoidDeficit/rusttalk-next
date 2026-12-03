@@ -4,7 +4,7 @@ use eframe::egui::{Align, Label, Layout, ScrollArea, Ui, Vec2};
 use rusttalk_core::{client::FriendSignal, presence::Presence};
 
 use super::{
-    Home, Status, View, empty, face, pane_title,
+    Home, View, empty, face, pane_title,
     person::{self, Person},
 };
 use crate::{
@@ -27,10 +27,11 @@ const ROW: f32 = 52.0;
 const BUTTON: Vec2 = Vec2::splat(ui::ICON_BUTTON);
 
 impl Home {
-    /// Shared servers that are online, where a friend message can go now.
+    /// Shared servers where a friend message can go now: online, or reconnecting and
+    /// keeping it until back.
     pub(super) fn reachable(&self, person: &Id) -> Vec<usize> {
         (self.shared(person).into_iter())
-            .filter(|index| self.servers[*index].status == Status::Online)
+            .filter(|index| self.servers[*index].status.takes_messages())
             .collect()
     }
 
