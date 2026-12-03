@@ -1957,10 +1957,12 @@ view_as.read_only = これらのロールはこのチャンネルを読むこと
 view_as.menu_off = プレビュー：ここでは何も使えません。
 # crates/client/src/home/switcher.rs
 switcher.title = 移動先
-switcher.hint = ユーザー、チャンネル、設定を検索
+switcher.hint = チャンネル、人、サーバーを検索
 switcher.people = ユーザー
 switcher.channels = チャンネル
+switcher.servers = サーバー
 switcher.recent = 最近
+switcher.narrow = 検索の先頭に {keys} を付けると結果を絞り込めます。
 
 # crates/client/src/call/diagram.rs
 diagram.failed = ダイアグラムを開始できませんでした。
