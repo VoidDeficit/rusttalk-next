@@ -1,8 +1,15 @@
 use super::*;
 use crate::testing::{app, as_person, person};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
-/// A server of `people` with a space key epoch, so notes can be checked.
+/// Each person's device key: the server checks notes against the device signed in.
+fn device(who: u8) -> SigningKey {
+    SigningKey::from_bytes(&[who; 32])
+}
+
+/// A server of `people` with a space key epoch and a device for each, so notes can be
+/// checked. The server keeps certificates for apps without reading them.
 async fn server(dir: &std::path::Path, people: u8) -> anyhow::Result<App> {
     let app = app(dir, people).await?;
     let mut db = app.db.acquire().await?;
@@ -11,7 +18,33 @@ async fn server(dir: &std::path::Path, people: u8) -> anyhow::Result<App> {
         .bind(encode(&keys::space(&app).id))
         .execute(&mut *db)
         .await?;
+    for who in 1..=people {
+        let key = device(who).verifying_key().to_bytes();
+        query("UPDATE sessions SET device_id = ? WHERE person_id = ?")
+            .bind(key.as_slice())
+            .bind(person(who))
+            .execute(&mut *db)
+            .await?;
+        query("INSERT INTO member_devices (device_id, person_id, certificate) VALUES (?, ?, ?)")
+            .bind(key.as_slice())
+            .bind(person(who))
+            .bind(vec![who])
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(app)
+}
+
+/// `signer`'s signature over `writer`'s note for `owner`.
+fn signature(app: &App, signer: u8, writer: u8, owner: u8, note_ct: &str) -> String {
+    let id = |who: u8| [who; 32];
+    let key = device(signer);
+    let public = key.verifying_key().to_bytes();
+    let note = decode_bytes(note_ct).unwrap();
+    let server = keys::space(app).id;
+    let signed = notes::signed(&server, &id(owner), &id(writer), &public, &note)
+        .unwrap_or_else(|_| note.clone());
+    encode(&key.sign(&signed).to_bytes())
 }
 
 /// Ciphertext the server accepts for epoch 1: it never sees inside.
@@ -22,7 +55,18 @@ fn sealed(byte: u8) -> String {
 }
 
 async fn put(app: &App, writer: u8, owner: u8, note_ct: String) -> ApiResult<StatusCode> {
-    let body = Ok(Json(NewNote { note_ct }));
+    let signature = signature(app, writer, writer, owner, &note_ct);
+    put_signed(app, writer, owner, note_ct, signature).await
+}
+
+async fn put_signed(
+    app: &App,
+    writer: u8,
+    owner: u8,
+    note_ct: String,
+    signature: String,
+) -> ApiResult<StatusCode> {
+    let body = Ok(Json(NewNote { note_ct, signature }));
     write(
         State(app.clone()),
         as_person(writer),
@@ -215,5 +259,96 @@ async fn waiting_notes_expire_and_notes_leave_with_their_people() -> anyhow::Res
     assert_eq!(stored, 2, "the expired note is gone, not just hidden");
     crate::members::leave(State(app.clone()), as_person(3)).await?;
     assert_eq!(seen(&app, 1, 1).await?, [(4, false)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn notes_carry_their_writers_device_signature() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 3).await?;
+    set_mode(&app, 1, "open").await?;
+    let code = |result: ApiResult<StatusCode>| result.unwrap_err().code;
+    // Signed by someone else's device, for another guestbook, or not at all.
+    let note = sealed(2);
+    let other = signature(&app, 3, 2, 1, &note);
+    assert_eq!(
+        code(put_signed(&app, 2, 1, note.clone(), other).await),
+        "invalid_note_signature"
+    );
+    let elsewhere = signature(&app, 2, 2, 3, &note);
+    assert_eq!(
+        code(put_signed(&app, 2, 1, note.clone(), elsewhere).await),
+        "invalid_note_signature"
+    );
+    let short = encode(&[0; 12]);
+    assert_eq!(
+        code(put_signed(&app, 2, 1, note.clone(), short).await),
+        "invalid_note_signature"
+    );
+    // A device the server has no certificate for can't write either.
+    query("DELETE FROM member_devices WHERE person_id = ?")
+        .bind(person(3))
+        .execute(&app.db)
+        .await?;
+    assert_eq!(
+        code(put(&app, 3, 1, sealed(3)).await),
+        "device_certificate_required"
+    );
+
+    put(&app, 2, 1, note.clone()).await?;
+    let listed = list(State(app.clone()), as_person(1), Path(encode(&person(1)))).await?;
+    let [listed] = listed.0.as_slice() else {
+        panic!("one note");
+    };
+    assert_eq!(listed.note_ct, note);
+    assert_eq!(
+        decode_bytes(&listed.writer_device)?,
+        device(2).verifying_key().to_bytes()
+    );
+    assert_eq!(decode_bytes(&listed.certificate)?, [2]);
+    assert_eq!(listed.signature, signature(&app, 2, 2, 1, &note));
+    Ok(())
+}
+
+#[tokio::test]
+async fn moderators_cant_reach_waiting_notes_or_a_guestbook_that_is_off() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 4).await?;
+    query("INSERT INTO member_roles (person_id, role_id) VALUES (?, 'moderator')")
+        .bind(person(4))
+        .execute(&app.db)
+        .await?;
+    let remove_as = |who: u8, writer: u8| {
+        remove(
+            State(app.clone()),
+            as_person(who),
+            Path((encode(&person(1)), encode(&person(writer)))),
+        )
+    };
+    // A waiting note answers like no note, so its existence doesn't leak.
+    put(&app, 2, 1, sealed(2)).await?;
+    assert_eq!(remove_as(4, 2).await.unwrap_err().code, "note_not_found");
+    approve_as(&app, 1, 2).await?;
+    set_mode(&app, 1, "off").await?;
+    assert_eq!(remove_as(4, 2).await.unwrap_err().code, "note_not_found");
+    set_mode(&app, 1, "approve").await?;
+    remove_as(4, 2).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn guestbooks_refresh_when_a_writer_leaves_or_is_banned() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = server(dir.path(), 4).await?;
+    set_mode(&app, 1, "open").await?;
+    put(&app, 3, 1, sealed(3)).await?;
+    put(&app, 3, 2, sealed(3)).await?;
+    let (one, two) = (glance(&app, 1).await?.rev, glance(&app, 2).await?.rev);
+    let untouched = glance(&app, 4).await?.rev;
+    crate::members::leave(State(app.clone()), as_person(3)).await?;
+    assert!(glance(&app, 1).await?.rev > one);
+    assert!(glance(&app, 2).await?.rev > two);
+    assert_eq!(glance(&app, 4).await?.rev, untouched);
+    assert_eq!(glance(&app, 1).await?.shown, 0);
     Ok(())
 }

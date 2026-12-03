@@ -12,8 +12,8 @@ use crate::{
     auth::{InviteLink, Session, decode, decode_bytes, encode},
     identity::{DeviceCertificate, DeviceIdentity, IdentityError, PersonId, fingerprint},
     keys::{
-        self, EnvelopeContext, Event, Excluded, Key, KeyState, Kind, MemberDevice, Metadata, Scope,
-        ScopeState,
+        self, EnvelopeContext, Event, Excluded, Key, KeyError, KeyState, Kind, MemberDevice,
+        Metadata, Scope, ScopeState,
     },
     pinned_tls,
     presence::{Status, Update},
@@ -1734,22 +1734,45 @@ impl<'a> KeyClient<'a> {
         let me = self.identity.certificate.person_id();
         let id = crate::guestbook::note_id(owner, me);
         let note_ct = self.encrypt_metadata(Metadata::GuestbookNote, &id, note)?;
+        let server_id = self.server.known_server().server_id;
+        let signature =
+            crate::guestbook::sign(self.identity, &server_id, owner, &decode_bytes(&note_ct)?)?;
         let path = format!("/v1/members/{}/guestbook", encode(owner));
         self.request(Method::PUT, &path)
-            .json(&json!({"note_ct": note_ct}))
+            .json(&json!({"note_ct": note_ct, "signature": encode(&signature)}))
             .send()
             .await?
             .error_for_status()?;
         Ok(())
     }
 
-    /// Open a note listed for `owner`'s guestbook.
+    /// Open a note listed for `owner`'s guestbook, once its writer's certified, unrevoked
+    /// device is shown to have signed it there.
     pub fn open_guestbook_note(
         &self,
         owner: &PersonId,
         note: &crate::guestbook::Note,
     ) -> Result<Vec<u8>> {
         let writer = decode::<32>(&note.writer)?;
+        let device = decode::<32>(&note.writer_device)?;
+        self.revocations.check(&writer, &device)?;
+        let note_ct = decode_bytes(&note.note_ct)?;
+        let certificate =
+            DeviceCertificate::verify_public(writer, &decode_bytes(&note.certificate)?)?;
+        ensure!(
+            certificate.signing_key().as_bytes() == &device,
+            KeyError::Signature
+        );
+        let server_id = self.server.known_server().server_id;
+        let signature = decode_bytes(&note.signature)?;
+        crate::guestbook::verify_certified(
+            &certificate,
+            &server_id,
+            owner,
+            &writer,
+            &note_ct,
+            &signature,
+        )?;
         let id = crate::guestbook::note_id(owner, &writer);
         self.decrypt_metadata(Metadata::GuestbookNote, &id, &note.note_ct)
     }

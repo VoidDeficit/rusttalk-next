@@ -1,15 +1,17 @@
 //! Guestbooks (#786): short notes from others on the back of a member's profile card,
-//! kept on this server only. The server stores ciphertext and decides who may write,
-//! approve, see and remove notes; apps learn of changes through `member_changed`.
+//! kept on this server only. The server stores ciphertext signed by the writer's device and
+//! decides who may write, approve, see and remove notes; apps learn of changes through
+//! `member_changed`.
 
 use axum::{
     Json,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
 };
+use ed25519_dalek::VerifyingKey;
 use rusttalk_core::{
-    auth::{decode, encode},
-    guestbook::{MAX_SHOWN, MAX_WAITING, Mode, Note, WAITING_SECONDS},
+    auth::{decode, decode_bytes, encode},
+    guestbook::{self as notes, MAX_SHOWN, MAX_WAITING, Mode, Note, WAITING_SECONDS},
     keys::Metadata,
 };
 use serde::Deserialize;
@@ -79,6 +81,19 @@ async fn counts(db: &mut SqliteConnection, owner: &[u8], writer: &[u8]) -> ApiRe
     ))
 }
 
+/// `person` is leaving or being removed, and their notes with them: those guestbooks
+/// change too. The plain member change sent after the commit makes apps reload them.
+pub async fn writer_removed(db: &mut SqliteConnection, person: &[u8]) -> ApiResult<()> {
+    query(
+        "UPDATE members SET guestbook_rev = guestbook_rev + 1
+         WHERE person_id IN (SELECT owner_id FROM guestbook_notes WHERE writer_id = ?)",
+    )
+    .bind(person)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Bump `owner`'s revision and tell everyone, after the caller's changes.
 async fn changed(app: &App, mut tx: crate::store::WriteTx, owner: &[u8]) -> ApiResult<()> {
     query("UPDATE members SET guestbook_rev = guestbook_rev + 1 WHERE person_id = ?")
@@ -102,8 +117,9 @@ pub async fn list(
     let (mut tx, actor) = authenticate_read(&app, &headers).await?;
     let mode = owner_mode(&mut tx, &owner).await?;
     let is_owner = actor.person == owner;
-    let rows: Vec<(Vec<u8>, Vec<u8>, i64, bool)> = query_as(
-        "SELECT writer_id, note_ct, written_at, approved FROM guestbook_notes
+    let rows: Vec<Row> = query_as(
+        "SELECT writer_id, note_ct, written_at, approved, writer_device, certificate, signature
+         FROM guestbook_notes
          WHERE owner_id = ? AND (approved OR written_at > ?)
            AND (? OR writer_id = ? OR (approved AND ?))
          ORDER BY written_at DESC, writer_id",
@@ -118,20 +134,36 @@ pub async fn list(
     tx.commit().await?;
     Ok(Json(
         rows.into_iter()
-            .map(|(writer, note, written_at, approved)| Note {
-                writer: encode(&writer),
-                note_ct: encode(&note),
-                written_at,
-                approved,
+            .map(|row| Note {
+                writer: encode(&row.writer_id),
+                note_ct: encode(&row.note_ct),
+                written_at: row.written_at,
+                approved: row.approved,
+                writer_device: encode(&row.writer_device),
+                certificate: encode(&row.certificate),
+                signature: encode(&row.signature),
             })
             .collect(),
     ))
+}
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    writer_id: Vec<u8>,
+    note_ct: Vec<u8>,
+    written_at: i64,
+    approved: bool,
+    writer_device: Vec<u8>,
+    certificate: Vec<u8>,
+    signature: Vec<u8>,
 }
 
 #[derive(Deserialize)]
 pub struct NewNote {
     /// `Metadata::GuestbookNote` under owner || writer.
     note_ct: String,
+    /// The writer device's signature over the placed note (`guestbook::signed`).
+    signature: String,
 }
 
 /// Write or replace the actor's note in `owner`'s guestbook. With approval on, a new or
@@ -142,7 +174,7 @@ pub async fn write(
     Path(owner): Path<String>,
     body: Result<Json<NewNote>, JsonRejection>,
 ) -> ApiResult<StatusCode> {
-    let NewNote { note_ct } = payload(body)?;
+    let NewNote { note_ct, signature } = payload(body)?;
     let owner = decode::<32>(&owner)?;
     let (mut tx, actor) = authenticate(&app, &headers).await?;
     if actor.person == owner {
@@ -158,22 +190,52 @@ pub async fn write(
     };
     let epoch = keys::space_epoch(&mut tx, &app).await?;
     let note = metadata::checked(Metadata::GuestbookNote, epoch, note_ct)?;
+    // Signed by the device signed in, so nobody else holding the space key can write as
+    // this member, and apps check the same signature against its certificate.
+    let invalid_device = || ApiError::internal("invalid_stored_device");
+    let device: [u8; 32] = (actor.device.as_slice().try_into()).map_err(|_| invalid_device())?;
+    let signer = VerifyingKey::from_bytes(&device).map_err(|_| invalid_device())?;
+    let signature = decode_bytes(&signature)?;
+    let server_id = keys::space(&app).id;
+    notes::verify(
+        &signer,
+        &server_id,
+        &owner,
+        &actor.person,
+        &note,
+        &signature,
+    )
+    .map_err(|_| ApiError::bad_request("invalid_note_signature"))?;
+    let certificate: Vec<u8> = query_scalar(
+        "SELECT certificate FROM member_devices WHERE device_id = ? AND person_id = ?",
+    )
+    .bind(&actor.device)
+    .bind(actor.person.as_slice())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::forbidden("device_certificate_required"))?;
     expire(&mut tx, actor.at).await?;
     let (shown, waiting) = counts(&mut tx, &owner, &actor.person).await?;
     if (approved && shown >= MAX_SHOWN) || (!approved && waiting >= MAX_WAITING) {
         return Err(keys::conflict("guestbook_full"));
     }
     query(
-        "INSERT INTO guestbook_notes (owner_id, writer_id, note_ct, written_at, approved)
-         VALUES (?, ?, ?, ?, ?)
+        "INSERT INTO guestbook_notes (owner_id, writer_id, note_ct, written_at, approved,
+            writer_device, certificate, signature)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (owner_id, writer_id) DO UPDATE SET note_ct = excluded.note_ct,
-            written_at = excluded.written_at, approved = excluded.approved",
+            written_at = excluded.written_at, approved = excluded.approved,
+            writer_device = excluded.writer_device, certificate = excluded.certificate,
+            signature = excluded.signature",
     )
     .bind(owner.as_slice())
     .bind(actor.person.as_slice())
     .bind(note)
     .bind(actor.at)
     .bind(approved)
+    .bind(device.as_slice())
+    .bind(certificate)
+    .bind(signature)
     .execute(&mut *tx)
     .await?;
     changed(&app, tx, &owner).await?;
@@ -207,6 +269,20 @@ pub async fn remove(
     let (mut tx, actor) = authenticate(&app, &headers).await?;
     app.limits.check(&actor, limits::Action::Delete)?;
     let moderated = may_remove(&mut tx, &actor, &owner, &writer).await?;
+    // Moderators see what members see: no waiting notes, nothing in a guestbook that's off.
+    if moderated {
+        let approved: Option<bool> = query_scalar(
+            "SELECT approved FROM guestbook_notes WHERE owner_id = ? AND writer_id = ?",
+        )
+        .bind(owner.as_slice())
+        .bind(writer.as_slice())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let off = owner_mode(&mut tx, &owner).await? == Mode::Off;
+        if approved != Some(true) || off {
+            return Err(ApiError::not_found("note_not_found"));
+        }
+    }
     let removed = query("DELETE FROM guestbook_notes WHERE owner_id = ? AND writer_id = ?")
         .bind(owner.as_slice())
         .bind(writer.as_slice())
@@ -240,6 +316,7 @@ pub async fn approve(
 ) -> ApiResult<StatusCode> {
     let writer = decode::<32>(&writer)?;
     let (mut tx, actor) = authenticate(&app, &headers).await?;
+    app.limits.check(&actor, limits::Action::Post)?;
     expire(&mut tx, actor.at).await?;
     let (shown, _) = counts(&mut tx, &actor.person, &writer).await?;
     if shown >= MAX_SHOWN {
