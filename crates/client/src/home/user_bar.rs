@@ -157,10 +157,7 @@ fn identity(
     let color = status_color(c, status);
     let (label, _) = status_text(status);
     // My custom status in place of the presence, which the dot already shows.
-    let caption = custom.map_or_else(
-        || label.to_owned(),
-        |custom| custom_status::line(dir, custom),
-    );
+    let caption = custom.map_or_else(|| label.to_owned(), custom_status::line);
     ui::row_button(
         ui,
         BAR_HEIGHT,

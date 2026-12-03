@@ -10,7 +10,6 @@ use crate::{
     app::submitted,
     emoji,
     profile::{CustomStatus, STATUS_CHARS, status_problem},
-    server::Directory,
     ui,
 };
 
@@ -27,8 +26,11 @@ pub struct Dialog {
 
 pub fn open(home: &mut Home) {
     let current = home.voice.audio.settings().custom_status;
+    let text = current
+        .live(crate::notify::unix_now())
+        .map(|status| status.text.clone());
     home.custom_status = Some(Dialog {
-        text: current.text,
+        text: text.unwrap_or_default(),
         clear_after: TODAY,
     });
 }
@@ -50,9 +52,13 @@ fn until(choice: i64, now: i64) -> Option<i64> {
         TODAY => {
             let today = Local.timestamp_opt(now, 0).single()?.date_naive();
             let midnight = today.succ_opt()?.and_hms_opt(0, 0, 0)?;
-            Some(Local.from_local_datetime(&midnight).earliest()?.timestamp())
+            // Where summer time starts at midnight, that day has no 00:00: take the first time it has.
+            (0..=8).find_map(|quarter| {
+                let time = midnight + chrono::Duration::minutes(15 * quarter);
+                Some(Local.from_local_datetime(&time).earliest()?.timestamp())
+            })
         }
-        seconds => Some(now + seconds),
+        seconds => Some(now.saturating_add(seconds)),
     }
 }
 
@@ -101,29 +107,33 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
 
 /// "25m" or "3h": how long until `until`, rounded up.
 fn left(until: i64, now: i64) -> String {
-    let minutes = ((until - now).max(0) + 59) / 60;
+    let minutes = until.saturating_sub(now).max(0).saturating_add(59) / 60;
     if minutes < 60 {
         t!("custom_status.left_minutes", count = minutes).to_string()
     } else {
-        t!("custom_status.left_hours", count = (minutes + 59) / 60).to_string()
+        t!(
+            "custom_status.left_hours",
+            count = minutes.saturating_add(59) / 60
+        )
+        .to_string()
     }
 }
 
 /// The status as one line, with Unicode `:shortcodes:` replaced, for the member
-/// list and the user bar.
-pub(super) fn line(dir: &Directory, status: &CustomStatus) -> String {
-    emoji::replace(&status.text, &dir.emoji).into_owned()
+/// list and the user bar. Server emoji stay text: a plain label can't draw them.
+pub(super) fn line(status: &CustomStatus) -> String {
+    emoji::replace(&status.text, &[]).into_owned()
 }
 
 /// The status on a profile card, with the time left when it clears itself.
-pub(super) fn card(ui: &mut Ui, dir: &Directory, status: &CustomStatus, now: i64) {
+pub(super) fn card(ui: &mut Ui, status: &CustomStatus, now: i64) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = ui::SPACE_S;
-        ui.add(Label::new(emoji::text(line(dir, status))).wrap());
+        ui.add(Label::new(emoji::text(line(status))).wrap());
         if let Some(until) = status.until {
             let text = t!("custom_status.clears_in", left = left(until, now));
             ui.label(ui::caption(text));
-            let wait = (until - now).clamp(1, 60).unsigned_abs();
+            let wait = until.saturating_sub(now).clamp(1, 60).unsigned_abs();
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(wait));
         }
@@ -151,5 +161,8 @@ mod tests {
         assert_eq!(left(25 * 60, 0), "25m");
         assert_eq!(left(59 * 60 + 1, 0), "1h");
         assert_eq!(left(3 * 3600 + 60, 0), "4h");
+        // `until` comes from someone else's ciphertext.
+        assert!(left(i64::MAX, i64::MIN).ends_with('h'));
+        assert_eq!(left(i64::MIN, i64::MAX), "0m");
     }
 }

@@ -203,7 +203,7 @@ impl<'a> Person<'a> {
         let now = unix_now();
         if let Some(status) = member.and_then(|m| m.status.as_ref()?.live(now)) {
             ui.add_space(ui::SPACE_S);
-            super::custom_status::card(ui, dir, status, now);
+            super::custom_status::card(ui, status, now);
         }
         let roles: Vec<_> = (dir.roles.iter())
             .filter(|role| member.is_some_and(|m| m.roles.contains(&role.id)))

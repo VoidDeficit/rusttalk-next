@@ -997,7 +997,7 @@ impl Home {
                 self.set_custom_status(Default::default());
             }
             Some(until) if !status.text.is_empty() => {
-                let left = (until - now).clamp(1, 30).unsigned_abs();
+                let left = until.saturating_sub(now).clamp(1, 30).unsigned_abs();
                 ui.ctx().request_repaint_after(Duration::from_secs(left));
             }
             _ => {}
@@ -4147,7 +4147,7 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 ui.add(Label::new(text).truncate());
-                                let line = custom_status::line(dir, status);
+                                let line = custom_status::line(status);
                                 let line = ui::caption(line).family(emoji::family(false));
                                 ui.add(Label::new(line).truncate());
                             });
