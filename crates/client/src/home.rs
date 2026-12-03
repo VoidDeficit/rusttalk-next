@@ -1205,6 +1205,29 @@ impl Home {
         self.notify.arrived(&address, channel, msg.at, mention);
     }
 
+    /// A channel's newest page came. Its newest record counts like the unread check after
+    /// connecting counts it, so the read mark covers it once on screen, and a late check
+    /// result for it can't mark it unread again.
+    fn count_newest_page(&mut self, index: usize, channel: Id, items: &[Msg]) {
+        let me = *self.identity.certificate.person_id();
+        let newest = match self.dm_peer(index, &channel) {
+            // In a DM, what the check counts: the newest that moves it, by either of us.
+            Some(peer) => (items.iter())
+                .filter(|msg| !msg.backfilled && (msg.person == me || msg.person == peer))
+                .filter(|msg| msg.moves_dm())
+                .max_by_key(|msg| msg.at),
+            None => items.iter().max_by_key(|msg| msg.at),
+        };
+        let Some(newest) = newest else {
+            return;
+        };
+        if newest.person == me || self.is_blocked(&newest.person) {
+            return;
+        }
+        let address = self.servers[index].address.clone();
+        self.notify.arrived(&address, channel, newest.at, false);
+    }
+
     /// Change a server's notification rule, or a channel's.
     fn set_rule(&mut self, index: usize, channel: Option<Id>, rule: notify::Rule) {
         let mut prefs = self.notify.prefs().clone();
@@ -1706,6 +1729,11 @@ impl Home {
                 let Some(index) = self.index(&server) else {
                     return;
                 };
+                // Only a loaded page: one live message comes after `Arrived`, which
+                // already counted it as it should.
+                if !older && page.is_some() {
+                    self.count_newest_page(index, channel, &items);
+                }
                 if let Some(peer) = self.dm_peer(index, &channel) {
                     for msg in &items {
                         if matches!(
@@ -6224,9 +6252,10 @@ fn chat_view(ui: &mut Ui, home: &mut Home, at: At, chat: &mut Chat) -> Option<fr
     }
     chat.content_height = content;
     // A DM asks each copy on its own, so one slow server doesn't hold up the others.
+    // Asked about a screen and a half before the top, so it is usually there in time.
     if settled
         && online
-        && output.state.clamped_offset().y < 4.0
+        && output.state.clamped_offset().y < output.inner_rect.height() * 1.5
         && (!chat.loading || matches!(at, At::Dm(_)))
         && !chat.at_start
         && chat.keep_scroll.is_none()
@@ -8947,6 +8976,7 @@ mod tests {
     mod takedown;
     mod timeouts;
     mod touch;
+    mod unread_check;
     mod uploads;
     mod voice_limit;
 

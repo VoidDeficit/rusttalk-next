@@ -41,7 +41,8 @@ use rusttalk_core::client::prepare_file;
 use std::time::{Duration, Instant};
 
 /// At most this many downloads run at once per server; the others wait their turn.
-const DOWNLOADS: usize = 4;
+/// Mostly thumbnails: on a slow route a screenful needs several at once.
+const DOWNLOADS: usize = 10;
 
 /// File transfers running in tasks of their own, so this server's chat, presence and
 /// voice go on meanwhile. Only the loop changes these, and what the tasks feed into

@@ -37,6 +37,7 @@ use serde_json::Value;
 use tokio::{
     runtime::Runtime,
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    task::JoinSet,
 };
 use url::Url;
 
@@ -919,6 +920,13 @@ struct State {
     server_id: Id,
     /// Who the server says is in each voice channel.
     rooms: HashMap<Id, VoiceRoster>,
+    /// Voice channels whose roster changed since the warm-up asked for every roster.
+    rooms_touched: HashSet<Id>,
+    /// Messages deleted since the warm-up asked for each channel's newest.
+    deleted_meanwhile: HashSet<Id>,
+    /// The API session was replaced while serving (voice recovery): warm-up still running
+    /// belongs to the old one.
+    session_replaced: bool,
     voice: Option<Live>,
     /// A voice join still connecting.
     joining: Option<voice::Joining>,
@@ -964,8 +972,8 @@ async fn bounded<F: Future>(requests: Vec<F>) -> Vec<F::Output> {
         .await
 }
 
-/// Loading after (re)connecting that waits until no command or event is ready, so a click,
-/// send or call join isn't queued behind it.
+/// Loading after (re)connecting that starts once no command or event is ready, and runs
+/// in a task of its own, so a click, send or call join isn't queued behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Warmup {
     /// Who is in each voice channel.
@@ -1820,6 +1828,8 @@ async fn serve(
             return End::RouteChanged;
         }
     }
+    // Key wraps for other devices wait on a timer in `next_step` below, not in the loop.
+    client.defer_wraps();
     let loaded = tokio::select! {
         biased;
         _ = route_rx.changed() => {
@@ -1852,6 +1862,8 @@ async fn serve(
     let mut avatar_retry =
         tokio::time::interval_at(tokio::time::Instant::now() + retry_every, retry_every);
     avatar_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Warm-up requests running beside the loop; dropped with this session.
+    let mut warming = JoinSet::new();
     loop {
         // Refresh ten minutes before the 12-hour token expires.
         let refresh = Duration::from_secs((client.expires_at() - 600 - now()).max(0) as u64);
@@ -1891,6 +1903,23 @@ async fn serve(
                         apply_keys(ctx, url, client, state);
                         tracing::warn!(error = %format_args!("{error:#}"), "key sync for new events failed");
                         return End::Error;
+                    }
+                }
+                // Only wraps for other devices wait on this: a failure is tried again
+                // later, and keys it learned apply right away.
+                Ok(Some(Step::Wrap)) => {
+                    let synced = client.sync().await;
+                    apply_keys(ctx, url, client, state);
+                    match synced {
+                        Ok(()) => {
+                            save_pins(ctx, url, client, state);
+                            if let Err(error) = retry_messages(ctx, url, client, state).await {
+                                tracing::warn!(%error, "retrying messages after wrapping keys failed");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(error = %format_args!("{error:#}"), "wrapping keys failed; trying again later");
+                        }
                     }
                 }
                 Ok(Some(Step::Update(Pushed::Presence(PresenceEvent::PresenceChanged { person_id, status, chosen })))) => {
@@ -1968,6 +1997,12 @@ async fn serve(
                 if !recover_voice(ctx, url, client, state, commands, removals, queued).await {
                     return End::Quit;
                 }
+                if std::mem::take(&mut state.session_replaced) {
+                    // Dropping the old set stops its tasks; the warm-up starts over, also
+                    // a pictures step that was running.
+                    warming = JoinSet::new();
+                    state.pictures_pending = true;
+                }
                 if state.voice.as_ref().is_some_and(|live| live.transport_closed) {
                     stop_finished_shares(ctx, url, Some(client), state).await;
                     continue;
@@ -1980,17 +2015,13 @@ async fn serve(
                 voice::name_audio(ctx, client, state);
                 voice_stats(ctx, url, client, state).await;
             }
+            Some(done) = warming.join_next(), if !warming.is_empty() => match done {
+                Ok(done) => warmed(ctx, url, client, state, &mut warming, done).await,
+                Err(error) => tracing::warn!(%error, "a warm-up task failed"),
+            },
             // Last, so anything else that is ready goes first.
-            () = std::future::ready(()), if !state.warmup.is_empty() || state.pictures_pending => {
-                match state.warmup.pop_front() {
-                    Some(Warmup::Rooms) => rooms(ctx, url, client, state).await,
-                    Some(Warmup::Latest) => latest(ctx, url, client, state).await,
-                    None => {
-                        if let Err(error) = directory::fill_pictures(ctx, url, client, state).await {
-                            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
-                        }
-                    }
-                }
+            () = std::future::ready(()), if warming.is_empty() && (!state.warmup.is_empty() || state.pictures_pending) => {
+                start_warmup(client, state, &mut warming);
             }
         }
     }
@@ -2197,6 +2228,9 @@ async fn recover_voice(
     }
     let (api, session) = client.sync_peer();
     ctx.sync.set_peer(url, Some((api.clone(), session.clone())));
+    // Events between the two sessions were missed: load rosters and unread marks again.
+    state.session_replaced = true;
+    state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
     // An explicit leave or switch received during authorization wins.
     let wanted = state
         .voice
@@ -2674,85 +2708,179 @@ async fn reload_pages(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &
     state.warmup = VecDeque::from([Warmup::Rooms, Warmup::Latest]);
 }
 
-/// Who is in every voice channel.
-async fn rooms(ctx: &Ctx, url: &Url, client: &KeyClient<'_>, state: &mut State) {
-    let voice = (state.last.iter())
-        .flat_map(|dir| &dir.categories)
-        .flat_map(|category| &category.channels)
-        .filter(|channel| channel.voice)
-        .map(|channel| channel.id)
-        .collect::<Vec<_>>();
-    let rosters = bounded(
-        (voice.into_iter())
-            .map(|channel| async move { (channel, client.voice_participants(&channel).await) })
-            .collect(),
-    )
-    .await;
+/// Warm-up whose requests ran in a task of their own, for [`warmed`] to take in.
+enum Warmed {
+    /// Each voice channel's roster.
+    Rooms(Vec<(Id, Result<VoiceRoster>)>),
+    /// Each channel's newest record, with the DM peer it must come from.
+    Latest(Vec<(Id, Option<Id>, Result<Vec<MessageRecord>>)>),
+    Pictures(Result<directory::FoundPictures>),
+    Decoded(Result<directory::Decoded>),
+    Saved(Result<()>),
+}
+
+/// Start the next warm-up step in `tasks`, so commands and events go on while it loads.
+/// One step at a time, so a big server isn't asked more at once than before.
+fn start_warmup(client: &KeyClient<'_>, state: &mut State, tasks: &mut JoinSet<Warmed>) {
+    let files = client.file_client();
+    match state.warmup.pop_front() {
+        // Who is in every voice channel.
+        Some(Warmup::Rooms) => {
+            let voice: Vec<_> = (state.last.iter())
+                .flat_map(|dir| &dir.categories)
+                .flat_map(|category| &category.channels)
+                .filter(|channel| channel.voice)
+                .map(|channel| channel.id)
+                .collect();
+            state.rooms_touched.clear();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Rooms(
+                    bounded(
+                        (voice.into_iter())
+                            .map(|channel| async move {
+                                (channel, files.voice_participants(&channel).await)
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
+        }
+        // The newest message from someone else in every channel and DM, so what came in
+        // while away shows as unread. In a DM my own newest message counts too, for the
+        // order.
+        // shortcut: one request per channel on each (re)connect; in a channel the newest
+        // record may be an edit, which then also counts as new.
+        Some(Warmup::Latest) => {
+            let Some(dir) = &state.last else {
+                return;
+            };
+            // A DM's newest record counts only once it opens and comes from its pinned
+            // peer: the server could put anything there.
+            let channels: Vec<_> = (dir.categories.iter())
+                .flat_map(|category| &category.channels)
+                .map(|channel| (channel.id, None))
+                .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))))
+                .collect();
+            state.deleted_meanwhile.clear();
+            tasks.spawn(async move {
+                let files = &files;
+                Warmed::Latest(
+                    bounded(
+                        (channels.into_iter())
+                            .map(|(channel, peer)| async move {
+                                let limit = if peer.is_some() { PAGE } else { 1 };
+                                (
+                                    channel,
+                                    peer,
+                                    files.message_page(&channel, None, limit).await,
+                                )
+                            })
+                            .collect(),
+                    )
+                    .await,
+                )
+            });
+        }
+        None => match directory::start_pictures(client, state) {
+            Ok(Some(found)) => {
+                tasks.spawn(async move { Warmed::Pictures(found.await) });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+            }
+        },
+    }
+}
+
+/// Take in a warm-up step [`start_warmup`] ran.
+async fn warmed(
+    ctx: &Ctx,
+    url: &Url,
+    client: &mut KeyClient<'_>,
+    state: &mut State,
+    tasks: &mut JoinSet<Warmed>,
+    done: Warmed,
+) {
+    match done {
+        Warmed::Rooms(rosters) => {
+            for channel in take_rosters(state, rosters) {
+                voice::send_room(ctx, url, client, state, channel);
+            }
+        }
+        Warmed::Latest(pages) => {
+            let me = *client.identity.certificate.person_id();
+            let mut found = Vec::new();
+            for (channel, peer, page) in pages {
+                let records = match page {
+                    Ok(records) => records,
+                    Err(error) => {
+                        tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
+                        continue;
+                    }
+                };
+                match peer {
+                    None => {
+                        if let Some(record) = records.first().filter(|record| record.person != me) {
+                            found.push((channel, record.at, record.id, false));
+                        }
+                    }
+                    // shortcut: opening, and reading back past what isn't shown, still
+                    // runs here, as it needs the keys.
+                    Some(peer) => {
+                        let gone = &state.deleted_meanwhile;
+                        if let Some((at, id, mine)) =
+                            newest_shown(client, &channel, peer, records, gone).await
+                        {
+                            found.push((channel, at, id, mine));
+                        }
+                    }
+                }
+            }
+            // Unread marks only move forward, so a live message meanwhile stays newer.
+            ctx.send(Update::Latest(url.clone(), found));
+        }
+        Warmed::Pictures(Ok(found)) => {
+            let decode = directory::open_pictures(client, found);
+            tasks.spawn(async move { Warmed::Decoded(decode.await) });
+        }
+        Warmed::Decoded(Ok(decoded)) => {
+            match directory::finish_pictures(ctx, url, client, state, decoded).await {
+                Ok(Some(save)) => {
+                    tasks.spawn(async move { Warmed::Saved(save.await) });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+                }
+            }
+        }
+        Warmed::Saved(Ok(())) => {}
+        Warmed::Pictures(Err(error)) | Warmed::Decoded(Err(error)) | Warmed::Saved(Err(error)) => {
+            tracing::warn!(error = %format_args!("{error:#}"), "loading pictures failed");
+        }
+    }
+}
+
+/// Keep the warm-up's rosters but for rooms a notice changed meanwhile, which are newer.
+/// Returns the rooms to show again.
+fn take_rosters(state: &mut State, rosters: Vec<(Id, Result<VoiceRoster>)>) -> Vec<Id> {
+    let mut shown = Vec::new();
     for (channel, roster) in rosters {
         match roster {
+            Ok(_) if state.rooms_touched.contains(&channel) => {}
             Ok(people) => {
                 state.rooms.insert(channel, people);
-                voice::send_room(ctx, url, client, state, channel);
+                shown.push(channel);
             }
             Err(error) => {
                 tracing::warn!(error = %format_args!("{error:#}"), "loading voice presence failed");
             }
         }
     }
-}
-
-/// The newest message from someone else in every channel and DM, so what came in
-/// while away shows as unread. In a DM my own newest message counts too, for the order.
-// shortcut: one request per channel on each (re)connect; in a channel the newest record
-// may be an edit, which then also counts as new.
-async fn latest(ctx: &Ctx, url: &Url, client: &mut KeyClient<'_>, state: &State) {
-    let Some(dir) = &state.last else {
-        return;
-    };
-    // A DM's newest record counts only once it opens and comes from its pinned peer:
-    // the server could put anything there.
-    let channels = (dir.categories.iter())
-        .flat_map(|category| &category.channels)
-        .map(|channel| (channel.id, None))
-        .chain(dir.dms.iter().map(|dm| (dm.channel, Some(dm.peer))));
-    let me = *client.identity.certificate.person_id();
-    let shared = &*client;
-    let pages = bounded(
-        channels
-            .map(|(channel, peer)| async move {
-                let limit = if peer.is_some() { PAGE } else { 1 };
-                (
-                    channel,
-                    peer,
-                    shared.message_page(&channel, None, limit).await,
-                )
-            })
-            .collect(),
-    )
-    .await;
-    let mut found = Vec::new();
-    for (channel, peer, page) in pages {
-        let records = match page {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(error = %format_args!("{error:#}"), "loading the newest message failed");
-                continue;
-            }
-        };
-        match peer {
-            None => {
-                if let Some(record) = records.first().filter(|record| record.person != me) {
-                    found.push((channel, record.at, record.id, false));
-                }
-            }
-            Some(peer) => {
-                if let Some((at, id, mine)) = newest_shown(client, &channel, peer, records).await {
-                    found.push((channel, at, id, mine));
-                }
-            }
-        }
-    }
-    ctx.send(Update::Latest(url.clone(), found));
+    shown
 }
 
 /// Records a DM is read back over at startup for one shown in the chat.
@@ -2794,29 +2922,32 @@ async fn newest_shown(
     channel: &Id,
     peer: Id,
     records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let me = *client.identity.certificate.person_id();
     let mut history = Dm {
         client,
         channel: *channel,
     };
-    newest_in(&mut history, me, peer, records).await
+    newest_in(&mut history, me, peer, records, gone).await
 }
 
 /// The newest record shown in the chat, by either of us: time, ID and whether it is
 /// mine. `records` is the newest page; older ones are read until one counts, the history
-/// starts or `LOOK_BACK` records were read.
+/// starts or `LOOK_BACK` records were read. Those in `gone` were deleted since the
+/// pages were read.
 async fn newest_in(
     history: &mut impl History,
     me: Id,
     peer: Id,
     mut records: Vec<MessageRecord>,
+    gone: &HashSet<Id>,
 ) -> Option<(i64, Id, bool)> {
     let mut read = 0;
     loop {
         for record in &records {
             let mine = record.person == me;
-            if record.backfilled || !(mine || record.person == peer) {
+            if record.backfilled || !(mine || record.person == peer) || gone.contains(&record.id) {
                 continue;
             }
             if history.shown(record).await {
@@ -2991,6 +3122,7 @@ async fn on_event(
             // Newer servers send the roster along; older ones are asked for it.
             match VoiceRoster::from_notice(people.as_deref(), unknown)? {
                 Some(roster) => {
+                    state.rooms_touched.insert(channel);
                     state.rooms.insert(channel, roster);
                     voice::send_room(ctx, url, client, state, channel);
                 }
@@ -4126,6 +4258,26 @@ mod protocol_tests {
     use super::*;
 
     #[test]
+    fn warm_up_rosters_skip_rooms_a_notice_changed_meanwhile() {
+        let (quiet, busy) = ([1; 32], [2; 32]);
+        let mut state = State::default();
+        // Someone joined and left `busy` while the warm-up asked: its roster is empty
+        // again, but newer than what the warm-up brings.
+        state.rooms_touched.insert(busy);
+        let roster = |people: Vec<Id>| Ok(VoiceRoster { people, unknown: 0 });
+        let shown = take_rosters(
+            &mut state,
+            vec![
+                (quiet, roster(vec![[7; 32]])),
+                (busy, roster(vec![[8; 32]])),
+            ],
+        );
+        assert_eq!(shown, [quiet]);
+        assert_eq!(state.rooms[&quiet].people, [[7; 32]]);
+        assert!(!state.rooms.contains_key(&busy));
+    }
+
+    #[test]
     fn reconnect_waits_double_to_ten_seconds_with_jitter() {
         // The longest waits (`u16::MAX`) are the un-jittered delays.
         let mut backoff = Backoff::default();
@@ -4367,7 +4519,7 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        let found = newest_in(&mut history, me, peer, first).await;
+        let found = newest_in(&mut history, me, peer, first, &HashSet::new()).await;
         assert_eq!(found, Some((all[121].at, text, true)));
         assert_eq!(history.pages, 2);
 
@@ -4378,7 +4530,10 @@ mod protocol_tests {
             pages: 0,
         };
         let first = all[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         // The last page was full, so one more (empty) page shows the start.
         assert_eq!(history.pages, 4);
 
@@ -4390,8 +4545,22 @@ mod protocol_tests {
             pages: 0,
         };
         let first = stranger[..PAGE as usize].to_vec();
-        assert_eq!(newest_in(&mut history, me, peer, first).await, None);
+        assert_eq!(
+            newest_in(&mut history, me, peer, first, &HashSet::new()).await,
+            None
+        );
         assert_eq!(history.pages, LOOK_BACK / PAGE as usize - 1);
+
+        // A message deleted since the page was read is passed over.
+        let all = records(10, |_| peer);
+        let mut history = Pokes {
+            shown: all.iter().map(|r| r.id).collect(),
+            records: all.clone(),
+            pages: 0,
+        };
+        let gone = HashSet::from([all[0].id]);
+        let found = newest_in(&mut history, me, peer, all.clone(), &gone).await;
+        assert_eq!(found, Some((all[1].at, all[1].id, false)));
     }
 
     #[tokio::test]

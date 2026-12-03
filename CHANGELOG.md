@@ -11,6 +11,7 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Sending, opening a channel and scrolling back no longer wait behind loading in the background, connecting takes fewer round trips, older messages load before you reach the top, and more pictures download at once.
 - A short connection drop shows the server as reconnecting instead of offline, uploads keep going through it, and their percentage no longer jumps back.
 - Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.
 - Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
