@@ -55,13 +55,17 @@ pub fn preview(real: &Directory, roles: &[String]) -> Directory {
     let roles: Vec<&Role> = (choosable(real).into_iter())
         .filter(|role| roles.contains(&role.id))
         .collect();
-    let ids: Vec<String> = roles.iter().map(|role| role.id.clone()).collect();
+    let mine = real.perms;
+    // Only the owner previews the Owner role (see `choosable`), so channels and
+    // permissions below always agree on it.
+    let ids: Vec<String> = (roles.iter())
+        .map(|role| role.id.clone())
+        .filter(|id| mine.owner || id != "owner")
+        .collect();
     let grants = |permission: &str| {
         (roles.iter()).any(|role| role.permissions.iter().any(|p| p == permission))
     };
-    let mine = real.perms;
-    // Only the owner previews the Owner role (see `choosable`).
-    let owner = mine.owner && ids.iter().any(|id| id == "owner");
+    let owner = ids.iter().any(|id| id == "owner");
     let perms = Perms {
         owner,
         admin: mine.admin && (owner || ids.iter().any(|id| id == "admin")),

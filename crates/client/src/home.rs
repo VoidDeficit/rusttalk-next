@@ -4185,30 +4185,39 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     let show_you = home.voice.audio.snapshot().show_you;
     let now = crate::notify::unix_now();
     ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(ui::SPACE_XS);
+        ui::caption_label(ui, &t!("home.members_count", count = grouped.listed));
+    });
+    // Only where the channel leaves someone out. Its own line, so a long count or a
+    // longer translation never runs into it; a full-height row to tap on phones.
     let mut toggled = false;
-    ui::trailing_row(
-        ui,
-        |ui| {
-            // Only where the channel leaves someone out.
-            if grouped.hidden > 0 {
+    if grouped.hidden > 0 {
+        let label = if everyone {
+            t!("home.members_only_channel")
+        } else {
+            t!("home.members_show_everyone")
+        };
+        let height = if ui::TOUCH { ui::TOUCH_TARGET } else { 0.0 };
+        let row = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
                 ui.add_space(ui::SPACE_XS);
-                let label = if everyone {
-                    t!("home.members_only_channel")
-                } else {
-                    t!("home.members_show_everyone")
-                };
-                toggled = (ui.link(ui::caption(label)))
+                ui.link(ui::caption(label))
                     .on_hover_text(t!("home.members_hidden_help"))
-                    .clicked();
-            }
-        },
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.add_space(ui::SPACE_XS);
-                ui::caption_label(ui, &t!("home.members_count", count = grouped.listed));
-            });
-        },
-    );
+            },
+        );
+        toggled = row.inner.clicked();
+        if ui::TOUCH {
+            let tap = ui.interact(
+                row.response.rect,
+                ui.scope_id().with("members_everyone"),
+                Sense::click(),
+            );
+            toggled |= tap.clicked();
+        }
+    }
     if toggled {
         home.layout.members_everyone = !everyone;
     }

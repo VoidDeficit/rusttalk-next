@@ -627,7 +627,10 @@ fn member_list_shows_who_can_see_the_open_channel() {
         h.run_steps(2);
         assert!(h.state().layout.members_everyone);
         assert!(h.query_by_label(&caption(everyone)).is_some());
-        assert!(h.query_by_label(t!("home.members_only_channel")).is_some());
+        // The toggle sits below the count, never over it, even with a long count.
+        let count = h.get_by_label(&caption(everyone)).rect();
+        let link = h.get_by_label(t!("home.members_only_channel")).rect();
+        assert!(link.top() >= count.bottom(), "{count:?} {link:?}");
         shot(&mut h, "everyone");
         h.get_by_label(t!("home.members_only_channel")).click();
         h.run_steps(2);
