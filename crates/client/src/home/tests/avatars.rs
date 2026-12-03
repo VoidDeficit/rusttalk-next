@@ -1485,3 +1485,87 @@ fn saving_a_note_while_viewing_as_a_role_doesnt_spin() {
     assert!(!view.sending(), "nothing went, so nothing is on its way");
     assert_eq!(h.get(field).value().as_deref(), Some("Hello"));
 }
+
+/// Moderators remove notes from someone else's guestbook (#786); members can't. Set
+/// `RUSTTALK_GUESTBOOK_MOD_SCREENSHOTS` to a folder to save captures in both themes
+/// at desktop and phone size.
+#[test]
+fn moderators_remove_notes_from_a_guestbook() {
+    use crate::net::guestbook::{Change, Note};
+    use rusttalk_core::guestbook::{Mode, State};
+    const BO: Id = [0x31; 32];
+    let dir = std::env::var("RUSTTALK_GUESTBOOK_MOD_SCREENSHOTS").ok();
+    if let Some(dir) = &dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let themes: &[(&str, bool)] = match dir {
+        Some(_) => &[("dark", true), ("light", false)],
+        None => &[("dark", true)],
+    };
+    let sizes: &[(&str, Vec2)] = match dir {
+        Some(_) => &[
+            ("desktop-1100x700", Vec2::new(1100.0, 700.0)),
+            ("phone-390x844", Vec2::new(390.0, 844.0)),
+        ],
+        None => &[("desktop-1100x700", Vec2::new(1100.0, 700.0))],
+    };
+    for &(theme, dark) in themes {
+        for &(tag, size) in sizes {
+            for moderator in [false, true] {
+                let mut h = demo_window(size, dark);
+                h.run_steps(3);
+                let home = home_mut(&mut h);
+                let (sent, mut commands) = tokio::sync::mpsc::unbounded_channel();
+                let server = &mut home.servers[0];
+                server.commands = sent;
+                server.dir.perms.delete_messages = moderator;
+                let mut members = server.dir.members.edit();
+                let ann = members.iter().find(|m| m.person == ANN).unwrap().clone();
+                members.push(Member {
+                    person: BO,
+                    name: Some("Bo".into()),
+                    ..ann
+                });
+                for member in members.iter_mut().filter(|m| m.person == ANN) {
+                    member.guestbook = Some(State {
+                        mode: Mode::Open,
+                        shown: 1,
+                        rev: 1,
+                    });
+                }
+                drop(members);
+                let address = server.address.clone();
+                let note = Note {
+                    writer: BO,
+                    device: BO,
+                    text: "Buy cheap followers here".into(),
+                    written_at: crate::notify::unix_now() - 600,
+                    approved: true,
+                    signature: String::new(),
+                };
+                home.guestbook_loaded(address, ANN, Some(vec![note]));
+                crate::home::guestbook::open(home, 0, ANN);
+                h.run_steps(4);
+                let remove = h.query_all_by_label(t!("guestbook.remove")).next();
+                assert_eq!(remove.is_some(), moderator);
+                if !moderator {
+                    continue;
+                }
+                if let Some(dir) = &dir {
+                    h.render()
+                        .unwrap()
+                        .save(format!("{dir}/{tag}-{theme}-moderator.png"))
+                        .unwrap();
+                }
+                (h.query_all_by_label(t!("guestbook.remove")).next())
+                    .expect("Remove")
+                    .click();
+                h.run_steps(2);
+                let removed = std::iter::from_fn(|| commands.try_recv().ok()).any(|c| {
+                    matches!(c, Command::Guestbook(owner, Change::Remove(writer)) if owner == ANN && writer == BO)
+                });
+                assert!(removed);
+            }
+        }
+    }
+}

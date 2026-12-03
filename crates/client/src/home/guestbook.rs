@@ -294,8 +294,14 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
             ui.label(ui::caption(t!("guestbook.empty")));
         }
         for note in shown {
+            // The owner deletes; a moderator removes from someone else's (audited).
             let delete = [(t!("common.delete"), Change::Remove(note.writer))];
-            let actions: &[_] = if own { &delete } else { &[] };
+            let remove = [(t!("guestbook.remove"), Change::Remove(note.writer))];
+            let actions: &[_] = match (own, server.dir.perms.delete_messages) {
+                (true, _) => &delete,
+                (false, true) => &remove,
+                (false, false) => &[],
+            };
             let folded = blocked.contains(&note.writer);
             if note_row(ui, server, note, actions, &mut changes, folded) {
                 unfold.push(note.writer);

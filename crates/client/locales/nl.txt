@@ -2394,3 +2394,5 @@ settings.guestbook_approve = Met goedkeuring
 settings.guestbook_open = Open
 settings.guestbook_waiting = {count} wachten op {server}
 settings.guestbook_review = Bekijken
+guestbook.remove = Verwijderen als moderator
+audit.guestbook_note_removed = {actor} heeft het bericht van {target} uit het gastenboek van {owner} verwijderd

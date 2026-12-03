@@ -2394,3 +2394,5 @@ settings.guestbook_approve = Mit Freigabe
 settings.guestbook_open = Offen
 settings.guestbook_waiting = {count} warten auf {server}
 settings.guestbook_review = Ansehen
+guestbook.remove = Als Moderator entfernen
+audit.guestbook_note_removed = {actor} hat den Eintrag von {target} aus dem Gästebuch von {owner} entfernt
