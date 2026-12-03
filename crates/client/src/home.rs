@@ -197,7 +197,7 @@ pub struct Home {
     pub name_draft: Option<String>,
     pub bio_draft: Option<String>,
     /// The game this computer is playing, for the connections card.
-    connections: crate::connections::Connections,
+    pub(crate) connections: crate::connections::Connections,
     /// "What should people call you?" and the bio after it (`welcome`).
     welcome: welcome::Step,
     /// Made on this device just now: asks for a name at once.
@@ -603,7 +603,32 @@ impl Home {
     /// Notice the game running here while the person shares it, and tell the servers
     /// when the line changes. Looking costs little: its thread checks every ten seconds.
     fn track_connections(&mut self, ui: &Ui) {
-        let settings = self.voice.audio.settings();
+        let mut settings = self.voice.audio.settings();
+        // Steam sends its answer to a thread; apply it here so it also lands when the
+        // person has already left the settings page.
+        if let Some((row, started, result)) = self.connections.take_steam_result() {
+            let same = settings.connections.get(row).is_some_and(|connection| {
+                connection.provider == "steam" && connection.handle == started
+            });
+            if same {
+                match result {
+                    Ok(id) => {
+                        if let Some(connection) = settings.connections.get_mut(row) {
+                            connection.handle = id.clone();
+                            connection.verified = Some(id);
+                        }
+                        self.voice.audio.set_settings(settings.clone());
+                        self.publish_settings();
+                        self.publish_card();
+                        self.toast = Some((
+                            t!("connections.verified_toast").into(),
+                            ui.input(|input| input.time) + 6.0,
+                        ));
+                    }
+                    Err(reason) => self.connections.set_steam_error(row, reason),
+                }
+            }
+        }
         let game = settings.share_activity && settings.detect_games;
         let music = self.spotify.music();
         if self.connections.poll(game, music) {
@@ -613,6 +638,10 @@ impl Home {
             // Games start and stop on their own, so wake up to notice.
             ui.ctx().request_repaint_after(Duration::from_secs(5));
         }
+        if self.connections.steam_waiting() {
+            // The browser is open; notice Steam's answer without waiting for input.
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
     }
 
     /// Show this device's connections card on every server that stores one.
@@ -621,8 +650,10 @@ impl Home {
         let music = self.spotify.music();
         for server in &self.servers {
             if server.status == Status::Online && server.dir.activities {
-                let card =
+                let mut card =
                     (self.connections).card_for(&settings, server.address.as_str(), music.clone());
+                let verified = self.connections.verified_steam(&settings, &card);
+                card.prove_steam(&self.identity, &verified);
                 // A server the person keeps the card off gets one clearing, then silence:
                 // nothing about their card goes there at all.
                 let stored =
@@ -988,11 +1019,13 @@ impl Home {
         if settings.display_name.is_empty() && self.servers.iter().all(Server::profile_ready) {
             self.migrate_names(&mut settings);
         }
-        let card = (self.connections).card_for(
+        let mut card = (self.connections).card_for(
             &settings,
             self.servers[index].address.as_str(),
             self.spotify.music(),
         );
+        let verified = self.connections.verified_steam(&settings, &card);
+        card.prove_steam(&self.identity, &verified);
         let server = &self.servers[index];
         if let Some(mine) = server
             .member(&server.dir.me)

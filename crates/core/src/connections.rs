@@ -8,7 +8,11 @@
 
 use std::collections::BTreeMap;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use ed25519_dalek::{Signature, Signer as _};
 use serde::{Deserialize, Serialize};
+
+use crate::identity::{DeviceCertificate, DeviceIdentity, PersonId};
 
 /// The most characters of a playing line; room for a long game title.
 pub const PLAYING_CHARS: usize = 80;
@@ -56,7 +60,7 @@ impl Provider {
     /// custom name lives under `/id/`, a numeric account ID under `/profiles/`.
     pub fn url(self, handle: &str) -> String {
         match self {
-            Self::Steam if steam_id64(handle) => {
+            Self::Steam if is_steam_id(handle) => {
                 format!("https://steamcommunity.com/profiles/{handle}")
             }
             Self::Steam => format!("https://steamcommunity.com/id/{handle}"),
@@ -137,7 +141,7 @@ impl Provider {
 
 /// A Steam account ID (SteamID64): 17 digits starting with `7656119`. Steam serves
 /// those only at `/profiles/<id>`; `/id/<id>` is an error page.
-fn steam_id64(handle: &str) -> bool {
+pub fn is_steam_id(handle: &str) -> bool {
     handle.len() == 17
         && handle.starts_with("7656119")
         && handle.bytes().all(|byte| byte.is_ascii_digit())
@@ -151,6 +155,19 @@ pub struct Link {
     pub provider: String,
     /// The handle part of their profile there.
     pub handle: String,
+}
+
+/// A Steam account this person verified with Steam OpenID, as their own device
+/// signed it. The card is sealed with the space key; the proof binds the account to
+/// the person's device certificate, so a server or another member cannot add one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteamProof {
+    /// The device certificate, base64 (public part only).
+    pub device: String,
+    /// The SteamID64s this device verified, sorted.
+    pub ids: Vec<String>,
+    /// The device key's signature over the person and `ids`.
+    pub signature: String,
 }
 
 /// What a person is listening to, as their own device sent it. Missing fields read as
@@ -182,6 +199,9 @@ pub struct Card {
     /// Their profiles, in the order they added them.
     #[serde(deserialize_with = "links_from_any")]
     pub links: Vec<Link>,
+    /// The Steam accounts this person verified on their device, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam: Option<SteamProof>,
 }
 
 impl Card {
@@ -234,7 +254,42 @@ impl Card {
             })
             .take(MAX_LINKS)
             .collect();
+        self.steam = self.steam.and_then(|proof| proof.cleaned(&self.links));
         self
+    }
+
+    /// Add a proof for the Steam accounts this person verified, signed by this
+    /// device. Only IDs with a Steam link on the card are kept. Does nothing when
+    /// this device has no public certificate to show.
+    pub fn prove_steam(&mut self, identity: &DeviceIdentity, ids: &[String]) {
+        let mut ids: Vec<String> = (ids.iter()).filter(|id| is_steam_id(id)).cloned().collect();
+        ids.sort();
+        ids.dedup();
+        ids.retain(|id| {
+            self.links
+                .iter()
+                .any(|link| link.provider == "steam" && link.handle == *id)
+        });
+        if ids.is_empty() {
+            self.steam = None;
+            return;
+        }
+        let Ok(device) = identity.certificate.public_bytes() else {
+            return;
+        };
+        let payload = steam_proof_payload(identity.certificate.person_id(), &ids);
+        let signature = identity.signing_key.sign(&payload);
+        self.steam = Some(SteamProof {
+            device: BASE64.encode(device),
+            ids,
+            signature: BASE64.encode(signature.to_bytes()),
+        });
+    }
+
+    /// Whether `handle` is a Steam account this card's proof covers for `person`.
+    pub fn steam_verified(&self, person: &PersonId, handle: &str) -> bool {
+        (self.steam.as_ref())
+            .is_some_and(|proof| proof.ids.iter().any(|id| id == handle) && proof.verifies(person))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -246,6 +301,74 @@ impl Card {
         (self.links.iter())
             .filter_map(|link| Some((Provider::from_key(&link.provider)?, link.handle.as_str())))
     }
+}
+
+impl SteamProof {
+    /// Drop anything this app cannot check, and keep only accounts that still have
+    /// a Steam link on the card. A proof with nothing left is dropped.
+    fn cleaned(mut self, links: &[Link]) -> Option<Self> {
+        if self.ids.len() > MAX_LINKS
+            || self.device.len() > 512
+            || self.signature.len() > 128
+            || !self.device.bytes().all(base64_byte)
+            || !self.signature.bytes().all(base64_byte)
+        {
+            return None;
+        }
+        self.ids.retain(|id| is_steam_id(id));
+        self.ids.sort();
+        self.ids.dedup();
+        self.ids.retain(|id| {
+            links
+                .iter()
+                .any(|link| link.provider == "steam" && link.handle == *id)
+        });
+        (!self.ids.is_empty()).then_some(self)
+    }
+
+    /// Whether this proof was made by a device certificate of `person` for exactly
+    /// the IDs it names.
+    pub fn verifies(&self, person: &PersonId) -> bool {
+        if self.ids.len() > MAX_LINKS
+            || self.ids.windows(2).any(|pair| pair[0] >= pair[1])
+            || !self.ids.iter().all(|id| is_steam_id(id))
+        {
+            return false;
+        }
+        let Ok(device) = BASE64.decode(&self.device) else {
+            return false;
+        };
+        let Ok(certificate) = DeviceCertificate::verify(*person, &device) else {
+            return false;
+        };
+        let Ok(signature) = BASE64.decode(&self.signature) else {
+            return false;
+        };
+        let Ok(signature) = Signature::from_slice(&signature) else {
+            return false;
+        };
+        certificate
+            .signing_key()
+            .verify_strict(&steam_proof_payload(person, &self.ids), &signature)
+            .is_ok()
+    }
+}
+
+fn base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=')
+}
+
+/// The bytes a device signs for its verified Steam accounts. The person is included,
+/// so a proof cannot be moved to another person, and each ID is length-prefixed, so
+/// two different lists cannot share an encoding.
+fn steam_proof_payload(person: &PersonId, ids: &[String]) -> Vec<u8> {
+    let mut payload = b"rusttalk-steam-proof-v1\0".to_vec();
+    payload.extend_from_slice(person);
+    for id in ids {
+        payload.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        payload.extend_from_slice(id.as_bytes());
+    }
+    payload
 }
 
 /// Cards used to hold one handle per provider in a map; accept both shapes, so a card
@@ -426,6 +549,41 @@ mod tests {
     }
 
     #[test]
+    fn a_steam_proof_is_bound_to_the_person_and_the_card() {
+        let (_, identity) = DeviceIdentity::create("Desktop").expect("identity");
+        let id = "76561198936327279".to_owned();
+        let mut card = Card {
+            links: vec![Link {
+                provider: "steam".into(),
+                handle: id.clone(),
+            }],
+            ..Card::default()
+        };
+        card.prove_steam(&identity, &[id.clone()]);
+        assert!(card.steam_verified(identity.certificate.person_id(), &id));
+        assert!(!card.steam_verified(identity.certificate.person_id(), "76561198000000000"));
+
+        // Another person's certificate cannot carry this proof.
+        let (_, other) = DeviceIdentity::create("Other").expect("identity");
+        assert!(!card.steam_verified(other.certificate.person_id(), &id));
+
+        // It survives the sealed card, and goes away with the link it covers.
+        let bytes = card.plaintext().expect("a card with a proof fits");
+        let received = Card::received(&bytes);
+        assert!(received.steam_verified(identity.certificate.person_id(), &id));
+        let mut without = received.clone();
+        without.links.clear();
+        assert!(without.cleaned().steam.is_none());
+
+        // A proof cannot be moved to another account.
+        let mut changed = received;
+        if let Some(proof) = &mut changed.steam {
+            proof.ids = vec!["76561198000000000".into()];
+        }
+        assert!(!changed.steam_verified(identity.certificate.person_id(), "76561198000000000"));
+    }
+
+    #[test]
     fn links_to_another_site_or_another_page_are_refused() {
         let cases = [
             (Provider::Steam, "https://evil.test/id/menno"),
@@ -461,6 +619,7 @@ mod tests {
                     handle: "https://youtube.com/@crew".into(),
                 },
             ],
+            steam: None,
         };
         let sent = Card::received(&card.plaintext().unwrap());
         assert_eq!(sent.playing, "Hades II");

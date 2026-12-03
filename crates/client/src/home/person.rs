@@ -283,11 +283,16 @@ impl<'a> Person<'a> {
             ui::caption_label(ui, t!("connections.card_links"));
             for (provider, handle) in links {
                 let url = provider.url(handle);
+                let verified =
+                    member.is_some_and(|mine| mine.activity.steam_verified(&mine.person, handle));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = ui::SPACE_S;
                     connections::icon(ui, provider, 20.0);
                     let text = format!("{} · {handle} ↗", connections::name(provider));
                     ui.hyperlink_to(ui::caption(text), url);
+                    if verified {
+                        ui::badge(ui, t!("connections.verified"), ui::colors(ui).success);
+                    }
                 });
             }
         }

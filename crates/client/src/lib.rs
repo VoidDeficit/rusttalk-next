@@ -58,6 +58,7 @@ mod settings;
 mod share;
 mod sounds;
 mod spotify;
+mod steam_verify;
 mod sticker_files;
 mod terminal;
 mod ui;
