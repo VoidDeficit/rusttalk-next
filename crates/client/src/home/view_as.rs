@@ -60,7 +60,7 @@ pub fn preview(real: &Directory, roles: &[String]) -> Directory {
         (roles.iter()).any(|role| role.permissions.iter().any(|p| p == permission))
     };
     let mine = real.perms;
-    // The server lets the owner read every channel, whatever the roles say.
+    // Only the owner previews the Owner role (see `choosable`).
     let owner = mine.owner && ids.iter().any(|id| id == "owner");
     let perms = Perms {
         owner,
@@ -95,10 +95,9 @@ pub fn preview(real: &Directory, roles: &[String]) -> Directory {
     dir.perms = perms;
     // A channel shows when one of the roles may read it, as on the server.
     for category in &mut dir.categories {
-        category.channels.retain(|channel| {
-            owner
-                || (channel.flags.iter()).any(|(role, flags)| flags & 1 != 0 && ids.contains(role))
-        });
+        category
+            .channels
+            .retain(|channel| channel.readable_by(&ids));
     }
     // Members never see a category without a channel they can read.
     dir.categories

@@ -139,6 +139,8 @@ pub struct Settings {
     pub channels_width: f32,
     pub members_width: f32,
     pub members_hidden: bool,
+    /// The member list shows everyone, not only who can see the open channel.
+    pub members_everyone: bool,
     /// The voice channel view: chat beside the call instead of under it, the call's
     /// share of the space, which side is hidden and "Show only video"; this device only.
     pub call_side_by_side: bool,
@@ -267,6 +269,7 @@ impl Default for Settings {
             channels_width: crate::home::layout::CHANNELS_WIDTH,
             members_width: crate::home::layout::MEMBERS_WIDTH,
             members_hidden: false,
+            members_everyone: false,
             call_side_by_side: false,
             call_split: crate::home::layout::SPLIT,
             call_chat_hidden: false,
