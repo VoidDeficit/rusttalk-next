@@ -46,7 +46,8 @@ fn channel(id: Id, name: &str, voice: bool) -> Channel {
         slow_mode_secs: 0,
         nsfw: false,
         focus_until: None,
-        flags: Vec::new(),
+        // Everyone reads it, as members get the Member role.
+        flags: vec![("member".into(), 15)],
     }
 }
 
@@ -96,7 +97,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 person: me_id,
                 name: Some("Alex".into()),
                 devices: Vec::new(),
-                roles: Vec::new(),
+                roles: vec!["member".into()],
                 avatar: Some(me_pic.clone()),
                 presence: Presence::Online,
                 hide_offline: false,
@@ -112,7 +113,7 @@ fn demo_window(size: Vec2, dark: bool) -> Harness<'static, Option<Screen>> {
                 person: ANN,
                 name: Some("Ann".into()),
                 devices: Vec::new(),
-                roles: Vec::new(),
+                roles: vec!["member".into()],
                 avatar: None,
                 presence: Presence::Away,
                 hide_offline: false,

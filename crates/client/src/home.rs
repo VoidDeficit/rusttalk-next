@@ -3978,7 +3978,7 @@ fn category_name(kind: ChannelKind) -> &'static str {
 /// Only some roles can see this channel: the role everyone gets can't read it.
 fn limited(server: &Server, channel: &Channel) -> bool {
     let everyone = &server.dir.default_role;
-    !everyone.is_empty() && admin::channel_role_flags(channel, everyone) & 1 == 0
+    !everyone.is_empty() && !channel.readable_by(std::slice::from_ref(everyone))
 }
 
 /// The glyph before a channel's name.
@@ -4102,19 +4102,25 @@ fn member_face_speaking(
 
 /// The member list's grouping: who is listed, under which heading, in display order.
 /// Kept between frames and rebuilt only when the members (their presence too), the
-/// separately listed roles or who this is change, so a big server isn't regrouped or
-/// re-sorted every frame.
+/// separately listed roles, who this is, the open channel and who may read it, or
+/// "Show everyone" change, so a big server isn't regrouped or re-sorted every frame.
 struct MemberGroups {
     generation: u64,
     me: Id,
     separate: Vec<String>,
+    /// The open channel and its flags per role, when one is open.
+    channel: Option<(Id, Vec<(String, u8)>)>,
+    everyone: bool,
     listed: usize,
+    /// How many of those who would be listed can't see the open channel.
+    hidden: usize,
     /// Each heading's role (`None` for everyone else) and its members' places in the list.
     groups: Vec<(Option<String>, Vec<usize>)>,
 }
 
 impl MemberGroups {
-    fn of(dir: &Directory) -> Self {
+    /// Only who can see `channel`, unless `everyone`; with no channel open, everyone.
+    fn of(dir: &Directory, channel: Option<&Channel>, everyone: bool) -> Self {
         let separate: Vec<String> = (dir.roles.iter())
             .filter(|role| role.separate)
             .map(|role| role.id.clone())
@@ -4124,11 +4130,17 @@ impl MemberGroups {
             .map(|id| (Some(id.clone()), Vec::new()))
             .chain([(None, Vec::new())])
             .collect();
-        let mut listed = 0;
+        let (mut listed, mut hidden) = (0, 0);
         for (at, member) in dir.members.iter().enumerate() {
             // You always see yourself, also while invisible.
             if !member.listed() && member.person != dir.me {
                 continue;
+            }
+            if channel.is_some_and(|channel| !channel.readable_by(&member.roles)) {
+                hidden += 1;
+                if !everyone {
+                    continue;
+                }
             }
             listed += 1;
             let group = dir
@@ -4154,25 +4166,36 @@ impl MemberGroups {
             generation: dir.members.generation(),
             me: dir.me,
             separate,
+            channel: channel.map(|channel| (channel.id, channel.flags.clone())),
+            everyone,
             listed,
+            hidden,
             groups,
         }
     }
 
-    fn current(&self, dir: &Directory) -> bool {
+    fn current(&self, dir: &Directory, channel: Option<&Channel>, everyone: bool) -> bool {
         self.generation == dir.members.generation()
             && self.me == dir.me
+            && self.everyone == everyone
+            && (self.channel.as_ref()).map(|(id, flags)| (id, flags))
+                == channel.map(|channel| (&channel.id, &channel.flags))
             && (self.separate.iter()).eq((dir.roles.iter()).filter(|r| r.separate).map(|r| &r.id))
     }
 
     /// The cached grouping for `dir`, regrouped first if it changed.
-    fn cached(ctx: &egui::Context, dir: &Directory) -> Arc<Self> {
+    fn cached(
+        ctx: &egui::Context,
+        dir: &Directory,
+        channel: Option<&Channel>,
+        everyone: bool,
+    ) -> Arc<Self> {
         let id = UiId::unique("member groups");
         let cached = ctx.data(|d| d.get_temp::<Arc<Self>>(id));
         match cached {
-            Some(groups) if groups.current(dir) => groups,
+            Some(groups) if groups.current(dir, channel, everyone) => groups,
             _ => {
-                let groups = Arc::new(Self::of(dir));
+                let groups = Arc::new(Self::of(dir, channel, everyone));
                 ctx.data_mut(|d| d.insert_temp(id, groups.clone()));
                 groups
             }
@@ -4184,7 +4207,10 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
     const ROW: f32 = 40.0;
     let server = &home.servers[index];
     let dir = &server.dir;
-    let grouped = MemberGroups::cached(ui.ctx(), dir);
+    // A text or voice channel lists who can see it; Events and the like list everyone.
+    let channel = server.open.and_then(|id| server.channel(&id));
+    let everyone = home.layout.members_everyone;
+    let grouped = MemberGroups::cached(ui.ctx(), dir, channel, everyone);
     let show_you = home.voice.audio.snapshot().show_you;
     let now = crate::notify::unix_now();
     ui.add_space(6.0);
@@ -4192,6 +4218,38 @@ fn member_list(ui: &mut Ui, home: &mut Home, index: usize) {
         ui.add_space(ui::SPACE_XS);
         ui::caption_label(ui, &t!("home.members_count", count = grouped.listed));
     });
+    // Only where the channel leaves someone out. Its own line, so a long count or a
+    // longer translation never runs into it; a full-height row to tap on phones.
+    let mut toggled = false;
+    if grouped.hidden > 0 {
+        let label = if everyone {
+            t!("home.members_only_channel")
+        } else {
+            t!("home.members_show_everyone")
+        };
+        let height = if ui::TOUCH { ui::TOUCH_TARGET } else { 0.0 };
+        let row = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), height),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.add_space(ui::SPACE_XS);
+                ui.link(ui::caption(label))
+                    .on_hover_text(t!("home.members_hidden_help"))
+            },
+        );
+        toggled = row.inner.clicked();
+        if ui::TOUCH {
+            let tap = ui.interact(
+                row.response.rect,
+                ui.scope_id().with("members_everyone"),
+                Sense::click(),
+            );
+            toggled |= tap.clicked();
+        }
+    }
+    if toggled {
+        home.layout.members_everyone = !everyone;
+    }
     let mut pick = None;
     let headings = grouped.groups.len() > 1;
     ScrollArea::vertical().show_viewport(ui, |ui, viewport| {
