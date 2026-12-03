@@ -18,6 +18,7 @@ Unreleased under the new version and date.
 - Profile cards show a strip of colours made from the person's key, so two people with the same name and picture look different.
 - Your reactions, poll votes, edits and deletes show at once, also on far-away servers, and go back if they fail.
 - Direct messages are sorted by their newest message, so a DM moves to the top when a message comes in or you send one.
+- A click on someone's tile in a call focuses it and another click lets go; Profile in their right-click menu opens their card, in full screen too.
 - The quick switcher is a plain search box with one-line results, finds servers too, and narrows with @ (people), # (text channels), ! (voice channels) and * (servers); Settings are found by typing.
 - A voice channel's header floats over the call with the call's own buttons and shows while the pointer is on it; the show or hide chat button sits at the call's bottom left.
 - Put servers in folders: drop a server onto another, or use Move to folder in its menu. Click a folder to open or close it, and give it a name and colour in Folder settings. Folders are the same on all your devices.

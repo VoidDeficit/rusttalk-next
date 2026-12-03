@@ -792,9 +792,7 @@ pub(super) fn view(ui: &mut Ui, home: &mut Home, index: usize, channel: Id, chat
                                             post.msg.person,
                                         );
                                         let button = person::profile_name(ui, &name);
-                                        if let Some(pick) =
-                                            person::profile(ui, &button, &target, false)
-                                        {
+                                        if let Some(pick) = person::profile(ui, &button, &target) {
                                             asked = Some(Asked::Pick(
                                                 id,
                                                 Pick::Profile(index, target.person, pick),
