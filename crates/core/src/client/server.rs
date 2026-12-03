@@ -77,6 +77,7 @@ impl Server {
 
     #[cfg(test)]
     pub(super) fn for_test(protocol: u32, profile: &Path) -> Self {
+        crate::pinned_tls::install_crypto_provider();
         Self {
             protocol,
             revocations: Some(super::revocations::Revocations::in_profile(profile)),

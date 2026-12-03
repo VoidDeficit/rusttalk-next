@@ -11,6 +11,8 @@ Unreleased under the new version and date.
 
 ## Unreleased
 
+- Connections to servers use post-quantum encryption (X25519MLKEM768) where the server supports it, so recorded traffic stays safe from future quantum computers. Older servers keep working.
+
 ## v0.14.0 - 2026-12-03
 
 - On a phone, the ➕ menu can take a photo with the camera. Photos you send lose their location, time and camera details unless you choose Keep under Settings → Privacy.

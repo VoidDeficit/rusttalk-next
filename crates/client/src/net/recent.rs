@@ -855,6 +855,7 @@ mod tests {
                 let dir = state.last.clone().unwrap();
                 state.prune_history(&dir);
                 state.deleted(&net.ctx, &known.address, channel, [10; 32]);
+                rusttalk_core::pinned_tls::install_crypto_provider();
                 let error = net.handle().block_on(async {
                     reqwest::Client::new()
                         .get(known.address.clone())
