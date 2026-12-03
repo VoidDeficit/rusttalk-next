@@ -122,6 +122,7 @@ home.find_servers = サーバーを探す
 home.no_chats = チャットはまだありません。
 home.server_menu = {name}、サーバーメニュー
 home.offline = オフラインです。再試行しています…
+home.reconnecting = 再接続中…
 home.server_unavailable = サーバーに接続できません
 home.remove_server = サーバーを削除
 home.name_your_server = サーバーに名前を付ける
@@ -283,6 +284,8 @@ common.save = 保存
 home.my_name_help = このサーバーのメンバーには、いつもの名前の代わりにこの名前で表示されます。
 home.use_default_name = いつもの名前を使う（{name}）
 person.about = 自己紹介
+person.key_colors = {fingerprint} の鍵カラー
+person.key_colors_hint = この人の鍵から作られた色です。名前が同じでも帯が違えば別の人です。完全な鍵の確認ではありません。クリックでIDをコピーします。
 person.profile = プロフィール
 common.create = 作成
 home.kind_text = テキスト
@@ -2289,3 +2292,13 @@ chat.months = 1月|2月|3月|4月|5月|6月|7月|8月|9月|10月|11月|12月
 # crates/client/src/home.rs server rail order (#737), machine translated
 home.move_server_up = 上へ移動
 home.move_server_down = 下へ移動
+
+# crates/client/src/home/rail_order.rs server folders (#738), machine translated
+rail.folder = フォルダー
+rail.folder_settings = フォルダー設定
+rail.folder_name_help = 空欄にするとサーバー名がフォルダー名になります。
+rail.folder_color = 色
+rail.move_to_folder = フォルダーに移動
+rail.new_folder = 新しいフォルダー
+rail.remove_from_folder = フォルダーから外す
+rail.remove_folder = フォルダーを解除

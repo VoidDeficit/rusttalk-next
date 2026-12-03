@@ -547,6 +547,7 @@ impl State {
     }
 
     pub fn deleted(&mut self, ctx: &Ctx, url: &Url, channel: Id, id: Id) {
+        self.deleted_meanwhile.insert(id);
         self.store().history().delete(channel, id);
         if let Some(ids) = self.waiting.get_mut(&channel) {
             ids.remove(&id);
@@ -591,6 +592,10 @@ impl State {
         self.sources.retain(|id, _| !ids.contains(id));
         if let Some(dir) = &mut self.last {
             dir.discard_channels(&ids);
+        }
+        // Also from what the next rebuild (say, once pictures load) starts from.
+        if let Some(raw) = &mut self.raw {
+            raw.discard_channels(&ids);
         }
         match self.store().read::<Listing>("directory") {
             Ok(Some(mut listing)) => {
