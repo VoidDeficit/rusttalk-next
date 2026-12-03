@@ -52,9 +52,13 @@ impl Provider {
         Self::ALL.into_iter().find(|provider| provider.key() == key)
     }
 
-    /// The address of `handle`'s profile on the provider.
+    /// The address of `handle`'s profile on the provider. Steam has two shapes: a
+    /// custom name lives under `/id/`, a numeric account ID under `/profiles/`.
     pub fn url(self, handle: &str) -> String {
         match self {
+            Self::Steam if steam_id64(handle) => {
+                format!("https://steamcommunity.com/profiles/{handle}")
+            }
             Self::Steam => format!("https://steamcommunity.com/id/{handle}"),
             Self::YouTube => format!("https://www.youtube.com/@{handle}"),
             Self::Reddit => format!("https://www.reddit.com/user/{handle}"),
@@ -129,6 +133,14 @@ impl Provider {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
         .then(|| handle.to_owned())
     }
+}
+
+/// A Steam account ID (SteamID64): 17 digits starting with `7656119`. Steam serves
+/// those only at `/profiles/<id>`; `/id/<id>` is an error page.
+fn steam_id64(handle: &str) -> bool {
+    handle.len() == 17
+        && handle.starts_with("7656119")
+        && handle.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// One account on another site, as it travels on a card. A person may have any
@@ -382,6 +394,34 @@ mod tests {
         assert_eq!(
             Provider::YouTube.url("RustTalkCrew"),
             "https://www.youtube.com/@RustTalkCrew"
+        );
+    }
+
+    #[test]
+    fn a_steam_id_opens_the_profiles_address() {
+        let id = "76561198936327279";
+        // The same account, typed as a profile link, the older /id/ link or its ID.
+        for typed in [
+            format!("https://steamcommunity.com/profiles/{id}/"),
+            format!("https://steamcommunity.com/id/{id}"),
+            id.to_owned(),
+        ] {
+            assert_eq!(Provider::Steam.handle(&typed).as_deref(), Some(id));
+        }
+        // Steam serves the numeric form only under /profiles/; /id/<id> is an error.
+        assert_eq!(
+            Provider::Steam.url(id),
+            format!("https://steamcommunity.com/profiles/{id}")
+        );
+        // A custom name still uses /id/.
+        assert_eq!(
+            Provider::Steam.url("menno"),
+            "https://steamcommunity.com/id/menno"
+        );
+        // Only a full account ID switches to /profiles/.
+        assert_eq!(
+            Provider::Steam.url("7656119"),
+            "https://steamcommunity.com/id/7656119"
         );
     }
 
