@@ -135,7 +135,13 @@ fn open(
 
 /// Send `change` to `owner`'s guestbook. The owner's `member_changed` notice brings
 /// the result, so nothing is reloaded here.
-pub(super) async fn change(ctx: &Ctx, client: &KeyClient<'_>, owner: Id, change: Change) {
+pub(super) async fn change(
+    ctx: &Ctx,
+    url: &Url,
+    client: &KeyClient<'_>,
+    owner: Id,
+    change: Change,
+) {
     let result = match &change {
         Change::Write(text) => client.write_guestbook_note(&owner, text.as_bytes()).await,
         Change::Remove(writer) => client.remove_guestbook_note(&owner, writer).await,
@@ -143,6 +149,9 @@ pub(super) async fn change(ctx: &Ctx, client: &KeyClient<'_>, owner: Id, change:
             client.approve_guestbook_note(writer, signature).await
         }
     };
+    if matches!(change, Change::Write(_)) {
+        ctx.send(Update::GuestbookWritten(url.clone(), owner, result.is_ok()));
+    }
     if let Err(error) = result {
         tracing::warn!(error = %format_args!("{error:#}"), "changing a guestbook failed");
         let code = error.downcast_ref::<Refused>().map(|r| r.code.as_str());

@@ -882,8 +882,13 @@ fn guestbook_row(ui: &mut Ui, home: &mut Home) {
     let mut review = None;
     for index in 0..home.servers.len() {
         let me = home.servers[index].dir.me;
-        let waiting = (home.guestbook(index, me).into_iter().flatten())
+        let writers: Vec<crate::server::Id> = (home.guestbook(index, me).into_iter().flatten())
             .filter(|note| !note.approved)
+            .map(|note| note.writer)
+            .collect();
+        // Like their messages, notes from people I blocked don't call for attention.
+        let waiting = (writers.iter())
+            .filter(|writer| !home.is_blocked(writer))
             .count();
         if waiting == 0 {
             continue;

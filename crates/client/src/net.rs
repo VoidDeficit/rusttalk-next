@@ -548,6 +548,8 @@ pub enum Update {
     GuestbookKeys(Url, Vec<Id>),
     /// These writer devices were revoked: drop their notes from the loaded guestbooks.
     GuestbookRevoked(Url, Vec<(Id, Id)>),
+    /// Whether the server took my note for that owner's guestbook.
+    GuestbookWritten(Url, Id, bool),
     /// How far saving a stored file got (0 to 1), by blob ID.
     SaveProgress(Id, f32),
     /// A picture's frames with their delays in ms, by blob ID, or why not: `true` when it
@@ -1708,7 +1710,12 @@ fn refuse(ctx: &Ctx, url: &Url, command: Command) {
             ctx.send(Update::Failed(t!("admin.offline").into()));
         }
         Command::LoadGuestbook(owner) => ctx.send(Update::Guestbook(url.clone(), owner, None)),
-        Command::Guestbook(..) => ctx.send(Update::Failed(t!("admin.offline").into())),
+        Command::Guestbook(owner, change) => {
+            if matches!(change, guestbook::Change::Write(_)) {
+                ctx.send(Update::GuestbookWritten(url.clone(), owner, false));
+            }
+            ctx.send(Update::Failed(t!("admin.offline").into()));
+        }
         // A share the connection stopped may still show its progress.
         Command::ShareFiles(channel, _) => {
             ctx.send(Update::Uploading(url.clone(), channel, None));
@@ -3599,7 +3606,9 @@ async fn on_command(
         Command::LoadGuestbook(owner) => {
             guestbook::load(ctx, url, client, &mut state.guestbooks, owner).await
         }
-        Command::Guestbook(owner, change) => guestbook::change(ctx, client, owner, change).await,
+        Command::Guestbook(owner, change) => {
+            guestbook::change(ctx, url, client, owner, change).await;
+        }
         Command::SetAvatar(bytes) => {
             state.pending_avatar = Some(bytes);
             publish_selected_avatar(ctx, client, state).await;

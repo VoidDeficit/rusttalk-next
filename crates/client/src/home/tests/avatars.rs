@@ -1337,3 +1337,118 @@ fn a_guestbook_opens_from_the_card_and_takes_a_note() {
         }
     }
 }
+
+/// The guestbook window (#786) after review: it stays on its server by address when
+/// another goes, a failed load offers Retry, a blocked writer's note is folded but can
+/// be deleted, server emoji stay text, and a refused note keeps its draft.
+#[test]
+fn the_guestbook_window_keeps_its_server_draft_and_folds_blocked_notes() {
+    use crate::net::guestbook::{Change, Note};
+    use rusttalk_core::guestbook::{Mode, State};
+    const BO: Id = [0x31; 32];
+    let mut h = demo_window(Vec2::new(1100.0, 700.0), true);
+    h.run_steps(3);
+    let home = home_mut(&mut h);
+    assert!(home.servers.len() > 1);
+    let (sent, mut commands) = tokio::sync::mpsc::unbounded_channel();
+    let server = &mut home.servers[1];
+    server.commands = sent;
+    let mut members = server.dir.members.edit();
+    let ann = members.iter().find(|m| m.person == ANN).unwrap().clone();
+    members.push(Member {
+        person: BO,
+        name: Some("Bo".into()),
+        ..ann
+    });
+    for member in members.iter_mut().filter(|m| m.person == ANN) {
+        member.guestbook = Some(State {
+            mode: Mode::Open,
+            shown: 1,
+            rev: 1,
+        });
+    }
+    drop(members);
+    server.dir.emoji.push(crate::server::CustomEmoji {
+        id: [0x44; 32],
+        name: "partyblob".into(),
+        sticker: false,
+        pack: [0; 32],
+        picture: None,
+    });
+    let address = server.address.clone();
+    home.friends.act(BO, crate::friends::Act::Block, "Bo", 1);
+    crate::home::guestbook::open(home, 1, ANN);
+    home.guestbook_loaded(address.clone(), ANN, None);
+    h.run_steps(3);
+    let mut sent = || std::iter::from_fn(|| commands.try_recv().ok()).collect::<Vec<_>>();
+    sent();
+
+    // A failed load says so, and Retry asks again, once.
+    assert!(h.query_by_label(t!("guestbook.load_failed")).is_some());
+    h.get_by_label(t!("guestbook.retry")).click();
+    h.run_steps(3);
+    let loads = (sent().into_iter())
+        .filter(|c| matches!(c, Command::LoadGuestbook(owner) if *owner == ANN))
+        .count();
+    assert_eq!(loads, 1);
+
+    // Bo's note is folded; Show reveals it, with the server emoji as text.
+    let note = Note {
+        writer: BO,
+        device: BO,
+        text: "Buy now :partyblob:".into(),
+        written_at: crate::notify::unix_now() - 60,
+        approved: true,
+        signature: String::new(),
+    };
+    home_mut(&mut h).guestbook_loaded(address.clone(), ANN, Some(vec![note]));
+    h.run_steps(3);
+    assert!(h.query_by_label(t!("guestbook.load_failed")).is_none());
+    assert!(h.query_by_label(t!("guestbook.blocked")).is_some());
+    assert!(h.query_by_label_contains("Buy now").is_none());
+    h.get_by_label(t!("home.show_blocked_message")).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Buy now :partyblob:").is_some());
+
+    // A refused note keeps its draft; a taken one clears it.
+    let field = egui_kittest::kittest::by()
+        .role(egui::accesskit::Role::TextInput)
+        .label(t!("guestbook.write"));
+    h.get(field.clone()).focus();
+    h.run_steps(2);
+    h.get(field.clone()).type_text("Hello");
+    h.run_steps(3);
+    h.get_by_label(t!("guestbook.save")).click();
+    h.run_steps(3);
+    assert!(sent().iter().any(|c| matches!(c, Command::Guestbook(owner, Change::Write(text)) if *owner == ANN && text == "Hello")));
+    let view = home_mut(&mut h).guestbook_view.as_mut().unwrap();
+    view.written(&address, ANN, false);
+    h.run_steps(3);
+    assert_eq!(h.get(field.clone()).value().as_deref(), Some("Hello"));
+
+    // The server before it goes: the window stays on Ann's guestbook there.
+    let home = home_mut(&mut h);
+    home.remove_server(0);
+    h.run_steps(3);
+    h.get_by_label(t!("guestbook.save")).click();
+    h.run_steps(3);
+    assert!(
+        sent()
+            .iter()
+            .any(|c| matches!(c, Command::Guestbook(owner, Change::Write(_)) if *owner == ANN))
+    );
+    home_mut(&mut h)
+        .guestbook_view
+        .as_mut()
+        .unwrap()
+        .written(&address, ANN, true);
+    h.run_steps(3);
+    assert_eq!(h.get(field).value().as_deref(), Some(""));
+
+    // Its own server going closes it.
+    let home = home_mut(&mut h);
+    let index = home.index(&address).unwrap();
+    home.remove_server(index);
+    h.run_steps(3);
+    assert!(home_mut(&mut h).guestbook_view.is_none());
+}

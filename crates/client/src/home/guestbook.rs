@@ -2,7 +2,7 @@
 //! guestbook per server. Notes are loaded when the window wants them and again
 //! whenever the owner's guestbook changes (its `rev` moves).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Label, Ui};
 use rusttalk_core::guestbook::{Mode, NOTE_CHARS};
@@ -20,21 +20,46 @@ use crate::{
     ui,
 };
 
-/// The open guestbook window: whose, on which server, and my draft.
+/// The open guestbook window: whose, on which server, and my draft. The server is kept
+/// by address: an index would point at another server once one before it goes.
 pub struct View {
-    index: usize,
+    server: Url,
     owner: Id,
     draft: String,
     /// Changing my note that is already there.
     editing: bool,
+    /// My note is on its way: the draft stays until the server takes it.
+    sending: bool,
+    /// Blocked writers whose notes I chose to see anyway.
+    unfolded: HashSet<Id>,
+}
+
+impl View {
+    /// The server answered my note: keep the draft unless it was taken.
+    pub fn written(&mut self, server: &Url, owner: Id, ok: bool) {
+        if &self.server == server && self.owner == owner && self.sending {
+            self.sending = false;
+            if ok {
+                self.editing = false;
+                self.draft.clear();
+            }
+        }
+    }
 }
 
 pub fn open(home: &mut Home, index: usize, owner: Id) {
+    let Some(server) = home.servers.get(index) else {
+        return;
+    };
+    let server = server.address.clone();
+    home.retry_guestbook(index, owner);
     home.guestbook_view = Some(View {
-        index,
+        server,
         owner,
         draft: String::new(),
         editing: false,
+        sending: false,
+        unfolded: HashSet::new(),
     });
 }
 
@@ -50,13 +75,35 @@ fn when(at: i64) -> String {
 }
 
 /// One note: who wrote it and when, the text, and buttons for what I may do with it.
+/// A blocked writer's note is folded like their messages, but keeps Delete, so it can't
+/// quietly take up a place. True when Show is clicked.
 fn note_row(
     ui: &mut Ui,
     server: &Server,
     note: &Note,
     actions: &[(&str, Change)],
     changes: &mut Vec<Change>,
-) {
+    folded: bool,
+) -> bool {
+    if folded {
+        let shown = ui.horizontal_wrapped(|ui| {
+            ui.weak("🚫");
+            ui.label(
+                egui::RichText::new(t!("guestbook.blocked"))
+                    .weak()
+                    .italics(),
+            );
+            let shown = ui.link(t!("home.show_blocked_message")).clicked();
+            for (label, change) in actions {
+                if matches!(change, Change::Remove(_)) && ui::secondary(ui, label).clicked() {
+                    changes.push(change.clone());
+                }
+            }
+            shown
+        });
+        ui.add_space(ui::SPACE_S);
+        return shown.inner;
+    }
     let name = server.member_name(&note.writer);
     ui.horizontal(|ui| {
         member_face(
@@ -73,7 +120,8 @@ fn note_row(
                 ui.add(Label::new(ui::bold(&name)).truncate());
                 ui.label(ui::caption(when(note.written_at)));
             });
-            let text = emoji::replace(&note.text, &server.dir.emoji).into_owned();
+            // A label can't draw server emoji, so only Unicode shortcodes are replaced.
+            let text = emoji::replace(&note.text, &[]).into_owned();
             ui.add(Label::new(emoji::text(text)).wrap());
             if !actions.is_empty() {
                 ui.horizontal_wrapped(|ui| {
@@ -87,6 +135,7 @@ fn note_row(
         });
     });
     ui.add_space(ui::SPACE_S);
+    false
 }
 
 /// Writing in someone else's guestbook: my note as it stands, or the field to write it.
@@ -102,7 +151,7 @@ fn write_part(
         let mut actions = vec![(t!("common.edit"), Change::Write(String::new()))];
         actions.push((t!("guestbook.withdraw"), Change::Remove(me)));
         let mut picked = Vec::new();
-        note_row(ui, server, note, &actions, &mut picked);
+        note_row(ui, server, note, &actions, &mut picked, false);
         if !note.approved {
             ui.label(ui::caption(t!("guestbook.waiting_yours", name = name)));
         }
@@ -134,12 +183,14 @@ fn write_part(
         ui.label(ui::caption(t!("guestbook.approval_hint", name = name)));
     }
     ui.horizontal(|ui| {
-        let ok = !note.is_empty() && problem.is_none();
+        let ok = !note.is_empty() && problem.is_none() && !view.sending;
         let save = ui.add_enabled_ui(ok, |ui| ui::primary(ui, t!("guestbook.save")));
         if save.inner.clicked() {
             changes.push(Change::Write(note.clone()));
-            view.editing = false;
-            view.draft.clear();
+            view.sending = true;
+        }
+        if view.sending {
+            ui.spinner();
         }
         if view.editing && ui::secondary(ui, t!("common.cancel")).clicked() {
             view.editing = false;
@@ -154,13 +205,23 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
     let Some(mut view) = home.guestbook_view.take() else {
         return;
     };
-    let state =
-        (home.servers.get(view.index)).and_then(|server| server.member(&view.owner)?.guestbook);
+    // Its server went (left, kicked, removed here): the window goes with it.
+    let Some(index) = home.index(&view.server) else {
+        return;
+    };
+    let state = home.servers[index]
+        .member(&view.owner)
+        .and_then(|m| m.guestbook);
     let Some(state) = state else {
         return;
     };
-    let notes = home.guestbook(view.index, view.owner).map(<[Note]>::to_vec);
-    let server = &home.servers[view.index];
+    let notes = home.guestbook(index, view.owner).map(<[Note]>::to_vec);
+    let failed = home.guestbook_failed(index, view.owner);
+    let blocked: HashSet<Id> = (notes.iter().flatten())
+        .map(|note| note.writer)
+        .filter(|writer| home.is_blocked(writer) && !view.unfolded.contains(writer))
+        .collect();
+    let server = &home.servers[index];
     let me = server.dir.me;
     let own = view.owner == me;
     let name = server.member_name(&view.owner);
@@ -170,12 +231,25 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
         t!("guestbook.title", name = name).to_string()
     };
     let mut changes = Vec::new();
-    let mut close = false;
+    let (mut close, mut retry) = (false, false);
+    let mut unfold = Vec::new();
     let ((), dismissed) = ui::dialog(ctx, "guestbook", &title, |ui| {
+        if failed {
+            ui.horizontal_wrapped(|ui| {
+                ui::error_text(ui, Some(t!("guestbook.load_failed")));
+                retry = ui::secondary(ui, t!("guestbook.retry")).clicked();
+            });
+            ui.add_space(ui::SPACE_S);
+        }
         let Some(notes) = &notes else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(ui::caption(t!("guestbook.loading")));
+            if !failed {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(ui::caption(t!("guestbook.loading")));
+                });
+            }
+            ui::footer(ui, |ui| {
+                close = ui::secondary(ui, t!("common.close")).clicked();
             });
             return;
         };
@@ -195,7 +269,10 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
                         ),
                         (t!("common.delete"), Change::Remove(note.writer)),
                     ];
-                    note_row(ui, server, note, &actions, &mut changes);
+                    let folded = blocked.contains(&note.writer);
+                    if note_row(ui, server, note, &actions, &mut changes, folded) {
+                        unfold.push(note.writer);
+                    }
                 }
                 ui.add_space(ui::SPACE_S);
             }
@@ -214,14 +291,21 @@ pub fn dialog(ctx: &egui::Context, home: &mut Home) {
         for note in shown {
             let delete = [(t!("common.delete"), Change::Remove(note.writer))];
             let actions: &[_] = if own { &delete } else { &[] };
-            note_row(ui, server, note, actions, &mut changes);
+            let folded = blocked.contains(&note.writer);
+            if note_row(ui, server, note, actions, &mut changes, folded) {
+                unfold.push(note.writer);
+            }
         }
         ui::footer(ui, |ui| {
             close = ui::secondary(ui, t!("common.close")).clicked();
         });
     });
+    view.unfolded.extend(unfold);
     for change in changes {
-        home.change_guestbook(view.index, view.owner, change);
+        home.change_guestbook(index, view.owner, change);
+    }
+    if retry {
+        home.retry_guestbook(index, view.owner);
     }
     if !close && !dismissed {
         home.guestbook_view = Some(view);
@@ -307,7 +391,6 @@ impl Home {
     }
 
     /// Whether the last load of `owner`'s guestbook on server `index` failed.
-    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn guestbook_failed(&self, index: usize, owner: Id) -> bool {
         let Some(server) = self.servers.get(index) else {
             return false;
@@ -317,7 +400,6 @@ impl Home {
     }
 
     /// Load `owner`'s guestbook again after a failure: Retry, or the window opening.
-    #[allow(dead_code, reason = "the guestbook window (#789) uses it")]
     pub fn retry_guestbook(&mut self, index: usize, owner: Id) {
         if let Some(server) = self.servers.get(index)
             && let Some(book) = self

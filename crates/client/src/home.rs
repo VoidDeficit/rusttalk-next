@@ -2288,6 +2288,11 @@ impl Home {
                     gone.contains(&(*writer, *device))
                 });
             }
+            Update::GuestbookWritten(address, owner, ok) => {
+                if let Some(view) = &mut self.guestbook_view {
+                    view.written(&address, owner, ok);
+                }
+            }
             Update::SharedFiles(address, channel, list) => {
                 if let Some(index) = self.index(&address) {
                     self.chat(index, channel).shared = Some(list);
