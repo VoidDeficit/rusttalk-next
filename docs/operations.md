@@ -121,7 +121,7 @@ Voice and video over 7882/UDP are not affected.
 Save this as `/etc/sysctl.d/90-rusttalk-tcp.conf`:
 
 ```ini
-# fq paces packets, which BBR needs.
+# fq paces packets; BBR works best with it (kernels before 4.13 need it).
 net.core.default_qdisc = fq
 # BBR keeps throughput up on long, lossy paths where CUBIC backs off on every lost packet.
 net.ipv4.tcp_congestion_control = bbr
@@ -147,8 +147,9 @@ sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc
 tc qdisc show
 ```
 
-`default_qdisc` only applies to queues created after the change. Reboot, or
-replace the queue on the public network interface (`<public-interface>` is its
+`default_qdisc` only applies to queues created after the change. Rebooting is
+simplest. Or replace the queue on the public network interface (on a
+multi-queue NIC this swaps `mq` for a single `fq`, which a reboot avoids) (`<public-interface>` is its
 name, such as `eth0`; `ip route get 1.1.1.1` shows it):
 
 ```sh
