@@ -1501,6 +1501,10 @@ home.no_shared_server = 共通のサーバーなし
 # Friends (#71): crates/client/src/home/friends.rs and home.rs
 friends.title = フレンド
 friends.tab_all = すべて
+friends.search = フレンドを検索
+friends.active_now = アクティブ
+friends.active_empty = フレンドがボイスチャンネルで話すとここに表示されます。
+switcher.button = クイックスイッチャー
 friends.tab_pending = 保留中
 friends.tab_pending_count = 保留中 ({number})
 friends.tab_blocked = ブロック中

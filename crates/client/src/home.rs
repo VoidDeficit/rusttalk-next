@@ -148,6 +148,8 @@ pub struct Home {
     /// Friends, requests and blocks; synced between this person's devices only.
     pub(crate) friends: Friends,
     friends_tab: friends::Tab,
+    /// What the Friends page is searched for.
+    friends_search: String,
     /// Pokes received and sent; kept on this device only.
     pokes: crate::pokes::Pokes,
     /// NSFW channels this device agreed to see; kept on this device only.
@@ -489,6 +491,7 @@ impl Home {
             next_backfill: 2.0,
             friends,
             friends_tab: friends::Tab::default(),
+            friends_search: String::new(),
             pokes: crate::pokes::Pokes::open(data_dir.join("pokes.json")),
             nsfw_agreed: nsfw::Agreed::open(data_dir.join("nsfw_agreed.json")),
             popup: None,
@@ -757,6 +760,18 @@ impl Home {
             .cloned()
             .unwrap_or_else(|| t!("server.member_unnamed", id = &fingerprint(peer)[..4])),
         }
+    }
+
+    /// Who is in which room on a server is stale once its connection ends; the next
+    /// one reloads it, so people who left meanwhile don't linger with a Join. The room
+    /// of this device's call stays: the call can outlast the connection, and a screen
+    /// or terminal watched there would stop when its sharer seems to leave.
+    fn forget_rooms(&mut self, index: usize) {
+        let server = &mut self.servers[index];
+        let call = (self.voice.call.as_ref())
+            .filter(|call| call.server == server.address)
+            .map(|call| call.channel);
+        server.voice.retain(|channel, _| Some(*channel) == call);
     }
 
     /// Load every DM on a server that is online, so friend requests sent while this
@@ -1633,6 +1648,11 @@ impl Home {
                     self.load_dms(i);
                 }
             }
+            Update::ConnectionEnded(address) => {
+                if let Some(index) = self.index(&address) {
+                    self.forget_rooms(index);
+                }
+            }
             Update::Status(address, status) => {
                 let Some(index) = self.index(&address) else {
                     return;
@@ -1696,6 +1716,10 @@ impl Home {
                         }
                     }
                 }
+                if matches!(status, Status::Offline | Status::Stopped(_)) {
+                    self.forget_rooms(index);
+                }
+                let server = &mut self.servers[index];
                 if matches!(status, Status::Stopped(_)) {
                     self.files.forget_full_pictures(&address);
                     server.chats.clear();
@@ -3449,12 +3473,37 @@ fn frame_when(ui: &Ui, picture: &Picture, play: bool) -> TextureHandle {
     }
 }
 
+/// "Quick switcher" with its shortcut as keys, at the top of the DM list.
+fn switcher_button(ui: &mut Ui) -> Response {
+    let label = t!("switcher.button");
+    ui::row_button(ui, ui::ROW_HEIGHT, label, |ui| {
+        ui.add_space(ui::SPACE_XS);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.add_space(ui::SPACE_XS);
+            if !ui::TOUCH {
+                ui::key_chip(ui, "K");
+                ui::key_chip(
+                    ui,
+                    if cfg!(target_os = "macos") {
+                        "⌘"
+                    } else {
+                        "Ctrl"
+                    },
+                );
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(ui::caption(label)).truncate());
+            });
+        });
+    })
+}
+
 fn dm_list(ui: &mut Ui, home: &mut Home) {
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(ui::SPACE_S);
-        ui.label(ui::title(t!("home.direct_messages")));
-    });
+    if switcher_button(ui).clicked() {
+        home.switcher.open();
+    }
     ui.separator();
     let waiting = (home.friends.contacts())
         .filter(|(_, contact)| contact.relation == Relation::Incoming)
@@ -3471,6 +3520,11 @@ fn dm_list(ui: &mut Ui, home: &mut Home) {
         home.layout.list = false;
     }
     pokes::nav_row(ui, home);
+    ui.add_space(ui::SPACE_S);
+    ui.horizontal(|ui| {
+        ui.add_space(ui::SPACE_S);
+        ui::caption_label(ui, t!("home.direct_messages"));
+    });
     ui.add_space(ui::SPACE_XS);
     let (mut shown, mut requests) = home.dm_split();
     hold_order(ui, "dm-order", &mut shown);
